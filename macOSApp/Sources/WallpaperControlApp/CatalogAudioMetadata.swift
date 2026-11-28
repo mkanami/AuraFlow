@@ -295,6 +295,11 @@ final class CatalogAudioMetadata: ObservableObject {
 
     private func store(_ result: WallpaperAudioContent, id: String, source: String) {
         if audio[id] != result.containsSound { audio[id] = result.containsSound }
+        // Reappearing downloaded rows already have a verified local result.
+        // Do not encode and synchronously rewrite the entire metadata cache
+        // on every reverse scroll merely to extend an unexpired entry.
+        if let entry = cache[id], entry.content == result,
+           entry.source == source, entry.expires > Date() { return }
         cache[id] = Entry(content: result, expires: Date().addingTimeInterval(7 * 86400), source: source)
         guard let data = try? JSONEncoder().encode(cache) else { return }
         try? FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)

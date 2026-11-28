@@ -109,6 +109,68 @@ struct CatalogPreviewImageLoaderTests {
         try await eventually { PreviewImageURLProtocol.stoppedCount == 1 }
     }
 
+    @Test func offscreenLoaderReleasesItsBitmapAndReusesTheBoundedCacheOnReturn() async throws {
+        let session = try makeSession()
+        defer { session.invalidateAndCancel() }
+        let source = url("offscreen")
+        let loader = CatalogPreviewImageLoader(session: session)
+        loader.load(url: source, referer: nil)
+        try await eventually { loader.image != nil }
+        weak var bitmap = loader.image
+        loader.cancel()
+        #expect(loader.image == nil, "Retained lazy-card state must not retain decoded images")
+        #expect(bitmap != nil, "The shared cache still makes reverse scrolling instant")
+        loader.load(url: source, referer: nil)
+        #expect(loader.image === bitmap)
+        #expect(PreviewImageURLProtocol.startedCount == 1)
+        loader.cancel()
+        CatalogPreviewImageLoader.clearCache()
+        try await eventually { bitmap == nil }
+    }
+
+    @Test func cancellingCompletedImageCannotRepublishItAfterDisappearance() async throws {
+        let session = try makeSession()
+        defer { session.invalidateAndCancel() }
+        let loader = CatalogPreviewImageLoader(session: session)
+        loader.load(url: url("disappearing"), referer: nil)
+        try await eventually { loader.image != nil }
+        loader.cancel()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(loader.image == nil)
+        loader.load(url: url("hold-returning"), referer: nil)
+        try await eventually { PreviewImageURLProtocol.startedCount == 2 }
+        loader.cancel()
+        try await eventually { PreviewImageURLProtocol.stoppedCount == 1 }
+        #expect(loader.image == nil)
+    }
+
+    @Test func continuousScrollCancelsStaleLookaheadBeforeScrollingStops() async throws {
+        let session = try makeSession()
+        defer { session.invalidateAndCancel() }
+        let posters = CatalogPosterPrefetcher(session: session)
+        defer { posters.cancel() }
+        let wallpapers = (0..<100).map { index in
+            CatalogWallpaper(id: "moving-\(index)", title: "Poster \(index)", category: "Anime",
+                attribution: "Test", previewImageURL: url(index < 20 ? "hold-stale-\(index)" : "moving-\(index)"),
+                sourcePageURL: nil, sources: [])
+        }
+        posters.update(wallpapers: wallpapers)
+        for item in wallpapers.prefix(4) { posters.setVisible(item.id, true) }
+        try await eventually { PreviewImageURLProtocol.startedCount == 3 }
+        for item in wallpapers.prefix(4) { posters.setVisible(item.id, false) }
+        posters.setVisible(wallpapers[50].id, true)
+        posters.setVisible(wallpapers[51].id, true)
+        var loadedDuringScroll = false
+        for tick in 0..<40 {
+            posters.setVisible(wallpapers[52].id, tick % 2 == 0)
+            posters.setVisible(wallpapers[53].id, tick % 2 != 0)
+            try await Task.sleep(for: .milliseconds(5))
+            if PreviewImageURLProtocol.startedPaths.contains("moving-54") { loadedDuringScroll = true }
+        }
+        #expect(loadedDuringScroll, "Lookahead must advance during continuous appearance callbacks")
+        #expect(PreviewImageURLProtocol.stoppedCount >= 3)
+    }
+
     private func makeSession() throws -> URLSession {
         CatalogPreviewImageLoader.clearCache()
         let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil,
@@ -140,6 +202,7 @@ private final class PreviewImageURLProtocol: URLProtocol, @unchecked Sendable {
     private static var body = Data()
     private static var started = 0
     private static var stopped = 0
+    private static var paths: [String] = []
 
     static var startedCount: Int {
         lock.lock(); defer { lock.unlock() }; return started
@@ -147,9 +210,12 @@ private final class PreviewImageURLProtocol: URLProtocol, @unchecked Sendable {
     static var stoppedCount: Int {
         lock.lock(); defer { lock.unlock() }; return stopped
     }
+    static var startedPaths: [String] {
+        lock.lock(); defer { lock.unlock() }; return paths
+    }
     static func reset(body: Data) {
         lock.lock(); defer { lock.unlock() }
-        self.body = body; started = 0; stopped = 0
+        self.body = body; started = 0; stopped = 0; paths = []
     }
     override class func canInit(with request: URLRequest) -> Bool {
         request.url?.host == "preview-image.test"
@@ -158,6 +224,7 @@ private final class PreviewImageURLProtocol: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         Self.lock.lock()
         Self.started += 1
+        Self.paths.append(request.url?.lastPathComponent ?? "")
         let body = Self.body
         Self.lock.unlock()
         guard request.url?.lastPathComponent.hasPrefix("hold-") != true,

@@ -9,8 +9,12 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class WallpaperEngineViewModel: ObservableObject {
-    @Published private(set) var projects: [WallpaperEngineProject]
-    @Published private(set) var localProjects: [WallpaperEngineCandidate] = []
+    @Published private(set) var projects: [WallpaperEngineProject] {
+        didSet { managedProjectsCache = nil }
+    }
+    @Published private(set) var localProjects: [WallpaperEngineCandidate] = [] {
+        didSet { managedProjectsCache = nil }
+    }
     @Published private(set) var isScanningLibrary = false
     @Published private(set) var libraryWarnings: [String] = []
     @Published private(set) var collectionDirectories: [URL] = []
@@ -48,6 +52,7 @@ final class WallpaperEngineViewModel: ObservableObject {
     private var locationTask: Task<Void, Never>?
     private var locationGeneration = 0
     private var libraryRefreshRequested = false
+    private var managedProjectsCache: [WallpaperEngineProject]?
     var chooseCollectionLocation: @MainActor ([URL]) -> URL? = WallpaperEngineLocationPanels.chooseCollection
     var showLocationPanel: @MainActor (WallpaperEngineLocationPanelRequest) throws -> URL? = WallpaperEngineLocationPanels.chooseLocation
     private let steamRootsProvider: @Sendable () -> [URL]
@@ -68,11 +73,14 @@ final class WallpaperEngineViewModel: ObservableObject {
     }
     deinit { timer?.invalidate(); importTask?.cancel(); propertyTask?.cancel(); scanTask?.cancel(); locationTask?.cancel() }
     var managedProjects: [WallpaperEngineProject] {
+        if let managedProjectsCache { return managedProjectsCache }
         let localPaths = Set(localProjects.map(\.id))
-        return projects.filter { project in
+        let result = projects.filter { project in
             guard let source = project.sourcePath else { return true }
             return !localPaths.contains(source)
         }
+        managedProjectsCache = result
+        return result
     }
     var libraryCount: Int { localProjects.count + managedProjects.count }
 

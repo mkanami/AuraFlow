@@ -29,3 +29,24 @@ import Testing
     timings.sort()
     print("[catalog-scroll] 600 cards; presentation reads median=\(timings[15]) ms p95=\(timings[28]) ms max=\(timings[29]) ms")
 }
+
+@Test func catalogScrollingIndexedViewportBenchmark() throws {
+    guard ProcessInfo.processInfo.environment["AURAFLOW_CATALOG_SCROLL_BENCHMARK"] == "1" else { return }
+    let ids = (0..<100_000).map { "viewport-\($0)" }
+    let index = CatalogPreviewViewportIndex(wallpaperIDs: ids)
+    let visible = Set(ids[50_000..<50_012])
+    var rebuilding: [Double] = [], indexed: [Double] = []
+    for _ in 0..<30 {
+        var start = ProcessInfo.processInfo.systemUptime
+        let rebuiltPlan = CatalogPreviewViewportPlan.make(wallpaperIDs: ids,
+            visibleIDs: visible, previousCenterIndex: 49_000)
+        rebuilding.append((ProcessInfo.processInfo.systemUptime - start) * 1000)
+        start = ProcessInfo.processInfo.systemUptime
+        let indexedPlan = CatalogPreviewViewportPlan.make(index: index,
+            visibleIDs: visible, previousCenterIndex: 49_000)
+        indexed.append((ProcessInfo.processInfo.systemUptime - start) * 1000)
+        #expect(indexedPlan == rebuiltPlan)
+    }
+    rebuilding.sort(); indexed.sort()
+    print("[catalog-scroll] 100000 cards; viewport median rebuilt=\(rebuilding[15]) ms indexed=\(indexed[15]) ms; indexed p95=\(indexed[28]) ms")
+}

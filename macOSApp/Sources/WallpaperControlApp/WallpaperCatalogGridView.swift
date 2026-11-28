@@ -3,7 +3,7 @@ import SwiftUI
 /// Scroll bookkeeping does not publish view changes. Card appearance must not
 /// invalidate the whole lazy grid just to update a set of visible IDs.
 @MainActor
-private final class CatalogGridViewport: ObservableObject {
+final class CatalogGridViewport: ObservableObject {
     var visibleIDs = Set<String>()
 }
 
@@ -54,7 +54,7 @@ struct WallpaperCatalogGridView: View {
             .onChange(of: catalogViewModel.isLoadingMore) { loading in
                 if !loading { requestMoreIfNearEnd() }
             }
-            .onChange(of: catalogViewModel.filteredWallpapers.map(\.id)) { ids in
+            .onChange(of: catalogViewModel.filteredWallpaperIDs) { ids in
                 viewport.visibleIDs.formIntersection(ids)
                 requestMoreIfNearEnd()
             }
@@ -68,11 +68,8 @@ struct WallpaperCatalogGridView: View {
     }
 
     private var wallpaperCards: some View {
-        let localURLs = viewModel.downloadedCatalogWallpapers.reduce(into: [String: URL]()) { result, item in
-            if result[item.wallpaperID] == nil { result[item.wallpaperID] = item.localURL }
-        }
-        return CatalogWallpaperCards(wallpapers: catalogViewModel.filteredWallpapers,
-            localURLs: localURLs, viewModel: viewModel, posterPrefetcher: posterPrefetcher,
+        CatalogWallpaperCards(wallpapers: catalogViewModel.filteredWallpapers,
+            localURLs: catalogViewModel.downloadedLocalURLs, viewModel: viewModel, posterPrefetcher: posterPrefetcher,
             viewport: viewport, requestMore: requestMoreIfNearEnd).equatable()
     }
 
@@ -92,7 +89,7 @@ struct WallpaperCatalogGridView: View {
 
 /// Footer progress must not rebuild the lazy grid and discard its measured row
 /// heights. Only actual card data or model identity changes invalidate this view.
-private struct CatalogWallpaperCards: View, Equatable {
+struct CatalogWallpaperCards: View, Equatable {
     let wallpapers: [CatalogWallpaper]
     let localURLs: [String: URL]
     let viewModel: AppViewModel

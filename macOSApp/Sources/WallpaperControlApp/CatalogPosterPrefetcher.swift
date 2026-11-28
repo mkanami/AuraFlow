@@ -6,7 +6,8 @@ import Foundation
 @MainActor
 final class CatalogPosterPrefetcher: ObservableObject {
     private let session: URLSession
-    private var wallpapers: [CatalogWallpaper] = []
+    private var wallpapersByID: [String: CatalogWallpaper] = [:]
+    private var index = CatalogPreviewViewportIndex(wallpaperIDs: [])
     private var visibleIDs: Set<String> = []
     private var previousCenter: Int?
     private var loaders: [URL: CatalogPreviewImageLoader] = [:]
@@ -16,13 +17,16 @@ final class CatalogPosterPrefetcher: ObservableObject {
     deinit { updateTask?.cancel() }
 
     func update(wallpapers: [CatalogWallpaper]) {
-        self.wallpapers = wallpapers
-        visibleIDs.formIntersection(wallpapers.map(\.id))
+        wallpapersByID = Dictionary(wallpapers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        index = CatalogPreviewViewportIndex(wallpaperIDs: wallpapers.map(\.id))
+        visibleIDs = visibleIDs.filter { index.indicesByID[$0] != nil }
+        previousCenter = nil
         schedule()
     }
 
     func setVisible(_ id: String, _ visible: Bool) {
-        if visible { visibleIDs.insert(id) } else { visibleIDs.remove(id) }
+        let changed = visible ? visibleIDs.insert(id).inserted : visibleIDs.remove(id) != nil
+        guard changed else { return }
         schedule()
     }
 
@@ -32,26 +36,29 @@ final class CatalogPosterPrefetcher: ObservableObject {
         for loader in loaders.values { loader.cancel() }
         loaders.removeAll()
         visibleIDs.removeAll()
-        wallpapers.removeAll()
+        wallpapersByID.removeAll()
+        index = CatalogPreviewViewportIndex(wallpaperIDs: [])
         previousCenter = nil
     }
 
     private func schedule() {
-        updateTask?.cancel()
+        // Throttle instead of debouncing: continuous scroll must still cancel
+        // stale lookahead, or it can occupy all image permits until timeout.
+        guard updateTask == nil else { return }
         updateTask = Task { [weak self] in
             // Coalesce a row's appearance callbacks and let visible posters
             // acquire their permits before speculative work starts.
             do { try await Task.sleep(nanoseconds: 30_000_000) } catch { return }
+            self?.updateTask = nil
             self?.prepareLookahead()
         }
     }
 
     private func prepareLookahead() {
-        let plan = CatalogPreviewViewportPlan.make(wallpaperIDs: wallpapers.map(\.id),
+        let plan = CatalogPreviewViewportPlan.make(index: index,
             visibleIDs: visibleIDs, previousCenterIndex: previousCenter)
         previousCenter = plan?.centerIndex
-        let byID = Dictionary(wallpapers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let ahead = (plan?.lookaheadIDs ?? []).prefix(12).compactMap { byID[$0] }
+        let ahead = (plan?.lookaheadIDs ?? []).prefix(12).compactMap { wallpapersByID[$0] }
         let urls = Set(ahead.compactMap(\.previewImageURL))
         for url in Array(loaders.keys) where !urls.contains(url) {
             loaders.removeValue(forKey: url)?.cancel()

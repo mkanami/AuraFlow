@@ -1,5 +1,23 @@
 import Foundation
 
+/// Build once when catalog data changes, rather than on every scroll update.
+struct CatalogPreviewViewportIndex: Sendable {
+    let wallpaperIDs: [String]
+    let indicesByID: [String: Int]
+
+    init(wallpaperIDs: [String]) {
+        var indices: [String: Int] = [:]
+        var ids: [String] = []
+        ids.reserveCapacity(wallpaperIDs.count)
+        for id in wallpaperIDs where indices[id] == nil {
+            indices[id] = ids.count
+            ids.append(id)
+        }
+        self.wallpaperIDs = ids
+        indicesByID = indices
+    }
+}
+
 /// A bounded, directional preview working set for the lazy catalog grid.
 /// Keeping this calculation independent from SwiftUI makes fast-scroll
 /// behavior deterministic and cheap to test.
@@ -14,12 +32,19 @@ struct CatalogPreviewViewportPlan: Equatable, Sendable {
         visibleIDs: Set<String>,
         previousCenterIndex: Int?
     ) -> CatalogPreviewViewportPlan? {
+        make(index: CatalogPreviewViewportIndex(wallpaperIDs: wallpaperIDs),
+             visibleIDs: visibleIDs, previousCenterIndex: previousCenterIndex)
+    }
+
+    static func make(
+        index: CatalogPreviewViewportIndex,
+        visibleIDs: Set<String>,
+        previousCenterIndex: Int?
+    ) -> CatalogPreviewViewportPlan? {
+        let wallpaperIDs = index.wallpaperIDs
         guard !wallpaperIDs.isEmpty, !visibleIDs.isEmpty else { return nil }
 
-        let indicesByID = Dictionary(
-            uniqueKeysWithValues: wallpaperIDs.enumerated().map { ($0.element, $0.offset) }
-        )
-        let visibleIndices = visibleIDs.compactMap { indicesByID[$0] }.sorted()
+        let visibleIndices = visibleIDs.compactMap { index.indicesByID[$0] }.sorted()
         guard let firstVisible = visibleIndices.first,
               let lastVisible = visibleIndices.last else { return nil }
 

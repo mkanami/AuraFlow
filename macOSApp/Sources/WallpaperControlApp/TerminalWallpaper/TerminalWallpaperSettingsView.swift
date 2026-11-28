@@ -303,10 +303,11 @@ struct TerminalWallpaperSettingsView: View {
                     // Search can return hundreds of programs. Instantiate glass
                     // only near the viewport, just like the saved library grid.
                     LazyVStack(alignment: .leading, spacing: 14) {
-                        ForEach(viewModel.catalogItems) { item in
-                            if let preset = viewModel.preset(for: item) {
-                                presetCard(preset, compact: true)
-                            }
+                        // Filter before ForEach so each element has exactly
+                        // one child. Counting conditional children can force
+                        // a lazy container to evaluate the entire search.
+                        ForEach(viewModel.catalogItems.compactMap { viewModel.preset(for: $0) }) { preset in
+                            presetCard(preset, compact: true)
                         }
                     }
                     if viewModel.catalogItems.isEmpty && !viewModel.catalogIsLoading {

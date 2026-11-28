@@ -29,10 +29,24 @@ final class CatalogViewModel: ObservableObject {
     @Published var hasMoreMusicWallpapers = true
     @Published var loadMoreFailed = false
     @Published var automaticPaginationPaused = false
-    @Published var downloadedWallpapers: [DownloadedCatalogWallpaper] = []
+    @Published var downloadedWallpapers: [DownloadedCatalogWallpaper] = [] {
+        didSet { visibleDownloadedCache = nil; downloadedLocalURLsCache = nil }
+    }
 
     var visibleDownloadedWallpapers: [DownloadedCatalogWallpaper] {
-        downloadedWallpapers.filter(CatalogContentPolicy.allows)
+        if let visibleDownloadedCache { return visibleDownloadedCache }
+        let result = downloadedWallpapers.filter(CatalogContentPolicy.allows)
+        visibleDownloadedCache = result
+        return result
+    }
+
+    var downloadedLocalURLs: [String: URL] {
+        if let downloadedLocalURLsCache { return downloadedLocalURLsCache }
+        let result = downloadedWallpapers.reduce(into: [String: URL]()) { result, item in
+            if result[item.wallpaperID] == nil { result[item.wallpaperID] = item.localURL }
+        }
+        downloadedLocalURLsCache = result
+        return result
     }
 
     private let catalogDisplayPageSize = 12
@@ -45,10 +59,13 @@ final class CatalogViewModel: ObservableObject {
     // getters run many times during SwiftUI layout and must not rescan media
     // metadata or execute content-policy matching on every scroll update.
     private var filteredCache: [CatalogWallpaper]?
+    private var filteredIDsCache: [String] = []
     private var displayedCache: [CatalogWallpaper]?
     private var knownCache: [CatalogWallpaper]?
     private var musicCountCache: Int?
     private var groupCountsCache: [CatalogWallpaperGroup: Int]?
+    private var visibleDownloadedCache: [DownloadedCatalogWallpaper]?
+    private var downloadedLocalURLsCache: [String: URL]?
 
     private func invalidateCatalogIndex() {
         filteredCache = nil; displayedCache = nil; knownCache = nil
@@ -73,7 +90,13 @@ final class CatalogViewModel: ObservableObject {
         if let filteredCache { return filteredCache }
         let result = makeFilteredWallpapers()
         filteredCache = result
+        filteredIDsCache = result.map(\.id)
         return result
+    }
+
+    var filteredWallpaperIDs: [String] {
+        _ = filteredWallpapers
+        return filteredIDsCache
     }
 
     private func makeFilteredWallpapers() -> [CatalogWallpaper] {

@@ -65,29 +65,8 @@ struct WallpaperEngineLibraryRows: View {
                      "No local Wallpaper Engine projects found. Connect the disk with your Steam library, or use Library Folder once for a custom location.")
                     .font(.caption).foregroundStyle(appearance.centerTextTone.secondaryTextColor)
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(model.localProjects) { candidate in
-                            WallpaperEngineLibraryRow(title: candidate.title, type: candidate.type,
-                                previewURL: candidate.previewURL, rootURL: candidate.url,
-                                entry: candidate.entryPath ?? candidate.url.lastPathComponent,
-                                warnings: candidate.warnings, failure: candidate.error,
-                                enabled: candidate.supported && !model.isImporting,
-                                preview: { model.previewLocalProject(candidate) },
-                                properties: candidate.supported && candidate.type == "web"
-                                    ? { model.previewLocalProject(candidate, editProperties: true) } : nil)
-                        }
-                        ForEach(model.managedProjects) { project in
-                            WallpaperEngineLibraryRow(title: project.title, type: project.type.rawValue,
-                                previewURL: project.previewURL, rootURL: project.rootURL,
-                                entry: project.entryPath, warnings: project.warnings,
-                                enabled: !model.isImporting,
-                                preview: { model.select(project) },
-                                properties: project.type == .web
-                                    ? { model.select(project); model.showsProperties = true } : nil)
-                        }
-                    }
-                }.frame(maxHeight: 360)
+                WallpaperEngineLibraryList(localProjects: model.localProjects,
+                    managedProjects: model.managedProjects, isImporting: model.isImporting, model: model).equatable()
             }
         }
         .task {
@@ -99,6 +78,45 @@ struct WallpaperEngineLibraryRows: View {
                 catch { return }
             }
         }
+    }
+}
+
+/// Periodic scan/runtime state must not invalidate the whole lazy collection.
+struct WallpaperEngineLibraryList: View, Equatable {
+    let localProjects: [WallpaperEngineCandidate]
+    let managedProjects: [WallpaperEngineProject]
+    let isImporting: Bool
+    let model: WallpaperEngineViewModel
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.localProjects == rhs.localProjects && lhs.managedProjects == rhs.managedProjects
+            && lhs.isImporting == rhs.isImporting && lhs.model === rhs.model
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                ForEach(localProjects) { candidate in
+                    WallpaperEngineLibraryRow(title: candidate.title, type: candidate.type,
+                        previewURL: candidate.previewURL, rootURL: candidate.url,
+                        entry: candidate.entryPath ?? candidate.url.lastPathComponent,
+                        warnings: candidate.warnings, failure: candidate.error,
+                        enabled: candidate.supported && !isImporting,
+                        preview: { model.previewLocalProject(candidate) },
+                        properties: candidate.supported && candidate.type == "web"
+                            ? { model.previewLocalProject(candidate, editProperties: true) } : nil)
+                }
+                ForEach(managedProjects) { project in
+                    WallpaperEngineLibraryRow(title: project.title, type: project.type.rawValue,
+                        previewURL: project.previewURL, rootURL: project.rootURL,
+                        entry: project.entryPath, warnings: project.warnings,
+                        enabled: !isImporting,
+                        preview: { model.select(project) },
+                        properties: project.type == .web
+                            ? { model.select(project); model.showsProperties = true } : nil)
+                }
+            }
+        }.frame(maxHeight: 360)
     }
 }
 
@@ -156,14 +174,18 @@ struct WallpaperEngineProjectPicker: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Import Wallpaper Engine").font(.title2)
             ScrollView {
-                ForEach(model.candidates) { candidate in
-                    HStack {
-                        Toggle(isOn: Binding(get: { model.selectedCandidates.contains(candidate.id) }, set: { enabled in
-                            if enabled { model.selectedCandidates.insert(candidate.id) } else { model.selectedCandidates.remove(candidate.id) }
-                        })) { Text(candidate.title) }.disabled(!candidate.supported)
-                        Text(candidate.supported ? candidate.type.capitalized : "Unsupported").font(.caption)
-                    }.padding(.vertical, 5)
-                    if let error = candidate.error { Text(error).font(.caption).foregroundStyle(.secondary) }
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    ForEach(model.candidates) { candidate in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Toggle(isOn: Binding(get: { model.selectedCandidates.contains(candidate.id) }, set: { enabled in
+                                    if enabled { model.selectedCandidates.insert(candidate.id) } else { model.selectedCandidates.remove(candidate.id) }
+                                })) { Text(candidate.title) }.disabled(!candidate.supported)
+                                Text(candidate.supported ? candidate.type.capitalized : "Unsupported").font(.caption)
+                            }.padding(.vertical, 5)
+                            if let error = candidate.error { Text(error).font(.caption).foregroundStyle(.secondary) }
+                        }
+                    }
                 }
             }.frame(maxHeight: 330)
             HStack {
@@ -182,7 +204,7 @@ struct WallpaperEnginePropertiesEditor: View {
         VStack(alignment: .leading, spacing: 16) {
             Text(model.selectedProject?.title ?? "Web Properties").font(.title2)
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(model.selectedProject?.properties ?? []) { property in
                         propertyControl(property)
                     }
