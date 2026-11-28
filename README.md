@@ -54,12 +54,11 @@ supported sessions, and remaining features. The sections below describe macOS.
   </tbody>
 </table>
 
-## Latest release — 1.3.6
+## Latest release — 1.3.6-UI fix
 
-- Refreshed downloads (build 17) restore video wallpaper after lid sleep, missed wake/display notifications, and detached or hidden Desktop surfaces. Preserve Stop, fullscreen pause, effects, and music position during recovery.
-- Fix the immediate launch crash reported on Intel Macs with macOS Sequoia ([#17](https://github.com/mkanami/AuraFlow/issues/17)). The app now finds its bundled catalog resources inside `Contents/Resources`.
-- Show clear reinstall instructions if application resources are missing or damaged.
-- Check startup of installed ZIP and DMG copies on Intel, Apple Silicon, and Rosetta 2.
+- Keep native macOS window buttons at their standard size and position. Smaller Speed and Volume panels leave room for them in narrow windows.
+- Improve virtualization in catalogs, downloaded wallpapers, and Wallpaper Engine lists: preserve scroll position, keep a bounded set of visible cards, cancel stale preview requests, and limit decoded image caching and prefetch work.
+- The refreshed downloads remain version **1.3.6**, build **17**.
 
 See the [release notes](https://github.com/mkanami/AuraFlow/releases/tag/v1.3.6)
 and [changelog](CHANGELOG.md) for details. macOS archives support both Apple Silicon

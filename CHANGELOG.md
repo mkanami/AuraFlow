@@ -2,6 +2,9 @@
 
 ## 1.3.6 — 2026-11-19
 
+- Refresh the existing 1.3.6 downloads on 2026-11-28 as **1.3.6-UI fix**, retaining version 1.3.6 and build 17.
+- Keep macOS window buttons at their native size and position; make the Speed and Volume panels smaller so they remain clear of the window controls when resizing.
+- Improve virtualization in catalogs, downloaded wallpapers, and Wallpaper Engine lists. Preserve scroll positions during pagination and status updates, keep visible card realization bounded, cancel stale preview loads, prioritize visible posters, and bound decoded image caching and lookahead work.
 - Refresh the existing 1.3.6 download archives on 2026-11-20 (build 17) with video wallpaper recovery after lost sleep/wake notifications, detached layers, hidden Desktop windows, or missed display changes. Preserve decoded frames through lid/display transitions and fullscreen or manual pauses, request the current frame after wake, and verify video-surface readiness as well as playback progress.
 - Fix the startup crash reported in [#17](https://github.com/mkanami/AuraFlow/issues/17) on Intel Macs running macOS Sequoia. Resolve catalog resources from `Contents/Resources`, without depending on paths from the build machine.
 - Verify relocated ZIP and DMG app startup on Intel, Apple Silicon, and Rosetta 2; report missing or damaged resources with reinstall instructions.
