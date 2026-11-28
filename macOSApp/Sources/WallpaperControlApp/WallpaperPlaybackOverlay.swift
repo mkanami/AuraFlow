@@ -1,8 +1,15 @@
 import SwiftUI
 
 enum WallpaperPlaybackOverlayLayout {
+    static let verticalPadding: CGFloat = 8
+    static let horizontalPadding: CGFloat = 14
+
     static func width(available: CGFloat, includesVolume: Bool) -> CGFloat {
-        includesVolume ? min(1000, max(0, available - 8)) : min(max(available * 0.46, 420), min(720, available))
+        // The caller already reserves 24 pt at each window edge. Keep the
+        // centered row at least 80 pt from both edges so native window controls
+        // have their own space, including the glass border and shadow.
+        let clearWidth = max(0, available - 112)
+        return includesVolume ? min(940, clearWidth) : min(max(available * 0.46, 400), min(680, clearWidth))
     }
 }
 
@@ -83,7 +90,8 @@ private struct WallpaperVolumeOverlay: View {
         }
         .foregroundStyle(appearance.topTextTone.primaryTextColor)
         .frame(minHeight: 24)
-        .padding(.vertical, 10).padding(.horizontal, 16)
+        .padding(.vertical, WallpaperPlaybackOverlayLayout.verticalPadding)
+        .padding(.horizontal, WallpaperPlaybackOverlayLayout.horizontalPadding)
         .modifier(WallpaperPlaybackPillGlass())
         .help(audioContent.explanation)
         .task(id: viewModel.currentVideoURL) {

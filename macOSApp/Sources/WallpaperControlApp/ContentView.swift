@@ -130,10 +130,6 @@ struct AuraControlSurfaceMetrics {
     }
 }
 
-private func speedOverlayPillWidth(for availableWidth: CGFloat) -> CGFloat {
-    min(max(availableWidth * 0.46, 420), 720)
-}
-
 struct WallpaperSourceButtonAnchorKey: PreferenceKey {
     static let defaultValue: Anchor<CGRect>? = nil
     static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
@@ -1982,7 +1978,7 @@ struct SpeedOverlay: View {
     @Environment(\.adaptiveGlassAppearance) private var adaptiveGlassAppearance
 
     private var pillWidth: CGFloat {
-        widthOverride ?? speedOverlayPillWidth(for: availableWidth)
+        widthOverride ?? WallpaperPlaybackOverlayLayout.width(available: availableWidth, includesVolume: false)
     }
 
     private var compactControlSize: ControlSize {
@@ -2023,8 +2019,8 @@ struct SpeedOverlay: View {
                 .frame(minWidth: 32, alignment: .trailing)
         }
         .controlSize(compactControlSize)
-        .padding(.vertical, 10)
-        .padding(.horizontal, 16)
+        .padding(.vertical, WallpaperPlaybackOverlayLayout.verticalPadding)
+        .padding(.horizontal, WallpaperPlaybackOverlayLayout.horizontalPadding)
         .frame(width: pillWidth)
         .modifier(WallpaperPlaybackPillGlass())
     }
@@ -3011,19 +3007,6 @@ struct WindowAccessor: NSViewRepresentable {
                 detachObservers()
                 configuredWindow = window
                 let center = NotificationCenter.default
-                let names: [Notification.Name] = [
-                    NSWindow.didBecomeKeyNotification,
-                    NSWindow.didResignKeyNotification,
-                    NSWindow.didBecomeMainNotification,
-                    NSWindow.didResignMainNotification
-                ]
-                observers = names.map { name in
-                    NotificationObserverLifetime(center.addObserver(forName: name, object: window, queue: .main) { _ in
-                        Task { @MainActor in
-                            applyStandardWindowButtonAppearance(for: window)
-                        }
-                    })
-                }
                 observers.append(
                     NotificationObserverLifetime(center.addObserver(forName: NSWindow.willMoveNotification, object: window, queue: .main) { [weak self] _ in
                         MainActor.assumeIsolated { self?.interaction.begin() }

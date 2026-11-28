@@ -102,7 +102,8 @@ func wallpaperAudioSurvivesFrameBlending(audio: Bool) async throws {
 }
 
 @Test func wallpaperAudioOverlayFitsNarrowAndWideWindows() {
-    for width in [480.0, 640.0, 900.0, 1500.0] {
+    // The main window has a 760 pt minimum and 24 pt content margins.
+    for width in [712.0, 752.0, 900.0, 1500.0] {
         let total = WallpaperPlaybackOverlayLayout.width(available: width, includesVolume: true)
         #expect(total <= width)
         #expect((total - 12) * 0.43 > 190)
