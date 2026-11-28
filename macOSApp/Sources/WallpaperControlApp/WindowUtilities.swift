@@ -8,6 +8,8 @@ private var auraFlowStoredWindowFrames: [ObjectIdentifier: NSRect] = [:]
 @MainActor
 private final class AuraFlowMainWindowDelegate: NSObject, NSWindowDelegate {
     private var pendingButtonLayouts = Set<ObjectIdentifier>()
+    private var positioningWindows = Set<ObjectIdentifier>()
+    private var buttonObservers: [ObjectIdentifier: (ids: Set<ObjectIdentifier>, tokens: [NotificationObserverLifetime])] = [:]
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         sender.orderOut(nil)
@@ -25,17 +27,58 @@ private final class AuraFlowMainWindowDelegate: NSObject, NSWindowDelegate {
     }
 
     func updateButtonLayout(for window: NSWindow) {
-        positionStandardWindowButtons(for: window)
         let id = ObjectIdentifier(window)
+        observeButtonFrames(for: window)
+        guard positioningWindows.insert(id).inserted else { return }
+        positionStandardWindowButtons(for: window)
+        positioningWindows.remove(id)
+        scheduleButtonLayout(for: window)
+    }
+
+    private func scheduleButtonLayout(for window: NSWindow) {
+        let id = ObjectIdentifier(window)
+        guard !window.styleMask.contains(.fullScreen), !positioningWindows.contains(id) else { return }
         guard pendingButtonLayouts.insert(id).inserted else { return }
-        // AppKit can place its buttons again after the resize notification.
-        // Coalesce that final pass without retaining closed windows.
+        // Activation and native titlebar drawing can reset frames after all
+        // resize/focus callbacks have finished. Observe those actual frame
+        // changes, rather than assuming one deferred resize pass is the last.
         DispatchQueue.main.async { [weak window] in
             self.pendingButtonLayouts.remove(id)
-            guard let window, !window.styleMask.contains(.fullScreen) else { return }
+            guard let window, self.buttonObservers[id] != nil,
+                  !window.styleMask.contains(.fullScreen) else { return }
+            self.positioningWindows.insert(id)
             window.contentView?.superview?.layoutSubtreeIfNeeded()
             positionStandardWindowButtons(for: window)
+            self.positioningWindows.remove(id)
         }
+    }
+
+    private func observeButtonFrames(for window: NSWindow) {
+        let id = ObjectIdentifier(window)
+        let buttons = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton]
+            .compactMap { window.standardWindowButton($0) }
+        let ids = Set(buttons.map(ObjectIdentifier.init))
+        guard buttonObservers[id]?.ids != ids else { return }
+        let center = NotificationCenter.default
+        var tokens = buttons.map { button in
+            button.postsFrameChangedNotifications = true
+            return NotificationObserverLifetime(center.addObserver(
+                forName: NSView.frameDidChangeNotification, object: button, queue: .main
+            ) { [weak window] _ in
+                MainActor.assumeIsolated {
+                    if let window { self.scheduleButtonLayout(for: window) }
+                }
+            })
+        }
+        tokens.append(NotificationObserverLifetime(center.addObserver(
+            forName: NSWindow.willCloseNotification, object: window, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                self.buttonObservers.removeValue(forKey: id)
+                self.pendingButtonLayouts.remove(id)
+            }
+        }))
+        buttonObservers[id] = (ids, tokens)
     }
 }
 

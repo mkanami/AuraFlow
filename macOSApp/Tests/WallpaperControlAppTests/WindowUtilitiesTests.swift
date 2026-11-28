@@ -109,6 +109,15 @@ struct WindowChromeLayoutTests {
         applyStandardWindowButtonAppearance(for: window)
         try await settle(content)
         #expect(buttons.map(\.frame) == expected)
+        // Native activation/display can run even later, with no new window
+        // resize, screen, or focus notification. This reproduces the live bug.
+        for _ in 0..<3 {
+            for (button, native) in zip(buttons, nativeFrames) { button.frame = native }
+            try await settle(content)
+            #expect(buttons.map(\.frame) == expected)
+            #expect(content.frame == contentFrame)
+            #expect(window.frame == windowFrame)
+        }
         #expect(!window.isVisible)
     }
 
