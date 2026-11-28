@@ -7,9 +7,35 @@ private var auraFlowStoredWindowFrames: [ObjectIdentifier: NSRect] = [:]
 
 @MainActor
 private final class AuraFlowMainWindowDelegate: NSObject, NSWindowDelegate {
+    private var pendingButtonLayouts = Set<ObjectIdentifier>()
+
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         sender.orderOut(nil)
         return false
+    }
+
+    func windowDidResize(_ notification: Notification) { updateButtonLayout(notification) }
+    func windowDidChangeScreen(_ notification: Notification) { updateButtonLayout(notification) }
+    func windowDidChangeBackingProperties(_ notification: Notification) { updateButtonLayout(notification) }
+    func windowDidExitFullScreen(_ notification: Notification) { updateButtonLayout(notification) }
+
+    private func updateButtonLayout(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        updateButtonLayout(for: window)
+    }
+
+    func updateButtonLayout(for window: NSWindow) {
+        positionStandardWindowButtons(for: window)
+        let id = ObjectIdentifier(window)
+        guard pendingButtonLayouts.insert(id).inserted else { return }
+        // AppKit can place its buttons again after the resize notification.
+        // Coalesce that final pass without retaining closed windows.
+        DispatchQueue.main.async { [weak window] in
+            self.pendingButtonLayouts.remove(id)
+            guard let window, !window.styleMask.contains(.fullScreen) else { return }
+            window.contentView?.superview?.layoutSubtreeIfNeeded()
+            positionStandardWindowButtons(for: window)
+        }
     }
 }
 
@@ -64,6 +90,25 @@ func applyStandardWindowButtonAppearance(for window: NSWindow) {
             button.appearance = NSAppearance(named: .aqua)
         }
         button.needsDisplay = true
+    }
+    auraFlowMainWindowDelegate.updateButtonLayout(for: window)
+}
+
+@MainActor
+private func positionStandardWindowButtons(for window: NSWindow) {
+    // Full-screen controls belong to the system's revealable titlebar.
+    guard !window.styleMask.contains(.fullScreen), let content = window.contentView else { return }
+    let windowTop = content.convert(content.bounds, to: nil).maxY
+    // Keep native-size controls in the strip above the existing playback pills.
+    // Moving the chrome leaves every panel's layout and appearance unchanged.
+    let topInset: CGFloat = 2
+    for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+        guard let button = window.standardWindowButton(type), let parent = button.superview else { continue }
+        let current = button.convert(button.bounds, to: nil)
+        let target = parent.convert(current.offsetBy(dx: 0, dy: windowTop - topInset - current.maxY), from: nil)
+        if abs(button.frame.minY - target.minY) > 0.01 {
+            button.setFrameOrigin(NSPoint(x: button.frame.minX, y: target.minY))
+        }
     }
 }
 

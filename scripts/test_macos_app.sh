@@ -17,7 +17,7 @@ mkdir -p "$TASK_LOG_DIR"
 # Agent tests change the process-wide NSApplication lifecycle and activation
 # policy. SwiftUI windows need a fresh application host afterwards. Both phases
 # together run the complete suite; --skip and --filter use the identical set.
-TASK_WINDOW_SUITES='CatalogCardInteractionTests|CatalogVirtualizationTests|MainControlPanelTests|PreviewViewportTests|SettingsPopupLayoutTests|AnimationPanelLayoutTests|TerminalPreviewWindowResizeTests|TerminalWallpaperSectionInteractionTests|EngineLibraryHeaderTests'
+TASK_WINDOW_SUITES='CatalogCardInteractionTests|CatalogVirtualizationTests|WindowChromeLayoutTests|MainControlPanelTests|PreviewViewportTests|SettingsPopupLayoutTests|AnimationPanelLayoutTests|TerminalPreviewWindowResizeTests|TerminalWallpaperSectionInteractionTests|EngineLibraryHeaderTests'
 
 run_window_tests() {
   "$TASK_SWIFT" test --package-path "$TASK_ROOT/macOSApp" --sdk "$TASK_SDK" \
