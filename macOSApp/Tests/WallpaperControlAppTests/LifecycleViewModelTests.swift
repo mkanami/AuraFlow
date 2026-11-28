@@ -5,15 +5,12 @@ import Testing
 @MainActor
 private func makeLifecycleViewModel(
     controller: MockNativeWallpaperController,
-    preparationDelay: UInt64 = 0,
+    prepareVideo: (@MainActor @Sendable (URL) async throws -> PreparedLifecycleVideo)? = nil,
     setAlertMessage: @escaping (String?) -> Void = { _ in }
 ) -> LifecycleViewModel {
     let viewModel = LifecycleViewModel()
-    let prepare: @MainActor @Sendable (URL) async throws -> PreparedLifecycleVideo = { url in
-        if preparationDelay > 0 {
-            try await Task.sleep(nanoseconds: preparationDelay)
-        }
-        return PreparedLifecycleVideo(url: url, summary: nil)
+    let prepare: @MainActor @Sendable (URL) async throws -> PreparedLifecycleVideo = prepareVideo ?? { url in
+        PreparedLifecycleVideo(url: url, summary: nil)
     }
 
     viewModel.configure(
@@ -35,6 +32,35 @@ private func makeLifecycleViewModel(
         )
     )
     return viewModel
+}
+
+@MainActor
+private final class LifecyclePreparationGate {
+    private(set) var callCount = 0
+    private var waiters: [(URL, CheckedContinuation<PreparedLifecycleVideo, Never>)] = []
+
+    func prepare(_ url: URL) async -> PreparedLifecycleVideo {
+        callCount += 1
+        // Deliberately finish even after cancellation: the lifecycle must also
+        // reject a stale result from preparation that cannot be interrupted.
+        return await withCheckedContinuation { waiters.append((url, $0)) }
+    }
+
+    func waitUntilStarted() async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while waiters.isEmpty {
+            try #require(ContinuousClock.now < deadline, "Lifecycle preparation did not start")
+            try await Task.sleep(for: .milliseconds(1))
+        }
+    }
+
+    func finish() {
+        let pending = waiters
+        waiters.removeAll()
+        for (url, continuation) in pending {
+            continuation.resume(returning: PreparedLifecycleVideo(url: url, summary: nil))
+        }
+    }
 }
 
 @Test @MainActor
@@ -92,20 +118,32 @@ func lifecycleViewModelOwnsStartLockStopAndRemoveOperations() async {
 }
 
 @Test @MainActor
-func lifecycleViewModelCoalescesDuplicatesAndSupersedesStalePreparation() async {
+func lifecycleViewModelCoalescesDuplicatesAndSupersedesStalePreparation() async throws {
     let controller = MockNativeWallpaperController()
+    let preparation = LifecyclePreparationGate()
     let viewModel = makeLifecycleViewModel(
         controller: controller,
-        preparationDelay: 80_000_000
+        prepareVideo: { await preparation.prepare($0) }
     )
+    defer { preparation.finish(); viewModel.cancel() }
     let videoURL = URL(fileURLWithPath: "/tmp/lifecycle-coalescing.mp4")
 
     viewModel.start(selectedVideoURL: videoURL, hasPendingPreview: false)
     viewModel.start(selectedVideoURL: videoURL, hasPendingPreview: false)
-    try? await Task.sleep(nanoseconds: 10_000_000)
+    #expect(viewModel.pendingIntentName == "start")
+    try await preparation.waitUntilStarted()
+    #expect(viewModel.activeIntentName == "start")
+    // Cover duplicate requests both before and during preparation.
+    viewModel.start(selectedVideoURL: videoURL, hasPendingPreview: false)
+    #expect(preparation.callCount == 1)
+    #expect(viewModel.pendingIntentName == nil)
     viewModel.clearWallpaper()
+    #expect(viewModel.pendingIntentName == "remove")
+    #expect(controller.startCallCount == 0)
+    preparation.finish()
     await waitForLifecycleToBecomeIdle(viewModel)
 
+    #expect(preparation.callCount == 1)
     #expect(controller.startCallCount == 0)
     #expect(controller.clearCallCount == 1)
     #expect(viewModel.state == .idle)
@@ -115,10 +153,7 @@ func lifecycleViewModelCoalescesDuplicatesAndSupersedesStalePreparation() async 
 @Test @MainActor
 func lifecycleViewModelCancellationClearsQueuedWork() async {
     let controller = MockNativeWallpaperController()
-    let viewModel = makeLifecycleViewModel(
-        controller: controller,
-        preparationDelay: 150_000_000
-    )
+    let viewModel = makeLifecycleViewModel(controller: controller)
     let videoURL = URL(fileURLWithPath: "/tmp/lifecycle-cancellation.mp4")
 
     viewModel.start(selectedVideoURL: videoURL, hasPendingPreview: false)
