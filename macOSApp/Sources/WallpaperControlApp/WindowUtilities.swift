@@ -5,11 +5,17 @@ let auraFlowMainWindowIdentifier = NSUserInterfaceItemIdentifier("AuraFlowMainWi
 @MainActor
 private var auraFlowStoredWindowFrames: [ObjectIdentifier: NSRect] = [:]
 
+private struct NativeWindowButtonGeometry {
+    let frameFromTopLeading: NSRect
+    let bounds: NSRect
+}
+
 @MainActor
 private final class AuraFlowMainWindowDelegate: NSObject, NSWindowDelegate {
     private var pendingButtonLayouts = Set<ObjectIdentifier>()
     private var positioningWindows = Set<ObjectIdentifier>()
     private var buttonObservers: [ObjectIdentifier: (ids: Set<ObjectIdentifier>, tokens: [NotificationObserverLifetime])] = [:]
+    private var nativeButtonGeometry: [ObjectIdentifier: [NSWindow.ButtonType: NativeWindowButtonGeometry]] = [:]
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         sender.orderOut(nil)
@@ -30,7 +36,7 @@ private final class AuraFlowMainWindowDelegate: NSObject, NSWindowDelegate {
         let id = ObjectIdentifier(window)
         observeButtonFrames(for: window)
         guard positioningWindows.insert(id).inserted else { return }
-        positionStandardWindowButtons(for: window)
+        positionButtons(for: window)
         positioningWindows.remove(id)
         scheduleButtonLayout(for: window)
     }
@@ -48,7 +54,8 @@ private final class AuraFlowMainWindowDelegate: NSObject, NSWindowDelegate {
                   !window.styleMask.contains(.fullScreen) else { return }
             self.positioningWindows.insert(id)
             window.contentView?.superview?.layoutSubtreeIfNeeded()
-            positionStandardWindowButtons(for: window)
+            self.observeButtonFrames(for: window)
+            self.positionButtons(for: window)
             self.positioningWindows.remove(id)
         }
     }
@@ -60,15 +67,18 @@ private final class AuraFlowMainWindowDelegate: NSObject, NSWindowDelegate {
         let ids = Set(buttons.map(ObjectIdentifier.init))
         guard buttonObservers[id]?.ids != ids else { return }
         let center = NotificationCenter.default
-        var tokens = buttons.map { button in
+        var tokens = buttons.flatMap { button in
             button.postsFrameChangedNotifications = true
-            return NotificationObserverLifetime(center.addObserver(
-                forName: NSView.frameDidChangeNotification, object: button, queue: .main
-            ) { [weak window] _ in
-                MainActor.assumeIsolated {
-                    if let window { self.scheduleButtonLayout(for: window) }
-                }
-            })
+            button.postsBoundsChangedNotifications = true
+            return [NSView.frameDidChangeNotification, NSView.boundsDidChangeNotification].map { name in
+                NotificationObserverLifetime(center.addObserver(
+                    forName: name, object: button, queue: .main
+                ) { [weak window] _ in
+                    MainActor.assumeIsolated {
+                        if let window { self.scheduleButtonLayout(for: window) }
+                    }
+                })
+            }
         }
         tokens.append(NotificationObserverLifetime(center.addObserver(
             forName: NSWindow.willCloseNotification, object: window, queue: .main
@@ -76,9 +86,60 @@ private final class AuraFlowMainWindowDelegate: NSObject, NSWindowDelegate {
             MainActor.assumeIsolated {
                 self.buttonObservers.removeValue(forKey: id)
                 self.pendingButtonLayouts.remove(id)
+                self.nativeButtonGeometry.removeValue(forKey: id)
             }
         }))
         buttonObservers[id] = (ids, tokens)
+    }
+
+    private func positionButtons(for window: NSWindow) {
+        // The revealable full-screen titlebar remains managed by AppKit.
+        guard !window.styleMask.contains(.fullScreen), let content = window.contentView else { return }
+        let windowBounds = content.convert(content.bounds, to: nil)
+        guard windowBounds.width > 0, windowBounds.height > 0 else { return }
+        let id = ObjectIdentifier(window)
+        let rightToLeft = window.windowTitlebarLayoutDirection == .rightToLeft
+        let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+        if nativeButtonGeometry[id] == nil {
+            var geometry: [NSWindow.ButtonType: NativeWindowButtonGeometry] = [:]
+            for type in types {
+                guard let button = window.standardWindowButton(type) else { continue }
+                let frame = button.convert(button.bounds, to: nil)
+                let top = windowBounds.maxY - frame.maxY
+                guard frame.width > 0, frame.height > 0, top >= 0 else { return }
+                let leading = rightToLeft ? windowBounds.maxX - frame.maxX : frame.minX - windowBounds.minX
+                geometry[type] = NativeWindowButtonGeometry(frameFromTopLeading:
+                    NSRect(x: leading, y: top, width: frame.width, height: frame.height), bounds: button.bounds)
+            }
+            guard geometry.count == types.count else { return }
+            nativeButtonGeometry[id] = geometry
+        }
+        guard let geometry = nativeButtonGeometry[id] else { return }
+        // Reserve the existing playback row without changing its layout. Using
+        // the full row also keeps chrome stable when individual panels hide.
+        let playbackWidth = WallpaperPlaybackOverlayLayout.width(
+            available: max(0, windowBounds.width - 48), includesVolume: true)
+        let playback = NSRect(x: (windowBounds.width - playbackWidth) / 2,
+            y: 18, width: playbackWidth, height: 44)
+        let scale = WindowButtonLayout.scale(nativeFrames: geometry.values.map(\.frameFromTopLeading),
+            playbackFrame: playback)
+        for type in types {
+            guard let button = window.standardWindowButton(type), let parent = button.superview,
+                  let native = geometry[type] else { continue }
+            let scaled = WindowButtonLayout.frame(native: native.frameFromTopLeading, scale: scale)
+            let x = rightToLeft ? windowBounds.maxX - scaled.maxX : windowBounds.minX + scaled.minX
+            let frame = NSRect(x: x, y: windowBounds.maxY - scaled.maxY,
+                width: scaled.width, height: scaled.height)
+            let target = parent.convert(frame, from: nil)
+            if button.frame != target { button.frame = target }
+            // Native drawing and hover glyphs keep their original coordinate
+            // space, so the view transform scales both axes equally.
+            let bounds = button.bounds
+            if abs(bounds.minX - native.bounds.minX) > 0.001 || abs(bounds.minY - native.bounds.minY) > 0.001 ||
+                abs(bounds.width - native.bounds.width) > 0.001 || abs(bounds.height - native.bounds.height) > 0.001 {
+                button.bounds = native.bounds
+            }
+        }
     }
 }
 
@@ -109,50 +170,8 @@ func configureWindowForClientDecorations(_ window: NSWindow) {
 
 @MainActor
 func applyStandardWindowButtonAppearance(for window: NSWindow) {
-    let buttonColors: [(NSWindow.ButtonType, NSColor)] = [
-        (.closeButton, NSColor(srgbRed: 1.0, green: 95.0 / 255.0, blue: 87.0 / 255.0, alpha: 1.0)),
-        (.miniaturizeButton, NSColor(srgbRed: 1.0, green: 189.0 / 255.0, blue: 46.0 / 255.0, alpha: 1.0)),
-        (.zoomButton, NSColor(srgbRed: 40.0 / 255.0, green: 205.0 / 255.0, blue: 65.0 / 255.0, alpha: 1.0))
-    ]
-    for (buttonType, color) in buttonColors {
-        guard let button = window.standardWindowButton(buttonType) else { continue }
-        button.isHidden = false
-        button.alphaValue = 1.0
-        button.wantsLayer = true
-        button.isBordered = false
-        button.image = nil
-        button.alternateImage = nil
-        button.contentTintColor = .clear
-        button.bezelColor = .clear
-        button.layer?.shadowOpacity = 0
-        button.layer?.backgroundColor = color.cgColor
-        button.layer?.cornerRadius = max(button.bounds.height * 0.5, 0)
-        button.layer?.masksToBounds = true
-        button.layer?.borderWidth = 0
-        if #available(macOS 10.14, *) {
-            button.appearance = NSAppearance(named: .aqua)
-        }
-        button.needsDisplay = true
-    }
+    // Preserve the system's colors, inactive state, border and hover symbols.
     auraFlowMainWindowDelegate.updateButtonLayout(for: window)
-}
-
-@MainActor
-private func positionStandardWindowButtons(for window: NSWindow) {
-    // Full-screen controls belong to the system's revealable titlebar.
-    guard !window.styleMask.contains(.fullScreen), let content = window.contentView else { return }
-    let windowTop = content.convert(content.bounds, to: nil).maxY
-    // Keep native-size controls in the strip above the existing playback pills.
-    // Moving the chrome leaves every panel's layout and appearance unchanged.
-    let topInset: CGFloat = 2
-    for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-        guard let button = window.standardWindowButton(type), let parent = button.superview else { continue }
-        let current = button.convert(button.bounds, to: nil)
-        let target = parent.convert(current.offsetBy(dx: 0, dy: windowTop - topInset - current.maxY), from: nil)
-        if abs(button.frame.minY - target.minY) > 0.01 {
-            button.setFrameOrigin(NSPoint(x: button.frame.minX, y: target.minY))
-        }
-    }
 }
 
 @MainActor
