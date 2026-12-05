@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add Frost, Embers and Moss presets with an irregular, shallow border. Frost melts beneath the cursor and freezes back after it leaves; ember fragments rekindle and luminous moss regrows. Add independent intensity, width, cursor radius and recovery controls, cached material textures, and native Lock Screen movie rendering.
+- Add Frost, Embers and Moss presets with an irregular border. Frost melts beneath the cursor and freezes back after it leaves; ember fragments rekindle and luminous moss regrows. Add coverage from a fine rim to the full screen, an independent cursor melt radius, intensity and recovery controls, cached material textures, and native Lock Screen movie rendering.
 
 ## 1.3.6 — 2026-11-19
 

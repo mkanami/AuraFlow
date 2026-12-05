@@ -12,7 +12,7 @@ public enum WallpaperEdgeMaterial: String, Codable, CaseIterable, Identifiable, 
     }
     public var detail: String {
         switch self {
-        case .frost: return "An uneven ice rim melts beneath the cursor, then slowly freezes over. The center stays clear."
+        case .frost: return "Ice grows inward from uneven edges, melts beneath the cursor, then slowly freezes over. Freeze reach can cover the whole screen."
         case .embers: return "A charred amber rim dims beneath the cursor, then rekindles with a gentle pulse."
         case .moss: return "Fine luminous fronds retreat beneath the cursor and gradually grow back along the edges."
         }

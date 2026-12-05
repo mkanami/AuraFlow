@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-/// A small, display-independent heat field. Only border cells are simulated;
+/// A small, display-independent heat field covering the entire pane;
 /// the full-resolution material texture is never repainted by pointer motion.
 struct WallpaperEdgeRecovery {
     private struct Cell {
@@ -28,9 +28,7 @@ struct WallpaperEdgeRecovery {
             for column in 0..<width {
                 let p = CGPoint(x: (Double(column) + 0.5) / Double(width) * aspect.width,
                                 y: (1 - (Double(row) + 0.5) / Double(height)) * aspect.height)
-                if min(p.x, p.y, aspect.width - p.x, aspect.height - p.y) < 0.22 {
-                    cells.append(Cell(index: row * width + column, point: p))
-                }
+                cells.append(Cell(index: row * width + column, point: p))
             }
         }
     }
@@ -42,7 +40,10 @@ struct WallpaperEdgeRecovery {
         } : nil
         defer { previousCursor = pointer }
         guard dt > 0 else { return false }
-        let radius = 0.065 + settings.edgeCursorSize * 0.15
+        let cellSpan = max(aspect.width / Double(width), aspect.height / Double(height))
+        // Even the smallest spot must contain a fully cleared mask cell;
+        // otherwise subpixel cursor positions leave ice at the brush center.
+        let radius = max(0.008, cellSpan * 1.5) + pow(settings.edgeCursorSize, 1.8) * 0.6
         let response = 1 - exp(-dt * 32)
         var changed = false
         for index in cells.indices {

@@ -58,7 +58,7 @@ struct WallpaperEdgeEffectsTests {
 
     @Test(arguments: WallpaperEdgeMaterial.allCases, [CGSize(width: 800, height: 500), CGSize(width: 400, height: 700)])
     func materialTexturesLeaveTheCenterClearAndHaveUnevenInnerEdges(material: WallpaperEdgeMaterial, size: CGSize) throws {
-        let image = try #require(WallpaperEdgeTexture.make(size: size, scale: 2, material: material, coverage: 1))
+        let image = try #require(WallpaperEdgeTexture.make(size: size, scale: 2, material: material, coverage: 0.45))
         let pixels = try rgba(image)
         let width = image.width, height = image.height
         #expect(pixels[(height/2 * width + width/2)*4+3] == 0)
@@ -71,6 +71,68 @@ struct WallpaperEdgeEffectsTests {
         let y = max(1, Int(Double(min(width, height)) * 0.04))
         let alphas = stride(from: margin, to: width - margin, by: 5).map { Int(pixels[(y*width+$0)*4+3]) }
         #expect((alphas.max() ?? 0) - (alphas.min() ?? 0) > 25)
+    }
+
+    @Test(arguments: WallpaperEdgeMaterial.allCases, [CGSize(width: 640, height: 400), CGSize(width: 360, height: 640)])
+    func coverageSliderRunsFromAFineRimToEveryPixel(material: WallpaperEdgeMaterial, size: CGSize) throws {
+        let thin = try #require(WallpaperEdgeTexture.make(size: size, scale: 1, material: material, coverage: 0))
+        let full = try #require(WallpaperEdgeTexture.make(size: size, scale: 1, material: material, coverage: 1))
+        let narrow = try rgba(thin), covered = try rgba(full)
+        let width = full.width, height = full.height
+        let margin = Int(Double(min(width, height)) * 0.02)
+        for row in stride(from: margin, to: height - margin, by: 13) {
+            for col in stride(from: margin, to: width - margin, by: 13) {
+                #expect(narrow[(row*width+col)*4+3] == 0, "0% must leave only a fine edge")
+                #expect(covered[(row*width+col)*4+3] > 60, "100% must cover every part of the center, including portrait screens")
+            }
+        }
+    }
+
+    @Test(arguments: [30.0, 60.0])
+    func fullScreenIceMeltsAtTheCenterAndTheCursorRadiusIsIndependent(fps: Double) {
+        var settings = WallpaperEffectsPreset.frost.settings
+        settings.edgeCoverage = 1
+        settings.edgeCursorSize = 0
+        var small = WallpaperEdgeRecovery(size: CGSize(width: 1000, height: 600))
+        var large = small
+        for _ in 0..<Int(fps) { _ = small.advance(cursor: .zero, deltaTime: 1/fps, settings: settings) }
+        settings.edgeCursorSize = 1
+        for _ in 0..<Int(fps) { _ = large.advance(cursor: .zero, deltaTime: 1/fps, settings: settings) }
+        let near = CGPoint(x: 0.2, y: 0)
+        #expect(small.opacity(at: .zero) < 0.02 && small.opacity(at: near) == 1)
+        #expect(large.opacity(at: .zero) < 0.02 && large.opacity(at: near) < 0.02)
+        #expect(large.opacity(at: CGPoint(x: 1, y: 1)) == 1)
+        for _ in 0..<Int(fps * 5) { _ = large.advance(cursor: nil, deltaTime: 1/fps, settings: settings) }
+        #expect(large.opacity(at: .zero) == 1 && large.opacity(at: near) == 1)
+    }
+
+    @Test @MainActor func fullScreenPixelsMeltAtTheCenterAndRadiusChangesReuseTheTexture() throws {
+        let size = CGSize(width: 640, height: 400)
+        var settings = WallpaperEffectsPreset.frost.settings
+        settings.edgeCoverage = 1
+        let layer = WallpaperEdgeLayer()
+        layer.render(settings: settings, size: size, scale: 1, time: 0, cursor: nil)
+        let frozen = try composed(layer, size: size), generation = layer.textureGeneration
+        settings.edgeCursorSize = 0.8
+        for frame in 1...30 {
+            layer.render(settings: settings, size: size, scale: 1, time: Double(frame)/60, cursor: .zero)
+        }
+        let melted = try composed(layer, size: size)
+        let before = try rgba(frozen), after = try rgba(melted)
+        let center = (200 * 640 + 320) * 4
+        #expect(Int(before[center]) - Int(after[center]) > 80)
+        #expect(before[0] == after[0], "A center melt must preserve distant ice")
+        #expect(layer.textureGeneration == generation)
+        if let directory = ProcessInfo.processInfo.environment["AURAFLOW_EDGE_PREVIEWS"] {
+            let root = URL(fileURLWithPath: directory)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            try write(frozen, to: root.appendingPathComponent("frost-full-screen.png"))
+            try write(melted, to: root.appendingPathComponent("frost-full-screen-melt.png"))
+            settings.edgeCoverage = 0
+            layer.resetInteraction()
+            layer.render(settings: settings, size: size, scale: 1, time: 1, cursor: nil)
+            try write(composed(layer, size: size), to: root.appendingPathComponent("frost-thin-rim.png"))
+        }
     }
 
     @Test @MainActor func cachedTextureAndMaskRenderTheActualUpperLeftMeltWithoutMirroring() throws {

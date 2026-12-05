@@ -9,17 +9,23 @@ enum WallpaperEdgeTexture {
         let factor = min(max(1, scale), 1600 / max(size.width, size.height))
         let width = max(2, Int(size.width * factor)), height = max(2, Int(size.height * factor))
         let unit = Double(min(width, height))
-        let depth = 0.035 + coverage * 0.095
+        let reach = min(1, max(0, coverage))
+        // Keep the default near the original shallow rim, while letting the
+        // last part of the slider carry the freeze front through the center.
+        let depth = 0.003 + 0.64 * pow(reach, 2.7)
+        let fill = min(1, max(0, (reach - 0.8) / 0.2))
+        let fullScreen = fill * fill * (3 - 2 * fill)
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         for row in 0..<height {
             for column in 0..<width {
                 let x = Double(column) / unit, y = Double(row) / unit
                 let distance = Double(min(column, row, width - 1 - column, height - 1 - row)) / unit
-                guard distance < depth * 1.22 else { continue }
+                guard distance < depth * 1.5 else { continue }
                 let cloud = noise(x * 12 + 19, y * 12 + 7) * 0.6
                     + noise(x * 33, y * 33) * 0.27 + noise(x * 87, y * 87) * 0.13
-                let contour = depth * (0.25 + cloud * 1.25)
-                let falloff = max(0, 1 - distance / contour)
+                let irregularContour = depth * (0.25 + cloud * 1.25)
+                let contour = irregularContour + (depth - irregularContour) * fullScreen
+                let falloff = min(1, max(0, (contour - distance) / min(contour, 0.12)))
                 let grain = noise(x * 430, y * 430)
                 let alpha: Double
                 let color: (Double, Double, Double)
@@ -59,7 +65,7 @@ enum WallpaperEdgeTexture {
             let span = side.isMultiple(of: 2) ? size.width : size.height
             var along: CGFloat = -6
             while along < span {
-                let length = short * depth * (0.2 + random.next() * 0.9)
+                let length = short * min(depth, 0.14) * (0.2 + random.next() * 0.9)
                 let root: CGPoint
                 let angle: Double
                 switch side {
@@ -71,6 +77,19 @@ enum WallpaperEdgeTexture {
                 frond(context, root: root, angle: angle + (random.next() - 0.5) * 1.3,
                     length: length, material: material, random: &random)
                 along += 5 + random.next() * 23
+            }
+        }
+        if reach > 0.55 {
+            // Fine crystals also grow across the pane as the freeze front
+            // advances. Cap their size independently of the coverage radius.
+            let count = min(800, Int(size.width * size.height / (short * short) * 220 * (reach - 0.55)))
+            for _ in 0..<count {
+                let root = CGPoint(x: random.next() * size.width, y: random.next() * size.height)
+                let column = min(width - 1, Int(root.x / size.width * Double(width)))
+                let row = min(height - 1, Int((1 - root.y / size.height) * Double(height)))
+                guard pixels[(row * width + column) * 4 + 3] > 80 else { continue }
+                frond(context, root: root, angle: random.next() * .pi * 2,
+                    length: short * (0.012 + random.next() * 0.035), material: material, random: &random)
             }
         }
         return context.makeImage()

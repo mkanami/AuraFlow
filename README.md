@@ -126,14 +126,16 @@ the pointer for lighting and parallax; turn it off for ambient motion. Flat medi
 simulated depth: the wallpaper, light, and foreground particles move at different
 rates, without separating objects in the source image.
 
-**Interactive edges** adds an irregular material rim while keeping the center
-clear. **Frost** combines cloudy ice with fine feathered crystals. The actual
+**Interactive edges** adds an irregular material rim. **Frost** combines cloudy
+ice with fine feathered crystals. **Freeze reach** runs from a very thin rim at
+0% to ice across the full screen at 100%, including the center. The actual
 cursor melts a local patch, fast sweeps leave a connected trail, and the rim
 freezes over after the pointer leaves. **Embers** adds a charred amber rim that
 dims and rekindles; **Glowing moss** has fine green fronds that retreat and
-regrow. Both have a gentle brightness pulse. Edge intensity, width, cursor
-radius and recovery speed are independent controls. Even at maximum width,
-the rim stays within the outer fifth of the shorter display dimension.
+regrow. Both have a gentle brightness pulse and the same coverage range.
+Intensity, coverage, **Melt radius** and recovery speed are independent controls.
+Melt radius ranges from a small spot to a broad circle around the cursor,
+including when the whole screen is frozen.
 Turn off **React to cursor** to keep an undisturbed rim. Material textures are
 cached; cursor motion updates only a small border mask. Live Desktop and preview
 surfaces support melting; prepared native Lock Screen movies contain the rim
