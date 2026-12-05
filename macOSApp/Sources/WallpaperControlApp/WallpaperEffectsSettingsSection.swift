@@ -37,12 +37,11 @@ struct WallpaperEffectsSettingsSection: View {
 
             if viewModel.wallpaperEffects.enabled {
                 AuraGlassContentGroup(spacing: 8) {
-                    HStack(spacing: 8) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: 8)], alignment: .leading, spacing: 8) {
                         ForEach(WallpaperEffectsPreset.allCases) { preset in
                             Button(preset.title) { viewModel.applyWallpaperEffectsPreset(preset) }
                                 .help("Apply the \(preset.title) effect preset")
                         }
-                        Spacer(minLength: 0)
                     }
                     .modifier(WallpaperEffectsGlassButtons())
                     .controlSize(.small)
@@ -55,6 +54,18 @@ struct WallpaperEffectsSettingsSection: View {
                 lightColorMenu
 
                 Divider()
+                Toggle("Interactive edges", isOn: binding(\.edgeEffectEnabled))
+                if viewModel.wallpaperEffects.edgeEffectEnabled {
+                    colorMenu("Edge material", selection: binding(\.edgeMaterial),
+                        options: WallpaperEdgeMaterial.allCases, name: { $0.title })
+                    effectSlider("Edge intensity", value: \.edgeIntensity)
+                    effectSlider("Edge width", value: \.edgeCoverage)
+                    effectSlider("Cursor radius", value: \.edgeCursorSize)
+                    effectSlider("Recovery speed", value: \.edgeRecovery)
+                    Text(viewModel.wallpaperEffects.edgeMaterial.detail)
+                        .font(.system(size: 13)).foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
+                }
+
                 Toggle("Parallax", isOn: binding(\.parallaxEnabled))
                 if viewModel.wallpaperEffects.parallaxEnabled {
                     effectSlider("Depth", value: \.parallaxAmount)

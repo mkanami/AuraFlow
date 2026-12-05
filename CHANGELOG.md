@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add Frost, Embers and Moss presets with an irregular, shallow border. Frost melts beneath the cursor and freezes back after it leaves; ember fragments rekindle and luminous moss regrows. Add independent intensity, width, cursor radius and recovery controls, cached material textures, and native Lock Screen movie rendering.
+
 ## 1.3.6 — 2026-11-19
 
 - Refresh the existing 1.3.6 downloads on 2026-11-28 as **1.3.6-UI fix**, retaining version 1.3.6 and build 17.

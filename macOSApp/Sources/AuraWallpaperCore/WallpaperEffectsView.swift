@@ -287,7 +287,7 @@ public final class WallpaperEffectsView: NSView {
             }
             overlay.isHidden = !settings.hasAnimatedEffects
             if !overlay.isHidden {
-                overlay.render(settings: settings, motion: motion, size: bounds.size, scale: window?.backingScaleFactor ?? 1)
+                overlay.render(settings: settings, motion: motion, size: bounds.size, scale: window?.backingScaleFactor ?? 1, cursor: cursor)
             }
             renderGlass(contentFrame: frame, at: frameTime ?? CACurrentMediaTime())
             overlay.setRainComposited(glassRenderer.map { !$0.layer.isHidden } ?? false)
@@ -330,6 +330,7 @@ public final class WallpaperEffectsView: NSView {
         presentationActive = false
         stopGlass()
         motion = WallpaperEffectsMotion()
+        overlay.resetInteraction()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         motionContainer.layer?.setAffineTransform(.identity)

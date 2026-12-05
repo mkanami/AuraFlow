@@ -9,6 +9,8 @@ final class WallpaperEffectsOverlay: CALayer {
     private let ghosts = (0..<3).map { _ in CAGradientLayer() }
     private let sparkles = (0..<48).map { _ in CAShapeLayer() }
     private let rain = WallpaperRainLayer()
+    private let edges = WallpaperEdgeLayer()
+    func resetInteraction() { edges.resetInteraction() }
     var rainLighting: WallpaperRainLighting {
         get { rain.lighting }
         set { rain.lighting = newValue }
@@ -48,6 +50,7 @@ final class WallpaperEffectsOverlay: CALayer {
         }
         for sparkle in sparkles { sparkle.name = "sparkle"; addSublayer(sparkle) }
         addSublayer(rain)
+        addSublayer(edges)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -59,7 +62,7 @@ final class WallpaperEffectsOverlay: CALayer {
     private(set) var styleGeneration: UInt64 = 0
 
     /// Pointer-only frames update transforms and opacity; gradient textures and paths stay cached.
-    func render(settings: WallpaperEffectsSettings, motion: WallpaperEffectsMotion, size: CGSize, scale: CGFloat) {
+    func render(settings: WallpaperEffectsSettings, motion: WallpaperEffectsMotion, size: CGSize, scale: CGFloat, cursor: CGPoint? = nil) {
         configure(settings: settings, size: size, scale: scale)
         let focus = CGPoint(x: size.width * (0.5 + motion.pointer.x * 0.44),
                             y: size.height * (0.5 + motion.pointer.y * 0.44))
@@ -94,6 +97,7 @@ final class WallpaperEffectsOverlay: CALayer {
         rain.render(settings: settings, motion: motion, size: size, scale: scale,
             renderSprites: !rainUsesGlassCompositor)
         rainVisible = rain.hasVisibleDrops
+        edges.render(settings: settings, size: size, scale: scale, time: motion.elapsedTime, cursor: cursor)
     }
 
     private func configure(settings: WallpaperEffectsSettings, size: CGSize, scale: CGFloat) {

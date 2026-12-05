@@ -65,6 +65,26 @@ private func effectsBytes(_ buffer: CVPixelBuffer) -> [UInt8] {
     return Array(UnsafeBufferPointer(start: pointer, count: CVPixelBufferGetBytesPerRow(buffer)*CVPixelBufferGetHeight(buffer)))
 }
 
+@Test(arguments: WallpaperEdgeMaterial.allCases) @MainActor
+func nativeEffectsFramesContainTheMaterialRimAndPreserveTheClearCenter(material: WallpaperEdgeMaterial) throws {
+    let size = CGSize(width: 320, height: 200)
+    let input = CIImage(color: CIColor(red: 0.1, green: 0.15, blue: 0.3))
+        .cropped(to: CGRect(origin: .zero, size: size))
+    let buffer = try effectsBuffer(width: 320, height: 200)
+    try WallpaperEffectsFrameRenderer(size: size, settings: WallpaperEffectsSettings())
+        .render(image: input, into: buffer, deltaTime: 1.0/30, scaleMode: .fill)
+    let original = effectsBytes(buffer)
+    var settings = WallpaperEffectsPreset.frost.settings
+    settings.edgeMaterial = material
+    let renderer = try WallpaperEffectsFrameRenderer(size: size, settings: settings)
+    try renderer.render(image: input, into: buffer, deltaTime: 1.0/30, scaleMode: .fill)
+    let effected = effectsBytes(buffer), row = CVPixelBufferGetBytesPerRow(buffer)
+    let center = 100 * row + 160 * 4
+    #expect(Array(effected[center..<center+4]) == Array(original[center..<center+4]))
+    #expect(zip(original, effected).filter { abs(Int($0) - Int($1)) > 10 }.count > 300,
+        "The material must exist in the actual native movie pixels without a window or cursor")
+}
+
 @Test @MainActor func nativeEffectsOffscreenFramesPreserveOrientationAndCompositeRealRainAndGlass() throws {
     let size = CGSize(width: 320, height: 200), rect = CGRect(origin: .zero, size: size)
     let blue = CIImage(color: CIColor(red: 0, green: 0, blue: 1)).cropped(to: rect)

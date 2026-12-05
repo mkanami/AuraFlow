@@ -109,7 +109,8 @@ Lock Screen playback is enabled by default. Scale is unavailable for web project
 
 Expand **Wallpaper Effects** in Playback Settings to enable effects for the
 Desktop, Lock Screen and main preview. Effects work with images, videos, terminal wallpapers,
-and web projects. Choose **Subtle**, **Cinematic**, or **Dreamy**, or adjust each
+and web projects. Choose **Subtle**, **Cinematic**, **Dreamy**, **Frost**, **Embers**,
+or **Moss**, or adjust each
 effect separately. Controls include depth, smoothing, light color, glow size,
 blur, bloom, particle density, rain color, speed, and wind. **Falling Rain** is blue by
 default, with red, cyan, purple, green, gold, pink, and white alternatives. Its
@@ -124,6 +125,19 @@ seconds while rain is visible; sprites and blur are cached. **React to cursor** 
 the pointer for lighting and parallax; turn it off for ambient motion. Flat media uses
 simulated depth: the wallpaper, light, and foreground particles move at different
 rates, without separating objects in the source image.
+
+**Interactive edges** adds an irregular material rim while keeping the center
+clear. **Frost** combines cloudy ice with fine feathered crystals. The actual
+cursor melts a local patch, fast sweeps leave a connected trail, and the rim
+freezes over after the pointer leaves. **Embers** adds a charred amber rim that
+dims and rekindles; **Glowing moss** has fine green fronds that retreat and
+regrow. Both have a gentle brightness pulse. Edge intensity, width, cursor
+radius and recovery speed are independent controls. Even at maximum width,
+the rim stays within the outer fifth of the shorter display dimension.
+Turn off **React to cursor** to keep an undisturbed rim. Material textures are
+cached; cursor motion updates only a small border mask. Live Desktop and preview
+surfaces support melting; prepared native Lock Screen movies contain the rim
+without cursor input. The three material presets leave parallax and glow off.
 
 **Rain on Glass** is a separate mode and can run together with Falling Rain.
 Small beads have individual, fixed asymmetrical contours, proportions and

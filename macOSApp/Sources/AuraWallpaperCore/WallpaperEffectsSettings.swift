@@ -45,6 +45,12 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
     public var glassRainWind = 0.5
     public var glassRainBlur = 0.2
     public var glassRainRefraction = 0.5
+    public var edgeEffectEnabled = false
+    public var edgeMaterial: WallpaperEdgeMaterial = .frost
+    public var edgeIntensity = 0.75
+    public var edgeCoverage = 0.45
+    public var edgeCursorSize = 0.45
+    public var edgeRecovery = 0.45
     public var rainColor: WallpaperRainColor = .blue
     public var ambientSpeed = 0.3
     public var tint: WallpaperEffectsTint = .pearl
@@ -62,7 +68,8 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
             || (reflectionEnabled && reflectionIntensity > 0)
             || (sparkleEnabled && sparkleAmount > 0)
             || (rainEnabled && rainAmount > 0)
-            || (glassRainEnabled && glassRainIntensity > 0))
+            || (glassRainEnabled && glassRainIntensity > 0)
+            || (edgeEffectEnabled && edgeIntensity > 0))
     }
 
     public func normalized() -> Self {
@@ -79,7 +86,8 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
         \.smoothing, \.parallaxAmount, \.glowIntensity, \.glowSize,
         \.flareIntensity, \.reflectionIntensity, \.bloomIntensity, \.bloomRadius, \.blurAmount,
         \.sparkleAmount, \.rainAmount, \.rainSpeed, \.rainAngle, \.rainBlur, \.ambientSpeed,
-        \.glassRainIntensity, \.glassRainSpeed, \.glassRainWind, \.glassRainBlur, \.glassRainRefraction
+        \.glassRainIntensity, \.glassRainSpeed, \.glassRainWind, \.glassRainBlur, \.glassRainRefraction,
+        \.edgeIntensity, \.edgeCoverage, \.edgeCursorSize, \.edgeRecovery
     ] }
 
     private enum CodingKeys: String, CodingKey {
@@ -89,6 +97,7 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
         case sparkleEnabled, sparkleAmount, ambientSpeed, tint
         case rainEnabled, rainAmount, rainSpeed, rainAngle, rainColor, rainBlur
         case glassRainEnabled, glassRainSlidingEnabled, glassRainIntensity, glassRainSpeed, glassRainWind, glassRainBlur, glassRainRefraction
+        case edgeEffectEnabled, edgeMaterial, edgeIntensity, edgeCoverage, edgeCursorSize, edgeRecovery
     }
 
     public init(from decoder: Decoder) throws {
@@ -125,6 +134,14 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
         glassRainWind = try values.decodeIfPresent(Double.self, forKey: .glassRainWind) ?? glassRainWind
         glassRainBlur = try values.decodeIfPresent(Double.self, forKey: .glassRainBlur) ?? glassRainBlur
         glassRainRefraction = try values.decodeIfPresent(Double.self, forKey: .glassRainRefraction) ?? glassRainRefraction
+        edgeEffectEnabled = try values.decodeIfPresent(Bool.self, forKey: .edgeEffectEnabled) ?? edgeEffectEnabled
+        edgeIntensity = try values.decodeIfPresent(Double.self, forKey: .edgeIntensity) ?? edgeIntensity
+        edgeCoverage = try values.decodeIfPresent(Double.self, forKey: .edgeCoverage) ?? edgeCoverage
+        edgeCursorSize = try values.decodeIfPresent(Double.self, forKey: .edgeCursorSize) ?? edgeCursorSize
+        edgeRecovery = try values.decodeIfPresent(Double.self, forKey: .edgeRecovery) ?? edgeRecovery
+        if let raw = try values.decodeIfPresent(String.self, forKey: .edgeMaterial) {
+            edgeMaterial = WallpaperEdgeMaterial(rawValue: raw) ?? .frost
+        }
         if let rawRainColor = try values.decodeIfPresent(String.self, forKey: .rainColor) {
             rainColor = WallpaperRainColor(rawValue: rawRainColor) ?? .blue
         }
@@ -137,7 +154,7 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
 }
 
 public enum WallpaperEffectsPreset: String, CaseIterable, Identifiable {
-    case subtle, cinematic, dreamy
+    case subtle, cinematic, dreamy, frost, embers, moss
     public var id: String { rawValue }
     public var title: String { rawValue.capitalized }
 
@@ -167,6 +184,11 @@ public enum WallpaperEffectsPreset: String, CaseIterable, Identifiable {
             result.bloomEnabled = true
             result.bloomIntensity = 0.25
             result.tint = .aurora
+        case .frost, .embers, .moss:
+            result.parallaxEnabled = false
+            result.glowEnabled = false
+            result.edgeEffectEnabled = true
+            result.edgeMaterial = self == .embers ? .embers : (self == .moss ? .moss : .frost)
         }
         return result
     }
