@@ -39,12 +39,17 @@ struct WallpaperEffectsSettingsSection: View {
                 AuraGlassContentGroup(spacing: 8) {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: 8)], alignment: .leading, spacing: 8) {
                         ForEach(WallpaperEffectsPreset.allCases) { preset in
-                            Button(preset.title) { viewModel.applyWallpaperEffectsPreset(preset) }
+                            Button { viewModel.applyWallpaperEffectsPreset(preset) } label: {
+                                Text(preset.title)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .frame(maxWidth: .infinity, minHeight: 28)
+                                    .padding(.horizontal, 4)
+                            }
                                 .help("Apply the \(preset.title) effect preset")
                         }
                     }
                     .modifier(WallpaperEffectsGlassButtons())
-                    .controlSize(.small)
+                    .controlSize(.regular)
                 }
 
                 Toggle("React to cursor", isOn: binding(\.reactsToCursor))
@@ -140,9 +145,14 @@ struct WallpaperEffectsSettingsSection: View {
 
                 Text("Effects pause with playback, sleep and Reduce Motion. Low Power Mode uses 30 fps. The Desktop and Lock Screen share these settings.")
                     .font(.system(size: 13)).foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
-                Button("Reset effects") { viewModel.resetWallpaperEffects() }
+                Button { viewModel.resetWallpaperEffects() } label: {
+                    Text("Reset effects")
+                        .font(.system(size: 14, weight: .semibold))
+                        .frame(minHeight: 28)
+                        .padding(.horizontal, 10)
+                }
                     .modifier(WallpaperEffectsGlassButtons())
-                    .controlSize(.small)
+                    .controlSize(.regular)
             }
         }
         .font(.system(size: 15, weight: .medium))
@@ -212,6 +222,7 @@ struct WallpaperEffectsSettingsSection: View {
                     }
                 }
                 .focusable()
+                .modifier(WallpaperEffectsFocusAppearance())
                 .onMoveCommand { direction in
                     switch direction {
                     case .right, .up: adjust(key, by: 0.01)
@@ -238,6 +249,7 @@ private struct WallpaperEffectsGlassButtons: ViewModifier {
         #if compiler(>=6.2.3)
         if #available(macOS 26.1, *) {
             content.buttonStyle(.glass(.clear))
+                .buttonBorderShape(.roundedRectangle(radius: 12))
         } else {
             compatibleButtons(content)
         }
@@ -251,11 +263,23 @@ private struct WallpaperEffectsGlassButtons: ViewModifier {
         #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             content.buttonStyle(.glass)
+                .buttonBorderShape(.roundedRectangle(radius: 12))
         } else {
             content.buttonStyle(AuraGlassButtonStyle(fillWidth: false, compact: true))
         }
         #else
         content.buttonStyle(AuraGlassButtonStyle(fillWidth: false, compact: true))
         #endif
+    }
+}
+
+private struct WallpaperEffectsFocusAppearance: ViewModifier {
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(macOS 14.0, *) {
+            content.focusEffectDisabled()
+        } else {
+            content
+        }
     }
 }
