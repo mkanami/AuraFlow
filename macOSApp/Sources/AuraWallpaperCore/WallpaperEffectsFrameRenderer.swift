@@ -29,6 +29,7 @@ import QuartzCore
 
     init(size: CGSize, settings: WallpaperEffectsSettings) throws {
         self.size = size
+        overlay.synchronousEdgeTexture = true
         var ambient = settings.normalized()
         // A native movie has no pointer input. Use the same gentle ambient
         // motion as the Desktop's cursor-independent setting.

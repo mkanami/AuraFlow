@@ -4,6 +4,9 @@ import Foundation
 /// Deterministic cloudy ice, crystal fronds and two alternate living materials.
 /// Built only when geometry, material or coverage changes, never per frame.
 enum WallpaperEdgeTexture {
+    static func cloud(x: Double, y: Double) -> Double {
+        noise(x * 12 + 19, y * 12 + 7) * 0.6 + noise(x * 33, y * 33) * 0.27 + noise(x * 87, y * 87) * 0.13
+    }
     static func make(size: CGSize, scale: CGFloat, material: WallpaperEdgeMaterial, coverage: Double) -> CGImage? {
         guard size.width > 0, size.height > 0 else { return nil }
         let factor = min(max(1, scale), 1600 / max(size.width, size.height))
@@ -21,8 +24,7 @@ enum WallpaperEdgeTexture {
                 let x = Double(column) / unit, y = Double(row) / unit
                 let distance = Double(min(column, row, width - 1 - column, height - 1 - row)) / unit
                 guard distance < depth * 1.5 else { continue }
-                let cloud = noise(x * 12 + 19, y * 12 + 7) * 0.6
-                    + noise(x * 33, y * 33) * 0.27 + noise(x * 87, y * 87) * 0.13
+                let cloud = cloud(x: x, y: y)
                 let irregularContour = depth * (0.25 + cloud * 1.25)
                 let contour = irregularContour + (depth - irregularContour) * fullScreen
                 let falloff = min(1, max(0, (contour - distance) / min(contour, 0.12)))

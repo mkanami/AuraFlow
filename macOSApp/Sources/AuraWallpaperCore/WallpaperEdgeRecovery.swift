@@ -1,77 +1,92 @@
 import CoreGraphics
 import Foundation
 
-/// A small, display-independent heat field covering the entire pane;
-/// the full-resolution material texture is never repainted by pointer motion.
+/// A bounded heat field. Only swept brush bounds and still-recovering cells
+/// are visited; an untouched pane has no simulation work.
 struct WallpaperEdgeRecovery {
-    private struct Cell {
-        var index: Int
-        var point: CGPoint
-        var heat = 0.0
-        var age = 0.0
-    }
     let width: Int
     let height: Int
     private let aspect: CGSize
-    private var cells: [Cell] = []
+    private let xs: [Double]
+    private let ys: [Double]
+    private var heat: [Double]
+    private var heldUntil: [Double]
+    private var activeFlags: [Bool]
+    private var active: [Int] = []
+    private var time = 0.0
     private var previousCursor: CGPoint?
     private(set) var pixels: [UInt8]
+    private(set) var visitedCells = 0
 
     init(size: CGSize) {
         let longest = max(1, size.width, size.height)
-        width = max(2, Int((size.width / longest * 240).rounded()))
-        height = max(2, Int((size.height / longest * 240).rounded()))
+        let width = max(2, Int((size.width / longest * 240).rounded()))
+        let height = max(2, Int((size.height / longest * 240).rounded()))
+        self.width = width; self.height = height
         let unit = max(1, min(size.width, size.height))
-        aspect = CGSize(width: size.width / unit, height: size.height / unit)
-        pixels = [UInt8](repeating: 255, count: width * height)
-        for row in 0..<height {
-            for column in 0..<width {
-                let p = CGPoint(x: (Double(column) + 0.5) / Double(width) * aspect.width,
-                                y: (1 - (Double(row) + 0.5) / Double(height)) * aspect.height)
-                cells.append(Cell(index: row * width + column, point: p))
-            }
-        }
+        let aspect = CGSize(width: size.width / unit, height: size.height / unit)
+        self.aspect = aspect
+        xs = (0..<width).map { (Double($0) + 0.5) / Double(width) * aspect.width }
+        ys = (0..<height).map { (1 - (Double($0) + 0.5) / Double(height)) * aspect.height }
+        let count = width * height
+        heat = .init(repeating: 0, count: count)
+        heldUntil = .init(repeating: 0, count: count)
+        activeFlags = .init(repeating: false, count: count)
+        pixels = .init(repeating: 255, count: count)
     }
 
     mutating func advance(cursor: CGPoint?, deltaTime: Double, settings: WallpaperEffectsSettings) -> Bool {
+        visitedCells = 0
         let dt = deltaTime.isFinite ? min(0.1, max(0, deltaTime)) : 0
         let pointer = settings.reactsToCursor ? cursor.map {
             CGPoint(x: ($0.x + 1) * 0.5 * aspect.width, y: ($0.y + 1) * 0.5 * aspect.height)
         } : nil
         defer { previousCursor = pointer }
         guard dt > 0 else { return false }
-        let cellSpan = max(aspect.width / Double(width), aspect.height / Double(height))
-        // Even the smallest spot must contain a fully cleared mask cell;
-        // otherwise subpixel cursor positions leave ice at the brush center.
-        let radius = max(0.008, cellSpan * 1.5) + pow(settings.edgeCursorSize, 1.8) * 0.6
-        let response = 1 - exp(-dt * 32)
-        var changed = false
-        for index in cells.indices {
-            var cell = cells[index]
-            var target = 0.0
-            if let pointer {
-                let start = previousCursor ?? pointer
-                let vx = pointer.x - start.x, vy = pointer.y - start.y
-                let length = vx * vx + vy * vy
-                let t = length > 0 ? min(1, max(0,
-                    ((cell.point.x - start.x) * vx + (cell.point.y - start.y) * vy) / length)) : 0
-                let dx = cell.point.x - start.x - t * vx, dy = cell.point.y - start.y - t * vy
-                let distance = sqrt(dx * dx + dy * dy) / radius
-                let feather = min(1, max(0, (distance - 0.5) / 0.5))
-                target = 1 - feather * feather * (3 - 2 * feather)
-            }
-            if target > 0.01 {
-                cell.heat += max(0, target - cell.heat) * response
-                cell.age = 0
-            } else {
-                cell.age += dt
-                if cell.age > 0.25 {
-                    cell.heat = max(0, cell.heat - dt * (0.12 + settings.edgeRecovery * 0.65))
+        time += dt
+        if let pointer {
+            let cellWidth = aspect.width / Double(width), cellHeight = aspect.height / Double(height)
+            let radius = max(0.008, max(cellWidth, cellHeight) * 1.5) + pow(settings.edgeCursorSize, 1.8) * 0.6
+            let start = previousCursor ?? pointer
+            let vx = pointer.x - start.x, vy = pointer.y - start.y
+            let length = vx * vx + vy * vy, radiusSquared = radius * radius
+            let left = max(0, Int(floor((min(start.x, pointer.x) - radius) / cellWidth)))
+            let right = min(width - 1, Int(floor((max(start.x, pointer.x) + radius) / cellWidth)))
+            let top = max(0, Int(floor((aspect.height - max(start.y, pointer.y) - radius) / cellHeight)))
+            let bottom = min(height - 1, Int(floor((aspect.height - min(start.y, pointer.y) + radius) / cellHeight)))
+            let response = 1 - exp(-dt * 32)
+            if left <= right, top <= bottom {
+                for row in top...bottom {
+                    for column in left...right {
+                        visitedCells += 1
+                        let px = xs[column] - start.x, py = ys[row] - start.y
+                        let t = length > 0 ? min(1, max(0, (px * vx + py * vy) / length)) : 0
+                        let dx = px - t * vx, dy = py - t * vy
+                        let distanceSquared = dx * dx + dy * dy
+                        guard distanceSquared < radiusSquared else { continue }
+                        let feather = max(0, (sqrt(distanceSquared) / radius - 0.5) * 2)
+                        let target = 1 - feather * feather * (3 - 2 * feather)
+                        guard target > 0.01 else { continue }
+                        let index = row * width + column
+                        heat[index] += max(0, target - heat[index]) * response
+                        heldUntil[index] = time + 0.25
+                        if !activeFlags[index] { activeFlags[index] = true; active.append(index) }
+                    }
                 }
             }
-            let alpha = UInt8((max(0, min(1, 1 - cell.heat)) * 255).rounded())
-            if pixels[cell.index] != alpha { pixels[cell.index] = alpha; changed = true }
-            cells[index] = cell
+        }
+        var changed = false, position = 0
+        let recovery = dt * (0.12 + settings.edgeRecovery * 0.65)
+        while position < active.count {
+            visitedCells += 1
+            let index = active[position]
+            if time > heldUntil[index] { heat[index] = max(0, heat[index] - recovery) }
+            let alpha = UInt8((max(0, min(1, 1 - heat[index])) * 255).rounded())
+            if pixels[index] != alpha { pixels[index] = alpha; changed = true }
+            if heat[index] == 0 {
+                activeFlags[index] = false
+                active.swapAt(position, active.count - 1); active.removeLast()
+            } else { position += 1 }
         }
         return changed
     }
@@ -82,13 +97,12 @@ struct WallpaperEdgeRecovery {
         return Double(pixels[y * width + x]) / 255
     }
 
-    func image() -> CGImage? {
-        // Gray + alpha keeps the upload small and works with both Core Animation
-        // and its offscreen movie renderer, which expects a color-bearing image.
+    func image(coverage: [UInt8]? = nil) -> CGImage? {
         var imagePixels = [UInt8](repeating: 255, count: pixels.count * 2)
         for index in pixels.indices {
-            imagePixels[index * 2] = pixels[index]
-            imagePixels[index * 2 + 1] = pixels[index]
+            let alpha = coverage.map { UInt8((Int($0[index]) * Int(pixels[index]) + 127) / 255) } ?? pixels[index]
+            imagePixels[index * 2] = alpha
+            imagePixels[index * 2 + 1] = alpha
         }
         guard let provider = CGDataProvider(data: Data(imagePixels) as CFData) else { return nil }
         return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 16,

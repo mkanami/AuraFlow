@@ -111,6 +111,7 @@ struct WallpaperEdgeEffectsTests {
         var settings = WallpaperEffectsPreset.frost.settings
         settings.edgeCoverage = 1
         let layer = WallpaperEdgeLayer()
+        layer.rendersSynchronously = true
         layer.render(settings: settings, size: size, scale: 1, time: 0, cursor: nil)
         let frozen = try composed(layer, size: size), generation = layer.textureGeneration
         settings.edgeCursorSize = 0.8
@@ -139,6 +140,7 @@ struct WallpaperEdgeEffectsTests {
         let size = CGSize(width: 960, height: 600)
         var settings = WallpaperEffectsPreset.frost.settings
         let layer = WallpaperEdgeLayer()
+        layer.rendersSynchronously = true
         layer.render(settings: settings, size: size, scale: 2, time: 0, cursor: nil)
         let texture = layer.textureGeneration, mask = layer.maskGeneration
         let frozen = try composed(layer, size: size)

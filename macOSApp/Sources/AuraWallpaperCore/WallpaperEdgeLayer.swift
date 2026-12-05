@@ -1,15 +1,15 @@
 import QuartzCore
 
 final class WallpaperEdgeLayer: CALayer {
-    private struct TextureKey: Equatable {
-        var size: CGSize
-        var scale: CGFloat
-        var material: WallpaperEdgeMaterial
-        var coverage: Double
-    }
     private let recoveryMask = CALayer()
-    private var textureKey: TextureKey?
+    private let textureSource = WallpaperEdgeTextureSource()
+    private var textureKey: WallpaperEdgeTextureSource.Key?
     private var recovery: WallpaperEdgeRecovery?
+    private var coverage: WallpaperEdgeCoverage?
+    private var coverageReach: Double?
+    private var coverageMaterial: WallpaperEdgeMaterial?
+    /// Encoder frames need their pixels immediately, without a UI run loop.
+    var rendersSynchronously = false
     private var previousTime = 0.0
     private(set) var textureGeneration = 0
     private(set) var maskGeneration = 0
@@ -31,29 +31,45 @@ final class WallpaperEdgeLayer: CALayer {
         guard settings.enabled, settings.edgeEffectEnabled, settings.edgeIntensity > 0,
               size.width > 0, size.height > 0 else {
             isHidden = true
-            resetInteraction()
+            stop()
             return
         }
         isHidden = false
-        let next = TextureKey(size: size, scale: scale, material: settings.edgeMaterial, coverage: settings.edgeCoverage)
+        let next = WallpaperEdgeTextureSource.Key(size: size, scale: scale, material: settings.edgeMaterial)
         if textureKey != next {
             let geometryChanged = textureKey?.size != size
             textureKey = next
             frame = CGRect(origin: .zero, size: size)
             recoveryMask.frame = bounds
-            contents = WallpaperEdgeTexture.make(size: size, scale: scale, material: next.material, coverage: next.coverage)
-            textureGeneration += 1
             if geometryChanged { resetInteraction() }
+            if rendersSynchronously {
+                contents = WallpaperEdgeTexture.make(size: size, scale: scale, material: next.material, coverage: 1)
+                textureGeneration += 1
+            } else {
+                textureSource.request(next) { [weak self] image in
+                    guard let self, self.textureKey == next else { return }
+                    CATransaction.begin(); CATransaction.setDisableActions(true)
+                    self.contents = image
+                    self.textureGeneration += 1
+                    CATransaction.commit()
+                }
+            }
         }
         if recovery == nil {
             recovery = WallpaperEdgeRecovery(size: size)
-            recoveryMask.contents = recovery?.image()
-            maskGeneration += 1
+            if let recovery { coverage = WallpaperEdgeCoverage(width: recovery.width, height: recovery.height) }
+        }
+        var maskChanged = false
+        if coverageReach != settings.edgeCoverage || coverageMaterial != settings.edgeMaterial {
+            coverage?.update(reach: settings.edgeCoverage, material: settings.edgeMaterial)
+            coverageReach = settings.edgeCoverage; coverageMaterial = settings.edgeMaterial
+            maskChanged = true
         }
         let dt = max(0, time - previousTime)
         previousTime = time
-        if recovery?.advance(cursor: cursor, deltaTime: dt, settings: settings) == true {
-            recoveryMask.contents = recovery?.image()
+        let melted = recovery?.advance(cursor: cursor, deltaTime: dt, settings: settings) == true
+        if maskChanged || melted {
+            recoveryMask.contents = recovery?.image(coverage: coverage?.pixels)
             maskGeneration += 1
         }
         let pulse = settings.edgeMaterial == .frost ? 1 : 0.94 + sin(time * 1.4) * 0.06
@@ -63,7 +79,15 @@ final class WallpaperEdgeLayer: CALayer {
     func resetInteraction() {
         guard recovery != nil else { return }
         recovery = nil
+        coverage = nil
+        coverageReach = nil; coverageMaterial = nil
         previousTime = 0
         recoveryMask.contents = nil
+    }
+
+    func stop() {
+        textureSource.cancel()
+        textureKey = nil
+        resetInteraction()
     }
 }

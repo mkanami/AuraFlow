@@ -89,10 +89,13 @@ public final class WallpaperEffectsView: NSView {
     public func update(settings: WallpaperEffectsSettings) {
         let next = settings.normalized()
         guard self.settings != next else { return }
+        let old = self.settings
         self.settings = next
-        updateFilters(active: presentationActive)
+        if old.enabled != next.enabled || old.blurEnabled != next.blurEnabled || old.blurAmount != next.blurAmount
+            || old.bloomEnabled != next.bloomEnabled || old.bloomIntensity != next.bloomIntensity || old.bloomRadius != next.bloomRadius {
+            updateFilters(active: presentationActive)
+        }
         refreshActivity()
-        needsLayout = true
     }
 
     public override func hitTest(_ point: NSPoint) -> NSView? { nil }

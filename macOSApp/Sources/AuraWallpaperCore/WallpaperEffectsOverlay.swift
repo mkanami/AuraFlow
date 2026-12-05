@@ -10,7 +10,11 @@ final class WallpaperEffectsOverlay: CALayer {
     private let sparkles = (0..<48).map { _ in CAShapeLayer() }
     private let rain = WallpaperRainLayer()
     private let edges = WallpaperEdgeLayer()
-    func resetInteraction() { edges.resetInteraction() }
+    func resetInteraction() { edges.stop() }
+    var synchronousEdgeTexture: Bool {
+        get { edges.rendersSynchronously }
+        set { edges.rendersSynchronously = newValue }
+    }
     var rainLighting: WallpaperRainLighting {
         get { rain.lighting }
         set { rain.lighting = newValue }
@@ -55,7 +59,13 @@ final class WallpaperEffectsOverlay: CALayer {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    private var configuredSettings: WallpaperEffectsSettings?
+    private struct Style: Equatable {
+        var tint: WallpaperEffectsTint
+        var glowSize: Double
+        var sparkles: Bool
+        var sparkleAmount: Double
+    }
+    private var configuredStyle: Style?
     private var configuredSize = CGSize.zero
     private var configuredScale: CGFloat = 0
     private var sparkleCount = 0
@@ -101,8 +111,10 @@ final class WallpaperEffectsOverlay: CALayer {
     }
 
     private func configure(settings: WallpaperEffectsSettings, size: CGSize, scale: CGFloat) {
-        guard configuredSettings != settings || configuredSize != size || configuredScale != scale else { return }
-        configuredSettings = settings
+        let style = Style(tint: settings.tint, glowSize: settings.glowSize,
+            sparkles: settings.sparkleEnabled, sparkleAmount: settings.sparkleAmount)
+        guard configuredStyle != style || configuredSize != size || configuredScale != scale else { return }
+        configuredStyle = style
         configuredSize = size
         configuredScale = scale
         styleGeneration &+= 1

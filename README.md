@@ -137,7 +137,10 @@ Intensity, coverage, **Melt radius** and recovery speed are independent controls
 Melt radius ranges from a small spot to a broad circle around the cursor,
 including when the whole screen is frozen.
 Turn off **React to cursor** to keep an undisturbed rim. Material textures are
-cached; cursor motion updates only a small border mask. Live Desktop and preview
+cached independently of coverage. Coverage and cursor motion update only a
+small alpha mask; untouched cells do no simulation work. Artwork generation
+runs off the UI thread, with one active job and only the latest resize retained.
+Live Desktop and preview
 surfaces support melting; prepared native Lock Screen movies contain the rim
 without cursor input. The three material presets leave parallax and glow off.
 
