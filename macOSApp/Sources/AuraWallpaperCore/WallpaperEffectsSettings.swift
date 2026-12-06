@@ -51,6 +51,8 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
     public var edgeCoverage = 0.45
     public var edgeCursorSize = 0.45
     public var edgeRecovery = 0.45
+    public var atmosphere: WallpaperAtmosphere = .none
+    public var atmosphereIntensity = 0.55
     public var rainColor: WallpaperRainColor = .blue
     public var ambientSpeed = 0.3
     public var tint: WallpaperEffectsTint = .pearl
@@ -69,6 +71,7 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
             || (sparkleEnabled && sparkleAmount > 0)
             || (rainEnabled && rainAmount > 0)
             || (glassRainEnabled && glassRainIntensity > 0)
+            || (atmosphere != .none && atmosphereIntensity > 0)
             || (edgeEffectEnabled && edgeIntensity > 0))
     }
 
@@ -87,7 +90,7 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
         \.flareIntensity, \.reflectionIntensity, \.bloomIntensity, \.bloomRadius, \.blurAmount,
         \.sparkleAmount, \.rainAmount, \.rainSpeed, \.rainAngle, \.rainBlur, \.ambientSpeed,
         \.glassRainIntensity, \.glassRainSpeed, \.glassRainWind, \.glassRainBlur, \.glassRainRefraction,
-        \.edgeIntensity, \.edgeCoverage, \.edgeCursorSize, \.edgeRecovery
+        \.edgeIntensity, \.edgeCoverage, \.edgeCursorSize, \.edgeRecovery, \.atmosphereIntensity
     ] }
 
     private enum CodingKeys: String, CodingKey {
@@ -98,6 +101,7 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
         case rainEnabled, rainAmount, rainSpeed, rainAngle, rainColor, rainBlur
         case glassRainEnabled, glassRainSlidingEnabled, glassRainIntensity, glassRainSpeed, glassRainWind, glassRainBlur, glassRainRefraction
         case edgeEffectEnabled, edgeMaterial, edgeIntensity, edgeCoverage, edgeCursorSize, edgeRecovery
+        case atmosphere, atmosphereIntensity
     }
 
     public init(from decoder: Decoder) throws {
@@ -142,6 +146,19 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
         if let raw = try values.decodeIfPresent(String.self, forKey: .edgeMaterial) {
             edgeMaterial = WallpaperEdgeMaterial(rawValue: raw) ?? .frost
         }
+        if let raw = try values.decodeIfPresent(String.self, forKey: .atmosphere) {
+            atmosphere = WallpaperAtmosphere(rawValue: raw) ?? .none
+        }
+        atmosphereIntensity = try values.decodeIfPresent(Double.self, forKey: .atmosphereIntensity) ?? atmosphereIntensity
+        // Retired edge materials become the new atmosphere effects. Existing
+        // Frost preferences, including its cursor and coverage controls, stay intact.
+        if edgeMaterial != .frost {
+            if edgeEffectEnabled {
+                if atmosphere == .none { atmosphere = edgeMaterial == .embers ? .sunlight : .fireflies }
+                edgeEffectEnabled = false
+            }
+            edgeMaterial = .frost
+        }
         if let rawRainColor = try values.decodeIfPresent(String.self, forKey: .rainColor) {
             rainColor = WallpaperRainColor(rawValue: rawRainColor) ?? .blue
         }
@@ -154,7 +171,7 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
 }
 
 public enum WallpaperEffectsPreset: String, CaseIterable, Identifiable {
-    case subtle, cinematic, dreamy, frost, embers, moss
+    case aurora, sunlight, fireflies, frost, mist, drizzle
     public var id: String { rawValue }
     public var title: String { rawValue.capitalized }
 
@@ -162,34 +179,44 @@ public enum WallpaperEffectsPreset: String, CaseIterable, Identifiable {
         var result = WallpaperEffectsSettings()
         result.enabled = true
         switch self {
-        case .subtle: break
-        case .cinematic:
-            result.parallaxAmount = 0.6
-            result.glowIntensity = 0.3
-            result.glowSize = 0.35
-            result.flareEnabled = true
-            result.flareIntensity = 0.55
-            result.reflectionEnabled = true
-            result.reflectionIntensity = 0.2
-            result.tint = .warm
-        case .dreamy:
-            result.parallaxAmount = 0.45
+        case .aurora:
+            result.atmosphere = .aurora
+            result.atmosphereIntensity = 0.62
+            result.ambientSpeed = 0.16
             result.smoothing = 0.8
-            result.glowIntensity = 0.55
-            result.glowSize = 0.7
-            result.flareEnabled = true
-            result.flareIntensity = 0.25
-            result.sparkleEnabled = true
-            result.sparkleAmount = 0.55
-            result.bloomEnabled = true
-            result.bloomIntensity = 0.25
-            result.tint = .aurora
-        case .frost, .embers, .moss:
-            result.parallaxEnabled = false
-            result.glowEnabled = false
+        case .sunlight:
+            result.atmosphere = .sunlight
+            result.atmosphereIntensity = 0.65
+            result.ambientSpeed = 0.18
+            result.tint = .warm
+        case .fireflies:
+            result.atmosphere = .fireflies
+            result.atmosphereIntensity = 0.7
+            result.ambientSpeed = 0.28
+        case .mist:
+            result.atmosphere = .mist
+            result.atmosphereIntensity = 0.5
+            result.ambientSpeed = 0.2
+        case .drizzle:
+            result.rainEnabled = true
+            result.rainAmount = 0.18
+            result.rainSpeed = 0.18
+            result.rainAngle = 0.54
+            result.rainBlur = 0.12
+            result.rainColor = .white
+        case .frost:
             result.edgeEffectEnabled = true
-            result.edgeMaterial = self == .embers ? .embers : (self == .moss ? .moss : .frost)
         }
+        result.parallaxEnabled = false
+        result.glowEnabled = false
         return result
+    }
+
+    public var detail: String {
+        switch self {
+        case .frost: return WallpaperEdgeMaterial.frost.detail
+        case .drizzle: return "Fine, lightly windblown rain with a clear view of the wallpaper."
+        default: return settings.atmosphere.detail
+        }
     }
 }

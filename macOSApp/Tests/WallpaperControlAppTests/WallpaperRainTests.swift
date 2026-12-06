@@ -275,7 +275,9 @@ struct WallpaperRainTests {
             let settings = try JSONDecoder().decode(WallpaperEffectsSettings.self, from: Data(data.utf8))
             #expect(settings.rainColor == .blue && settings.tint == .warm)
         }
-        for preset in WallpaperEffectsPreset.allCases { #expect(preset.settings.rainColor == .blue) }
+        for preset in WallpaperEffectsPreset.allCases {
+            #expect(preset.settings.rainColor == (preset == .drizzle ? .white : .blue))
+        }
         for color in WallpaperRainColor.allCases {
             var settings = WallpaperEffectsSettings()
             settings.rainColor = color
@@ -369,7 +371,7 @@ struct WallpaperRainTests {
     }
 
     private func rainSettings() -> WallpaperEffectsSettings {
-        var settings = WallpaperEffectsPreset.subtle.settings
+        var settings = WallpaperEffectsPreset.aurora.settings
         settings.rainEnabled = true
         return settings
     }

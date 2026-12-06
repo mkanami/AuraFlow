@@ -19,7 +19,7 @@ private func effectsBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
     let source = try #require(Bundle.module.url(forResource: "wallpaper-with-audio", withExtension: "mp4"))
     let original = try Data(contentsOf: source)
     let preparer = NativeEffectsMediaPreparer(directory: root, canvas: CGSize(width: 320, height: 200), maximumDuration: 0.3)
-    var settings = WallpaperEffectsPreset.cinematic.settings
+    var settings = WallpaperEffectsPreset.sunlight.settings
     settings.rainEnabled = true; settings.glassRainEnabled = true; settings.rainAmount = 1
     let output = try await preparer.prepare(source: source, settings: settings, speed: 1.5, scaleMode: .fill, shouldProceed: { true })
     #expect(output != source && FileManager.default.isReadableFile(atPath: output.path))
@@ -52,7 +52,7 @@ private func effectsBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
     let source = try #require(Bundle.module.url(forResource: "wallpaper-without-audio", withExtension: "mp4"))
     let preparer = NativeEffectsMediaPreparer(directory: root, canvas: CGSize(width: 320, height: 200), maximumDuration: 0.3)
     do {
-        _ = try await preparer.prepare(source: source, settings: WallpaperEffectsPreset.cinematic.settings,
+        _ = try await preparer.prepare(source: source, settings: WallpaperEffectsPreset.sunlight.settings,
             speed: 1, scaleMode: .fill, shouldProceed: { false })
         Issue.record("Cancelled preparation must not return an installed source")
     } catch { #expect(error is CancellationError) }
@@ -103,7 +103,7 @@ func nativeEffectsFramesContainTheMaterialAtTheSelectedReach(material: Wallpaper
     let top = row*20+160*4, bottom = row*180+160*4
     #expect(original[top+2] > 220 && original[top] < 20, "Top red pixels must stay upright: \(Array(original[top..<top+4]))")
     #expect(original[bottom] > 220 && original[bottom+2] < 20, "Bottom pixels: \(Array(original[bottom..<bottom+4]))")
-    var settings = WallpaperEffectsPreset.cinematic.settings
+    var settings = WallpaperEffectsPreset.sunlight.settings
     settings.rainEnabled = true; settings.glassRainEnabled = true; settings.rainAmount = 0.9; settings.glassRainIntensity = 0.8
     let wet = try WallpaperEffectsFrameRenderer(size: size, settings: settings)
     for _ in 0..<5 { try wet.render(image: input, into: buffer, deltaTime: 1.0/30, scaleMode: .fill) }

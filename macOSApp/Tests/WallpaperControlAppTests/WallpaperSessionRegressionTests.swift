@@ -84,14 +84,14 @@ struct HiddenLoginPlaybackTests {
         let fixture = try WallpaperSessionFixture(presentWindow: { _, _ in })
         defer { fixture.cleanup() }
         let effectsStore = WallpaperEffectsStore(appSupportURL: fixture.root)
-        try effectsStore.save(WallpaperEffectsPreset.cinematic.settings)
+        try effectsStore.save(WallpaperEffectsPreset.sunlight.settings)
         let agent = try await fixture.start()
         let views = agent.windows.compactMap { $0.contentView as? WallpaperEffectsView }
         let view = try #require(views.first)
         let player = agent.player
         let command = fixture.store.loadCommand()
-        #expect(view.status.surface == "desktop" && view.settings == WallpaperEffectsPreset.cinematic.settings)
-        var settings = WallpaperEffectsPreset.subtle.settings
+        #expect(view.status.surface == "desktop" && view.settings == WallpaperEffectsPreset.sunlight.settings)
+        var settings = WallpaperEffectsPreset.aurora.settings
         settings.parallaxAmount = 0.8
         settings.flareEnabled = true
         settings.rainEnabled = true

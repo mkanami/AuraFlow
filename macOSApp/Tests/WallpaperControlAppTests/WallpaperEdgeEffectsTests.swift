@@ -15,7 +15,7 @@ struct WallpaperEdgeEffectsTests {
         invalid.edgeIntensity = .nan; invalid.edgeCursorSize = .infinity
         #expect(invalid.normalized().edgeIntensity == old.edgeIntensity)
         #expect(invalid.normalized().edgeCursorSize == old.edgeCursorSize)
-        for preset in [WallpaperEffectsPreset.frost, .embers, .moss] {
+        for preset in [WallpaperEffectsPreset.frost, .sunlight, .fireflies] {
             let settings = preset.settings
             #expect(settings.hasAnimatedEffects && !settings.parallaxEnabled && !settings.glowEnabled)
             #expect(try JSONDecoder().decode(WallpaperEffectsSettings.self, from: JSONEncoder().encode(settings)) == settings)

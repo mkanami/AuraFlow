@@ -41,7 +41,7 @@ struct WallpaperEffectsSettingsSection: View {
                         ForEach(WallpaperEffectsPreset.allCases) { preset in
                             Button(preset.title) { viewModel.applyWallpaperEffectsPreset(preset) }
                                 .buttonStyle(AuraGlassButtonStyle(fillWidth: true))
-                                .help("Apply the \(preset.title) effect preset")
+                                .help(preset.detail)
                         }
                     }
                 }
@@ -50,13 +50,18 @@ struct WallpaperEffectsSettingsSection: View {
                     .help("Follow the cursor on its display. Turn off for gentle automatic motion.")
                 effectSlider("Smoothing", value: \.smoothing)
                 effectSlider("Ambient speed", value: \.ambientSpeed)
-                lightColorMenu
+
+                colorMenu("Atmosphere", selection: binding(\.atmosphere),
+                    options: WallpaperAtmosphere.allCases, name: { $0.title })
+                if viewModel.wallpaperEffects.atmosphere != .none {
+                    effectSlider("Intensity", value: \.atmosphereIntensity)
+                    Text(viewModel.wallpaperEffects.atmosphere.detail)
+                        .font(.system(size: 13)).foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
+                }
 
                 Divider()
-                Toggle("Interactive edges", isOn: binding(\.edgeEffectEnabled))
+                Toggle("Frost", isOn: binding(\.edgeEffectEnabled))
                 if viewModel.wallpaperEffects.edgeEffectEnabled {
-                    colorMenu("Edge material", selection: binding(\.edgeMaterial),
-                        options: WallpaperEdgeMaterial.allCases, name: { $0.title })
                     effectSlider("Edge intensity", value: \.edgeIntensity)
                     effectSlider(viewModel.wallpaperEffects.edgeMaterial == .frost ? "Freeze reach" : "Edge reach", value: \.edgeCoverage)
                     Text("Thin rim at 0% · Full screen at 100%")
@@ -76,6 +81,7 @@ struct WallpaperEffectsSettingsSection: View {
                         .font(.system(size: 13)).foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
                 }
 
+                lightColorMenu
                 Toggle("Soft glow", isOn: binding(\.glowEnabled))
                 if viewModel.wallpaperEffects.glowEnabled {
                     effectSlider("Glow intensity", value: \.glowIntensity)

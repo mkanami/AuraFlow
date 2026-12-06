@@ -1,6 +1,7 @@
 import Foundation
 
 public enum WallpaperEdgeMaterial: String, Codable, CaseIterable, Identifiable, Sendable {
+    // Alternate edge materials remain decodable for migration; the UI exposes Frost.
     case frost, embers, moss
     public var id: String { rawValue }
     public var title: String {

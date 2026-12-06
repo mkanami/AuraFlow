@@ -66,7 +66,7 @@ private final class NativeEffectsFixture {
         store = WallpaperRuntimeStore(appSupportURL: root, launchAgentURL: root.appendingPathComponent("login.plist"))
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try Data("original".utf8).write(to: original); try Data("rendered".utf8).write(to: rendered)
-        try WallpaperEffectsStore(appSupportURL: root).save(WallpaperEffectsPreset.cinematic.settings)
+        try WallpaperEffectsStore(appSupportURL: root).save(WallpaperEffectsPreset.sunlight.settings)
         try store.saveConfig(.init(video_path: original.path, playback_speed: 1.5, show_on_lock_screen: true, scale_mode: "fit"))
     }
     func installer() -> AerialEffectsLockScreenInstaller { .init(native: native, appSupportURL: root, media: media) }
@@ -80,7 +80,7 @@ private final class NativeEffectsFixture {
     let record = f.root.appendingPathComponent("native-effects-source.json")
     var mapping = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: record)) as? [String: Any])
     let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
-    var legacy = try encoder.encode(WallpaperEffectsPreset.cinematic.settings.normalized())
+    var legacy = try encoder.encode(WallpaperEffectsPreset.sunlight.settings.normalized())
     legacy.append(Data("1.5:fit".utf8))
     mapping["effectsSignature"] = SHA256.hash(data: legacy).map { String(format: "%02x", $0) }.joined()
     try JSONSerialization.data(withJSONObject: mapping).write(to: record, options: .atomic)
@@ -138,7 +138,7 @@ func nativeEffectsInstallPreservesScopeAndOriginalDesktopPreferences(scope: Stri
     do { try await installer.installLockScreenOnly(videoURL: f.original); Issue.record("Expected rendering failure") }
     catch { #expect((error as NSError).code == CocoaError.fileWriteOutOfSpace.rawValue) }
     f.media.fail = false
-    f.media.beforeReturn = { try WallpaperEffectsStore(appSupportURL: f.root).save(WallpaperEffectsPreset.dreamy.settings) }
+    f.media.beforeReturn = { try WallpaperEffectsStore(appSupportURL: f.root).save(WallpaperEffectsPreset.aurora.settings) }
     do { try await installer.installLockScreenOnly(videoURL: f.original); Issue.record("Expected stale render cancellation") }
     catch { #expect(error is CancellationError) }
     #expect(f.native.calls.count == 1 && f.native.installed == f.rendered)
@@ -168,7 +168,7 @@ func nativeEffectsLostSessionApprovalCannotApplyACompletedMovie(automatic: Bool)
     try await installer.installForDesktopAgent(videoURL: f.original, playbackSpeed: 1.5, scaleMode: .fit)
     let record = f.root.appendingPathComponent("native-effects-source.json")
     let before = try Data(contentsOf: record)
-    try WallpaperEffectsStore(appSupportURL: f.root).save(WallpaperEffectsPreset.dreamy.settings)
+    try WallpaperEffectsStore(appSupportURL: f.root).save(WallpaperEffectsPreset.aurora.settings)
     var approved = true
     f.media.beforeReturn = { approved = false }
     do {

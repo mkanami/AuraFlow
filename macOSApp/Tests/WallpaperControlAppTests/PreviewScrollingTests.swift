@@ -50,7 +50,7 @@ import Testing
     defer { coordinator.detach(); window.contentView = nil }
 
     let effects = WallpaperEffectsView(content: NSView(frame: scroll.bounds), store: nil, isPreview: true)
-    effects.update(settings: WallpaperEffectsPreset.cinematic.settings)
+    effects.update(settings: WallpaperEffectsPreset.sunlight.settings)
     let effectsCoordinator = WallpaperEffectsPreview<EmptyView>.Coordinator()
     effectsCoordinator.attach(effects, activity: model.previewRenderingActivity)
     effects.applyActivity(WallpaperEffectsActivity())

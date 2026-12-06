@@ -9,6 +9,7 @@ final class WallpaperEffectsOverlay: CALayer {
     private let ghosts = (0..<3).map { _ in CAGradientLayer() }
     private let sparkles = (0..<48).map { _ in CAShapeLayer() }
     private let rain = WallpaperRainLayer()
+    private let atmosphere = WallpaperAtmosphereLayer()
     private let edges = WallpaperEdgeLayer()
     func resetInteraction() { edges.stop() }
     var synchronousEdgeTexture: Bool {
@@ -53,6 +54,7 @@ final class WallpaperEffectsOverlay: CALayer {
             addSublayer(gradient)
         }
         for sparkle in sparkles { sparkle.name = "sparkle"; addSublayer(sparkle) }
+        addSublayer(atmosphere)
         addSublayer(rain)
         addSublayer(edges)
     }
@@ -104,6 +106,7 @@ final class WallpaperEffectsOverlay: CALayer {
             sparkle.opacity = Float((0.12 + (sin(motion.time * 1.7 + seed * 2.4) + 1) * 0.22
                 + attraction * 0.35) * settings.sparkleAmount)
         }
+        atmosphere.render(settings: settings, motion: motion, size: size)
         rain.render(settings: settings, motion: motion, size: size, scale: scale,
             renderSprites: !rainUsesGlassCompositor)
         rainVisible = rain.hasVisibleDrops

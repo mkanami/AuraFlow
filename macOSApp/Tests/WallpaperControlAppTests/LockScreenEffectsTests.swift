@@ -61,7 +61,7 @@ private final class EffectsRouteFixture {
             "Spaces": ["test-space": ["Default": ["Type": "linked", "Linked": desktop]]]]
         original = routes as NSDictionary
         try PropertyListSerialization.data(fromPropertyList: routes, format: .binary, options: 0).write(to: storeURL)
-        try WallpaperEffectsStore(appSupportURL: root).save(WallpaperEffectsPreset.cinematic.settings)
+        try WallpaperEffectsStore(appSupportURL: root).save(WallpaperEffectsPreset.sunlight.settings)
     }
     func cleanup() { try? FileManager.default.removeItem(at: root) }
     func installer() -> LiveEffectsLockScreenInstaller {
@@ -325,7 +325,7 @@ func lockEffectsLockOnlyUsesTheOriginalMediaWithoutBakingOrNativePreparation(nam
         f.root.appendingPathComponent("live-lock-screen-effects.json"))) as! [String: Any]
     #expect(marker["path"] as? String == source.standardizedFileURL.path)
     #expect(marker["desktopIncluded"] as? Bool == false)
-    var settings = WallpaperEffectsPreset.dreamy.settings
+    var settings = WallpaperEffectsPreset.aurora.settings
     settings.rainEnabled = true
     settings.glassRainEnabled = true
     try WallpaperEffectsStore(appSupportURL: f.root).save(settings)
@@ -460,7 +460,7 @@ func lockEffectsMissingSharedBackupPreservesTheWorkingInstallationAndExplainsRec
     try WallpaperEffectsStore(appSupportURL: f.root).save(WallpaperEffectsSettings())
     #expect(try await installer.rearmForNextLock(videoURL: f.source, shouldProceed: { true }))
     #expect(try f.load() == before && f.restarts == 1)
-    try WallpaperEffectsStore(appSupportURL: f.root).save(WallpaperEffectsPreset.dreamy.settings)
+    try WallpaperEffectsStore(appSupportURL: f.root).save(WallpaperEffectsPreset.aurora.settings)
     #expect(try await installer.repair(videoURL: f.source, shouldProceed: { true }) == false)
     #expect(try f.load() == before && f.restarts == 1)
     try await installer.uninstallAsync()
@@ -470,7 +470,7 @@ func lockEffectsMissingSharedBackupPreservesTheWorkingInstallationAndExplainsRec
 @Test @MainActor func lockEffectsUseTheDesktopRendererWithTheSameStrengthColorsAndCursorResponse() throws {
     let desktop = WallpaperEffectsView(content: NSView(frame: CGRect(x: 0, y: 0, width: 960, height: 600)), store: nil)
     let secure = WallpaperEffectsView(content: NSView(frame: CGRect(x: 0, y: 0, width: 960, height: 600)), store: nil, isScreenSaver: true)
-    var settings = WallpaperEffectsPreset.cinematic.settings
+    var settings = WallpaperEffectsPreset.sunlight.settings
     settings.rainEnabled = true; settings.rainAmount = 0.8; settings.rainColor = .red
     settings.reflectionEnabled = true; settings.sparkleEnabled = true
     desktop.update(settings: settings); secure.update(settings: settings)
@@ -721,6 +721,9 @@ private struct MigratingEffectsMedia: NativeEffectsMediaPreparing {
 
 @Test @MainActor func lockEffectsHealthRecordsTheSaverCursorAndParallaxAndStopsItsClock() throws {
     let f = try EffectsRouteFixture(); defer { f.cleanup() }
+    var settings = WallpaperEffectsPreset.sunlight.settings
+    settings.parallaxEnabled = true
+    try WallpaperEffectsStore(appSupportURL: f.root).save(settings)
     let bridge = ScreenSaverEffectsBridge(content: NSView(frame: CGRect(x: 0, y: 0, width: 960, height: 600)), appSupportURL: f.root)
     let effects = try #require(bridge.view as? WallpaperEffectsView)
     effects.screenSaverPresentationIsVisible = { true }

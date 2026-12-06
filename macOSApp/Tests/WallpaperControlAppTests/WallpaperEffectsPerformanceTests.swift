@@ -8,7 +8,7 @@ import Testing
 struct WallpaperEffectsPerformanceTests {
     @Test @MainActor func previewWindowDragFreezesTheComposedFrameWithoutResettingEffects() throws {
         let view = WallpaperEffectsView(content: NSView(frame: CGRect(x: 0, y: 0, width: 800, height: 500)), store: nil, isPreview: true)
-        view.update(settings: WallpaperEffectsPreset.cinematic.settings)
+        view.update(settings: WallpaperEffectsPreset.sunlight.settings)
         let active = WallpaperEffectsActivity()
         view.applyActivity(active)
         view.renderFrame(deltaTime: 1.0/60, cursor: CGPoint(x: 1, y: 1))
@@ -32,7 +32,7 @@ struct WallpaperEffectsPerformanceTests {
     @Test @MainActor func previewWindowDragGateCannotPauseDesktopOrScreenSaverEffects() {
         for saver in [false, true] {
             let view = WallpaperEffectsView(content: NSView(frame: CGRect(x: 0, y: 0, width: 800, height: 500)), store: nil, isScreenSaver: saver)
-            view.update(settings: WallpaperEffectsPreset.cinematic.settings)
+            view.update(settings: WallpaperEffectsPreset.sunlight.settings)
             let active = WallpaperEffectsActivity()
             view.applyActivity(active)
             let before = view.status.renderedFrames
@@ -85,7 +85,7 @@ struct WallpaperEffectsPerformanceTests {
     @Test @MainActor func saverClockRunsWithoutNativeHostFramesAndStopsForPauseSleepAndUnlock() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("AuraSaverClock-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
-        try WallpaperEffectsStore(appSupportURL: root).save(WallpaperEffectsPreset.cinematic.settings)
+        try WallpaperEffectsStore(appSupportURL: root).save(WallpaperEffectsPreset.sunlight.settings)
         let bridge = ScreenSaverEffectsBridge(content: NSView(frame: CGRect(x: 0, y: 0, width: 960, height: 600)), appSupportURL: root, isPreview: true)
         let view = try #require(bridge.view as? WallpaperEffectsView)
         // The window stays hidden. No ordering or system saver/lock action.
@@ -130,7 +130,7 @@ struct WallpaperEffectsPerformanceTests {
 
     @Test @MainActor func metalRainKeepsSpriteOpticsAndTrajectoriesWithoutUpdatingAHiddenSpriteTree() throws {
         let sprites = WallpaperRainLayer(), metal = WallpaperRainLayer()
-        var settings = WallpaperEffectsPreset.cinematic.settings
+        var settings = WallpaperEffectsPreset.sunlight.settings
         settings.rainEnabled = true; settings.rainAmount = 1; settings.rainSpeed = 0.7
         let size = CGSize(width: 1710, height: 1112)
         var motion = WallpaperEffectsMotion()

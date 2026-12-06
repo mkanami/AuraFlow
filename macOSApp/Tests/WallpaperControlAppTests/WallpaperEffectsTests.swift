@@ -21,7 +21,8 @@ struct WallpaperEffectsTests {
         let view = WallpaperEffectsView(content: NSView(frame: CGRect(x: 0, y: 0, width: 800, height: 500)), store: nil)
         let motionLayer = ResetCountingLayer()
         try #require(view.subviews.first).layer = motionLayer
-        var settings = WallpaperEffectsPreset.cinematic.settings
+        var settings = WallpaperEffectsPreset.sunlight.settings
+        settings.parallaxEnabled = true
         view.update(settings: settings)
         var activity = WallpaperEffectsActivity()
         view.applyActivity(activity)
@@ -79,7 +80,7 @@ struct WallpaperEffectsTests {
         #expect(WallpaperEffectsMotion.normalizedCursor(CGPoint(x: -1920, y: -300), in: secondary) == CGPoint(x: -1, y: -1))
         #expect(WallpaperEffectsMotion.normalizedCursor(CGPoint(x: 50, y: 50), in: secondary) == nil)
         #expect(WallpaperEffectsMotion.normalizedCursor(.zero, in: .zero) == nil)
-        let settings = WallpaperEffectsPreset.subtle.settings
+        let settings = WallpaperEffectsPreset.aurora.settings
         var motion = WallpaperEffectsMotion()
         for _ in 0..<120 { motion.advance(settings: settings, cursor: CGPoint(x: 1, y: -1), deltaTime: 1.0 / 30) }
         #expect(motion.pointer.x > 0.99 && motion.presence > 0.99)
@@ -89,7 +90,7 @@ struct WallpaperEffectsTests {
 
     @Test(arguments: [CGSize(width: 3840, height: 2160), CGSize(width: 900, height: 1600), CGSize(width: 400, height: 300)])
     func parallaxCoversEveryEdgeAndNeverStretches(size: CGSize) {
-        var settings = WallpaperEffectsPreset.cinematic.settings
+        var settings = WallpaperEffectsPreset.sunlight.settings
         settings.parallaxAmount = 1
         for x in [-1.0, 0, 1] {
             for y in [-1.0, 0, 1] {
@@ -107,7 +108,7 @@ struct WallpaperEffectsTests {
     }
 
     @Test func smoothingIsIndependentOfFrameRateAndAmbientModeDoesNotNeedACursor() {
-        let settings = WallpaperEffectsPreset.subtle.settings
+        let settings = WallpaperEffectsPreset.aurora.settings
         var slow = WallpaperEffectsMotion(), fast = WallpaperEffectsMotion()
         for _ in 0..<30 { slow.advance(settings: settings, cursor: CGPoint(x: 1, y: 0.5), deltaTime: 1.0 / 30) }
         for _ in 0..<60 { fast.advance(settings: settings, cursor: CGPoint(x: 1, y: 0.5), deltaTime: 1.0 / 60) }
@@ -123,7 +124,7 @@ struct WallpaperEffectsTests {
     func manualAndAutomaticLocksSleepWakeAndMissingNotificationsOnlySuspendEffects(automatic: Bool, lowPower: Bool) {
         let content = NSView(frame: CGRect(x: 0, y: 0, width: 640, height: 400))
         let view = WallpaperEffectsView(content: content, store: nil)
-        view.update(settings: WallpaperEffectsPreset.cinematic.settings)
+        view.update(settings: WallpaperEffectsPreset.sunlight.settings)
         var activity = WallpaperEffectsActivity()
         activity.lowPower = lowPower
         view.applyActivity(activity)
@@ -178,7 +179,7 @@ struct WallpaperEffectsTests {
     @Test(arguments: [0, 1, 2, 3, 4]) @MainActor
     func hiddenPausedInactiveAndAccessibilityStatesStopRendering(reason: Int) {
         let view = WallpaperEffectsView(content: NSView(frame: CGRect(x: 0, y: 0, width: 800, height: 500)), store: nil)
-        view.update(settings: WallpaperEffectsPreset.dreamy.settings)
+        view.update(settings: WallpaperEffectsPreset.aurora.settings)
         var activity = WallpaperEffectsActivity()
         view.applyActivity(activity)
         for _ in 0..<30 { view.renderFrame(deltaTime: 1.0 / 30, cursor: CGPoint(x: 1, y: 1)) }
@@ -199,7 +200,12 @@ struct WallpaperEffectsTests {
     @Test(arguments: [false, true]) @MainActor
     func desktopLayersReactToTheCursorIncludingInLowPowerMode(lowPower: Bool) throws {
         let view = WallpaperEffectsView(content: NSView(frame: CGRect(x: 0, y: 0, width: 1200, height: 800)), store: nil)
-        view.update(settings: WallpaperEffectsPreset.cinematic.settings)
+        // Exercise the individual light and parallax controls independently of
+        // the curated presets, which deliberately avoid lens-flare artifacts.
+        var settings = WallpaperEffectsPreset.sunlight.settings
+        settings.parallaxEnabled = true; settings.parallaxAmount = 0.6
+        settings.glowEnabled = true; settings.flareEnabled = true; settings.flareIntensity = 0.55
+        view.update(settings: settings)
         var activity = WallpaperEffectsActivity()
         activity.lowPower = lowPower
         view.applyActivity(activity)
@@ -230,13 +236,14 @@ struct WallpaperEffectsTests {
 
     @Test func defaultCursorSmoothingRespondsWithinOneTenthOfASecond() {
         var motion = WallpaperEffectsMotion()
-        let settings = WallpaperEffectsPreset.subtle.settings
+        let settings = WallpaperEffectsSettings()
         for _ in 0..<6 { motion.advance(settings: settings, cursor: CGPoint(x: 1, y: 0), deltaTime: 1.0 / 60) }
         #expect(motion.pointer.x > 0.7)
     }
 
     @Test @MainActor func pointerFramesReuseGradientStylesAndParticlePaths() throws {
-        var settings = WallpaperEffectsPreset.dreamy.settings
+        var settings = WallpaperEffectsPreset.aurora.settings
+        settings.glowEnabled = true; settings.flareEnabled = true; settings.sparkleEnabled = true
         settings.rainEnabled = true
         let overlay = WallpaperEffectsOverlay()
         var motion = WallpaperEffectsMotion()
@@ -261,7 +268,7 @@ struct WallpaperEffectsTests {
         autoreleasepool {
             let view = WallpaperEffectsView(content: NSView(frame: CGRect(x: 0, y: 0, width: 600, height: 400)), store: nil)
             retained = view
-            view.update(settings: WallpaperEffectsPreset.cinematic.settings)
+            view.update(settings: WallpaperEffectsPreset.sunlight.settings)
             view.applyActivity(WallpaperEffectsActivity())
             #expect(view.isAnimating)
         }
@@ -281,7 +288,9 @@ struct WallpaperEffectsTests {
         playerLayer.frame = content.bounds
         content.layer?.addSublayer(playerLayer)
         let view = WallpaperEffectsView(content: content, store: nil)
-        view.update(settings: WallpaperEffectsPreset.cinematic.settings)
+        var settings = WallpaperEffectsPreset.sunlight.settings
+        settings.parallaxEnabled = true
+        view.update(settings: settings)
         view.applyActivity(WallpaperEffectsActivity())
         for _ in 0..<30 { view.renderFrame(deltaTime: 1.0 / 30, cursor: CGPoint(x: 1, y: -1)) }
         let transform = try #require(view.subviews.first?.layer?.affineTransform())
@@ -334,7 +343,8 @@ struct WallpaperEffectsTests {
     }
 
     @Test @MainActor func lightAndForegroundPlanesMoveDifferentlyAndWeatherCanBeRemoved() throws {
-        var settings = WallpaperEffectsPreset.dreamy.settings
+        var settings = WallpaperEffectsPreset.aurora.settings
+        settings.glowEnabled = true; settings.flareEnabled = true
         settings.rainEnabled = true
         settings.reflectionEnabled = true
         var motion = WallpaperEffectsMotion()
@@ -371,12 +381,12 @@ struct WallpaperEffectsTests {
         window.contentView = view // Hidden throughout: only persistence and timers are exercised.
         defer { window.contentView = nil; window.close() }
         #expect(!view.settings.enabled && !view.isAnimating)
-        try store.save(WallpaperEffectsPreset.cinematic.settings)
+        try store.save(WallpaperEffectsPreset.sunlight.settings)
         let deadline = Date().addingTimeInterval(2)
-        while view.settings != WallpaperEffectsPreset.cinematic.settings && Date() < deadline {
+        while view.settings != WallpaperEffectsPreset.sunlight.settings && Date() < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
-        #expect(view.settings == WallpaperEffectsPreset.cinematic.settings)
+        #expect(view.settings == WallpaperEffectsPreset.sunlight.settings)
         #expect(!view.isAnimating && !window.isVisible)
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("command.json").path))
     }
@@ -387,7 +397,7 @@ struct WallpaperEffectsTests {
         let model = AppViewModel(controller: MockNativeWallpaperController(), appSupportDirectoryURL: root)
         let file = WallpaperEffectsStore(appSupportURL: root).url
         try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
-        model.applyWallpaperEffectsPreset(.dreamy)
+        model.applyWallpaperEffectsPreset(.aurora)
         #expect(model.wallpaperEffects == WallpaperEffectsSettings())
         #expect(model.alertMessage?.contains("Could not save wallpaper effects") == true)
     }
@@ -409,7 +419,7 @@ struct WallpaperEffectsTests {
         controller.statusConfigAutostart = login
         controller.statusShowOnLockScreen = lock
         let model = AppViewModel(controller: controller, appSupportDirectoryURL: root)
-        model.applyWallpaperEffectsPreset(.cinematic)
+        model.applyWallpaperEffectsPreset(.sunlight)
         model.setWallpaperEffect(\.rainEnabled, true)
         model.setWallpaperEffect(\.rainSpeed, 0.8)
         model.setWallpaperEffect(\.rainColor, .red)
