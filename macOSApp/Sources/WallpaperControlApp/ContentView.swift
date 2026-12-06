@@ -2389,9 +2389,6 @@ struct AuraGlassButtonStyle: ButtonStyle {
     var compact = false
 
     func makeBody(configuration: Configuration) -> some View {
-        // A separate live glass surface for every button multiplies the number of
-        // compositor passes over the video. This lightweight treatment keeps the
-        // same visual language while reserving real glass for the containing panel.
         AuraGlassButton(
             configuration: configuration,
             tone: tone,
@@ -2495,7 +2492,7 @@ private struct AuraGlassButton: View {
         }
     }
 
-    var body: some View {
+    private var buttonContent: some View {
         labelContent
             .font(compact ? .subheadline.weight(.semibold) : .body.weight(.semibold))
             .foregroundStyle(foregroundColor)
@@ -2513,9 +2510,6 @@ private struct AuraGlassButton: View {
                     if !isEnabled {
                         shape.fill(adaptiveGlassAppearance.centerTextTone.disabledControlSurfaceColor)
                     } else if #available(macOS 26.0, *) {
-                        shape
-                            .fill(Color.clear)
-                            .glassEffect(.clear.interactive(), in: shape)
                         shape.fill(
                             adaptiveGlassAppearance.centerTextTone.contrastSurfaceColor.opacity(
                                 min(
@@ -2568,6 +2562,26 @@ private struct AuraGlassButton: View {
                 }
                 .clipShape(shape)
             }
+    }
+
+    @ViewBuilder
+    private var buttonSurface: some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *), isEnabled {
+            // Glass must own the complete label. A separate background glass
+            // view can sample the text, causing blurred or missing glyphs in
+            // scrolling glass containers.
+            buttonContent.glassEffect(.clear.interactive(), in: shape)
+        } else {
+            buttonContent
+        }
+        #else
+        buttonContent
+        #endif
+    }
+
+    var body: some View {
+        buttonSurface
             .overlay {
                 if #available(macOS 26.0, *) {
                     let opacity: CGFloat = tone == .secondary ? 0.16 : 0.24
