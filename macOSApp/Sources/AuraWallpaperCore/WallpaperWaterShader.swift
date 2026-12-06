@@ -4,7 +4,7 @@ enum WallpaperWaterShader {
     static let source = """
     float waterSample(constant float4 *data,int index) {
         index=clamp(index,0,int(data[1].w)-1);
-        return data[2+index/4][index%4];
+        return data[3+index/4][index%4];
     }
     float waterHeight(constant float4 *data,float x) {
         float level=data[0].x;
@@ -31,8 +31,20 @@ enum WallpaperWaterShader {
         float2 q=float2(p.x*aspect,p.y);
         float2 normal=float2(cos(q.x*24+q.y*13+time*1.7),sin(q.x*17-q.y*29-time*1.2))*0.0018;
         normal.x-=clamp(slope,-3.0f,3.0f)*exp(-max(0.0f,depth)*10)*0.013;
+        float2 pocketDelta=float2((p.x-data[2].x)*aspect,p.y-data[2].y);
+        float pocketDistance=length(pocketDelta),pocketRadius=data[2].z;
+        float pocketRim=0,pocketCoverage=1;
+        if(pocketRadius>0.00001f) {
+            float2 direction=pocketDelta/max(pocketDistance,0.00001f);
+            pocketCoverage=smoothstep(pocketRadius*0.78f,pocketRadius+pixel*0.8f,pocketDistance);
+            pocketRim=exp(-pow((pocketDistance-pocketRadius)/(pocketRadius*0.18f+pixel),2.0f));
+            // Water piles up around the small air pocket and curls in its wake.
+            float shoulder=exp(-pow((pocketDistance-pocketRadius*1.6f)/max(0.001f,pocketRadius*1.1f),2.0f));
+            normal+=direction*shoulder*(0.003f+data[2].w*0.008f);
+            normal+=float2(-direction.y,direction.x)*shoulder*data[2].w*0.003f;
+        }
         float disturbance=0;
-        uint rippleStart=2+(uint(data[1].w)+3)/4;
+        uint rippleStart=3+(uint(data[1].w)+3)/4;
         for(uint i=0;i<uint(data[1].z);i++) {
             float4 ring=data[rippleStart+i]; float age=max(0.0f,time-ring.z);
             float2 d=q-float2(ring.x*aspect,ring.y);
@@ -51,14 +63,24 @@ enum WallpaperWaterShader {
         float normalDepth=max(0.0f,depth)/sqrt(1+slope*slope);
         float edge=exp(-normalDepth/max(pixel,0.001f)*0.65);
         float2 mirror=float2(in.uv.x,clamp(1-surface-depth*0.7,0.0f,1.0f));
-        color=mix(color,scene.sample(s,mirror+offset*0.5).rgb,exp(-max(0.0f,depth)*55)*0.32);
+        float roll=exp(-normalDepth*40);
+        float3 reflected=scene.sample(s,mirror+offset*0.5).rgb;
+        color=mix(color,reflected,roll*0.46);
+        // A shaded fold below a moving highlight gives the wave a liquid lip.
+        float fold=exp(-pow((normalDepth-0.012f)/0.010f,2.0f));
+        color*=1-fold*(0.08f+clamp(abs(slope)*0.12f,0.0f,0.14f));
+        float3 surfaceNormal=normalize(float3(-slope,0.18f*sin(q.x*19-time),1));
+        float reflectionLight=pow(max(0.0f,dot(surfaceNormal,normalize(float3(-0.45f,0.55f,1)))),28.0f);
+        color+=float3(0.68f,0.84f,0.94f)*reflectionLight*roll*0.18f;
         float crest=clamp(abs(slope)*0.65,0.0f,1.0f);
         float foam=(0.5f+0.5f*sin(p.x*1700+time*13))*crest*crest;
         color+=float3(0.67,0.88,0.95)*edge*(0.17+foam*0.55);
         float caustic=pow(max(0.0f,sin(q.x*42+q.y*25+time)+sin(q.x*31-q.y*37-time*1.3)-1.4),2.0f);
         color+=float3(0.17,0.25,0.25)*caustic*strength*immersion;
         color+=float3(0.15,0.22,0.25)*disturbance*0.12*strength;
-        float alpha=clamp(depth/pixel+0.5f,0.0f,1.0f);
+        float pocketGlint=pow(max(0.0f,dot(pocketDelta/max(pocketDistance,0.00001f),normalize(float2(-0.45f,0.8f)))),8.0f);
+        color=color*(1-pocketRim*0.08f)+float3(0.75f,0.9f,1.0f)*pocketRim*(0.025f+pocketGlint*0.18f);
+        float alpha=clamp(depth/pixel+0.5f,0.0f,1.0f)*pocketCoverage;
         return float4(clamp(color,0.0f,1.0f)*alpha,alpha);
     }
     struct Splash { float4 geometry; float4 motion; };
@@ -75,7 +97,7 @@ enum WallpaperWaterShader {
         SplashVertex out; out.position=float4(p*2-1,0,1);out.uv=float2(p.x,1-p.y);
         out.local=local;out.radius=drop.geometry.z;out.opacity=drop.motion.z;return out;
     }
-    fragment float4 splashFragment(SplashVertex in [[stage_in]],texture2d<float> scene [[texture(0)]]) {
+    fragment float4 splashFragment(SplashVertex in [[stage_in]],texture2d<float> scene [[texture(0)]],constant float4 *data [[buffer(0)]]) {
         float r2=dot(in.local,in.local);if(r2>=1) discard_fragment();
         constexpr sampler s(coord::normalized,address::clamp_to_edge,filter::linear);
         float z=sqrt(max(0.0f,1-r2));
@@ -85,6 +107,10 @@ enum WallpaperWaterShader {
         float rim=pow(1-z,3.0f);
         color+=float3(0.65,0.87,1)*(spec*0.8+rim*0.25);
         float alpha=(1-smoothstep(0.75f,1.0f,r2))*0.90*in.opacity;
+        if(data[2].z>0.00001f) {
+            float2 delta=float2((in.uv.x-data[2].x)*data[0].w,1-in.uv.y-data[2].y);
+            alpha*=smoothstep(data[2].z*0.78f,data[2].z+0.8f/data[1].y,length(delta));
+        }
         return float4(clamp(color,0.0f,1.0f)*alpha,alpha);
     }
     """

@@ -59,6 +59,7 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
     public var waterEnabled = false
     public var waterLevel = 0.28
     public var waterStrength = 0.55
+    public var waterCursorRadius = 0.20
     public var rainColor: WallpaperRainColor = .blue
     public var ambientSpeed = 0.3
     public var tint: WallpaperEffectsTint = .pearl
@@ -99,7 +100,7 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
         \.sparkleAmount, \.rainAmount, \.rainSpeed, \.rainAngle, \.rainBlur, \.ambientSpeed,
         \.glassRainIntensity, \.glassRainSpeed, \.glassRainWind, \.glassRainBlur, \.glassRainRefraction,
         \.edgeIntensity, \.edgeCoverage, \.edgeCursorSize, \.edgeRecovery, \.atmosphereIntensity,
-        \.sandDepth, \.sandCursorRadius, \.waterLevel, \.waterStrength
+        \.sandDepth, \.sandCursorRadius, \.waterLevel, \.waterStrength, \.waterCursorRadius
     ] }
 
     private enum CodingKeys: String, CodingKey {
@@ -111,7 +112,7 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
         case glassRainEnabled, glassRainSlidingEnabled, glassRainIntensity, glassRainSpeed, glassRainWind, glassRainBlur, glassRainRefraction
         case edgeEffectEnabled, edgeMaterial, edgeIntensity, edgeCoverage, edgeCursorSize, edgeRecovery
         case atmosphere, atmosphereIntensity
-        case sandEnabled, sandDepth, sandCursorRadius, waterEnabled, waterLevel, waterStrength
+        case sandEnabled, sandDepth, sandCursorRadius, waterEnabled, waterLevel, waterStrength, waterCursorRadius
     }
 
     public init(from decoder: Decoder) throws {
@@ -166,6 +167,7 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
         waterEnabled = try values.decodeIfPresent(Bool.self, forKey: .waterEnabled) ?? waterEnabled
         waterLevel = try values.decodeIfPresent(Double.self, forKey: .waterLevel) ?? waterLevel
         waterStrength = try values.decodeIfPresent(Double.self, forKey: .waterStrength) ?? waterStrength
+        waterCursorRadius = try values.decodeIfPresent(Double.self, forKey: .waterCursorRadius) ?? waterCursorRadius
         // Retired edge materials become the new atmosphere effects. Existing
         // Frost preferences, including its cursor and coverage controls, stay intact.
         if edgeMaterial != .frost {

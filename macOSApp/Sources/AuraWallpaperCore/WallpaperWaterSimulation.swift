@@ -28,6 +28,10 @@ struct WallpaperWaterSimulation {
     private(set) var ripples: [Ripple] = []
     private var previousCursor: CGPoint?
     private var previousWet = false
+    private(set) var submergedCursor: CGPoint?
+    private(set) var pocketCenter = CGPoint.zero
+    private(set) var pocketPresence = 0.0
+    private(set) var stirringEnergy = 0.0
     private var nextEmission = 0.0
     private var nextSpray = 0.0
     private struct Rebound {
@@ -69,7 +73,12 @@ struct WallpaperWaterSimulation {
         guard dt > 0 else { return }
         time += dt
         ripples.removeAll { time - $0.born > 3.5 }
+        submergedCursor = nil
         interact(cursor: cursor, dt: dt, settings: settings, aspect: max(0.25, aspect))
+        if let submergedCursor { pocketCenter = submergedCursor }
+        let pocketTarget = submergedCursor == nil ? 0.0 : 1.0
+        pocketPresence += (pocketTarget-pocketPresence) * (1-exp(-dt*28))
+        stirringEnergy *= exp(-dt*6)
         var pending = 0
         while pending < rebounds.count {
             if rebounds[pending].due > time { pending += 1; continue }
@@ -95,6 +104,7 @@ struct WallpaperWaterSimulation {
         let point = CGPoint(x: (cursor.x + 1) * 0.5, y: (cursor.y + 1) * 0.5)
         let surface = surfaceHeight(x: point.x, settings: settings)
         let wet = point.y <= surface
+        if wet { submergedCursor = point }
         let previous = previousCursor
         let dx = point.x - (previous?.x ?? point.x), dy = point.y - (previous?.y ?? point.y)
         let distance = hypot(dx * aspect, dy)
@@ -125,17 +135,18 @@ struct WallpaperWaterSimulation {
         }
         guard wet, moving || previous == nil else { return }
         let depth = max(0, surface - point.y)
-        let coupling = (0.32 + exp(-depth * 7) * 0.68) * settings.waterStrength
+        let coupling = (0.42 + exp(-depth * 7) * 0.58) * settings.waterStrength
+        stirringEnergy = max(stirringEnergy, min(1, speed*0.7))
         // A moving submerged cursor transfers momentum to the free surface.
         let horizontal = min(4, max(-4, dx / dt))
         let vertical = min(4, max(-4, dy / dt))
-        let force = dt * coupling * 27
+        let force = dt * coupling * 23
         push(x: point.x + 0.022, amount: horizontal * force, width: 0.027)
         push(x: point.x - 0.022, amount: -horizontal * force, width: 0.027)
         kick(x: point.x, amount: vertical * force * 0.9, width: 0.027)
-        if speed > 0.65, time >= nextSpray {
-            spray(x: point.x, momentum: horizontal, amount: min(0.9, speed * 0.28) * coupling, settings: settings, aspect: aspect)
-            nextSpray = time + 0.10
+        if speed > 0.30, time >= nextSpray {
+            spray(x: point.x, momentum: horizontal, amount: min(0.65, speed * 0.22) * coupling, settings: settings, aspect: aspect)
+            nextSpray = time + 0.12
         }
         if time >= nextEmission {
             nextEmission = time + 0.075
@@ -220,12 +231,19 @@ struct WallpaperWaterSimulation {
 
     func uniforms(settings: WallpaperEffectsSettings, size: CGSize) -> [SIMD4<Float>] {
         var result = [SIMD4<Float>(Float(settings.waterLevel), Float(settings.waterStrength), Float(time), Float(size.width / max(1, size.height))),
-            SIMD4<Float>(Float(size.width), Float(size.height), Float(ripples.count), Float(Self.sampleCount))]
+            SIMD4<Float>(Float(size.width), Float(size.height), Float(ripples.count), Float(Self.sampleCount)),
+            SIMD4<Float>(Float(pocketCenter.x), Float(pocketCenter.y), Float(pocketRadius(settings: settings, size: size)), Float(stirringEnergy))]
         for i in stride(from: 0, to: Self.sampleCount, by: 4) {
             result.append(SIMD4(Float(heights[i]), Float(heights[i+1]), Float(heights[i+2]), Float(heights[i+3])))
         }
         result += ripples.map { SIMD4<Float>(Float($0.center.x), Float($0.center.y), Float($0.born), Float($0.strength)) }
         return result
+    }
+
+    func pocketRadius(settings: WallpaperEffectsSettings, size: CGSize) -> Double {
+        guard settings.reactsToCursor, settings.waterCursorRadius > 0 else { return 0 }
+        let radius = 0.006 + pow(settings.waterCursorRadius,1.2)*0.034
+        return radius * min(size.width,size.height)/max(1,size.height) * pocketPresence
     }
 
     private mutating func random() -> Double {
