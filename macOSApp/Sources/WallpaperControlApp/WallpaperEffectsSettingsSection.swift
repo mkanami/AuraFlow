@@ -57,7 +57,7 @@ struct WallpaperEffectsSettingsSection: View {
                     Text("Fills from the bottom · 0% empty · 100% full screen")
                         .font(.system(size: 12)).foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
                     effectSlider("Wave strength", value: \.waterStrength)
-                    Text("Move the cursor inside the water to create ripples. The area above the surface stays dry.")
+                    Text("Plunge the cursor into the water to splash. Move underwater to stir waves; droplets fall back and the surface settles naturally.")
                         .font(.system(size: 13)).foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
                 }
                 Toggle("Sand", isOn: binding(\.sandEnabled))

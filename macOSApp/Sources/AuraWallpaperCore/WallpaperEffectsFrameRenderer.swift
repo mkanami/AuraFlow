@@ -122,7 +122,7 @@ import QuartzCore
         guard let command = queue.makeCommandBuffer() else { throw CancellationError() }
         if let glass, let glassTarget {
             if settings.glassRainEnabled { simulation.advance(deltaTime: deltaTime, aspect: size.width/size.height, settings: settings) }
-            waterSimulation.advance(deltaTime: deltaTime, cursor: nil, settings: settings)
+            waterSimulation.advance(deltaTime: deltaTime, cursor: nil, settings: settings, aspect: size.width/size.height)
             let air = overlay.airRainInstances
             try glass.encode(command: command, target: glassTarget,
                 source: .init(image: base, gravity: .resize, revision: revision, label: "native-lock-screen"),

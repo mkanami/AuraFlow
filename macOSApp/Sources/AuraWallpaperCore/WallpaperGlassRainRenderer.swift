@@ -30,6 +30,8 @@ final class WallpaperGlassRainRenderer {
     private let airPipeline: MTLRenderPipelineState
     private let compositePipeline: MTLRenderPipelineState
     private let surfacePipeline: MTLRenderPipelineState
+    private let splashPipeline: MTLRenderPipelineState
+    private var splashBuffer: MTLBuffer?
     private(set) var surfaceWater = WallpaperWaterSimulation()
     private var water: MTLTexture?
     private var airTexture: MTLTexture?
@@ -83,6 +85,9 @@ final class WallpaperGlassRainRenderer {
             composite.colorAttachments[0].sourceAlphaBlendFactor = .one
             composite.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
             surfacePipeline = try device.makeRenderPipelineState(descriptor: composite)
+            composite.vertexFunction = library.makeFunction(name: "splashVertex")
+            composite.fragmentFunction = library.makeFunction(name: "splashFragment")
+            splashPipeline = try device.makeRenderPipelineState(descriptor: composite)
         } catch {
             Self.logger.error("Glass shader unavailable: \(error.localizedDescription, privacy: .public)")
             return nil
@@ -103,10 +108,11 @@ final class WallpaperGlassRainRenderer {
 
     func stop() {
         drawables.stop()
-        surfaceWater = WallpaperWaterSimulation()
         let hadResources = background != nil || water != nil || lastTime != nil || !layer.isHidden
         lastTime = nil; cadence = WallpaperGlassRainCadence()
         guard hadResources else { return }
+        surfaceWater = WallpaperWaterSimulation()
+        splashBuffer = nil
         layer.isHidden = true
         uploadedRevision = nil; loggedSource = nil
         // A submitted command retains its resources until completion.
@@ -134,7 +140,7 @@ final class WallpaperGlassRainRenderer {
         if settings.glassRainEnabled && settings.glassRainIntensity > 0 {
             simulation.advance(deltaTime: dt, aspect: size.width / size.height, settings: settings)
         } else { simulation = WallpaperGlassRainSimulation() }
-        surfaceWater.advance(deltaTime: dt, cursor: cursor, settings: settings)
+        surfaceWater.advance(deltaTime: dt, cursor: cursor, settings: settings, aspect: size.width / size.height)
         do {
             try encode(command: command, target: drawable.texture, source: source, settings: settings,
                 size: size, contentFrame: contentFrame, instances: simulation.instances, airRain: airRain, waterState: surfaceWater)
@@ -271,6 +277,21 @@ final class WallpaperGlassRainRenderer {
         encoder.setFragmentTexture(background, index: 0)
         uniforms.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0) }
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        let splashes = state.splashInstances
+        if !splashes.isEmpty {
+            let bytes = splashes.count * MemoryLayout<WallpaperWaterSimulation.SplashInstance>.stride
+            if (splashBuffer?.length ?? 0) < bytes {
+                splashBuffer = device.makeBuffer(length: 128 * MemoryLayout<WallpaperWaterSimulation.SplashInstance>.stride, options: .storageModeShared)
+            }
+            if let splashBuffer {
+                splashes.withUnsafeBytes { splashBuffer.contents().copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
+                var pane = uniforms[0]
+                encoder.setRenderPipelineState(splashPipeline)
+                encoder.setVertexBuffer(splashBuffer, offset: 0, index: 0)
+                encoder.setVertexBytes(&pane, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
+                encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: splashes.count)
+            }
+        }
         encoder.endEncoding()
     }
 
