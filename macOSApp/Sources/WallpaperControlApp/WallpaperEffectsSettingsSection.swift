@@ -51,11 +51,20 @@ struct WallpaperEffectsSettingsSection: View {
                 effectSlider("Smoothing", value: \.smoothing)
                 effectSlider("Ambient speed", value: \.ambientSpeed)
 
-                colorMenu("Atmosphere", selection: binding(\.atmosphere),
-                    options: WallpaperAtmosphere.allCases, name: { $0.title })
-                if viewModel.wallpaperEffects.atmosphere != .none {
-                    effectSlider("Intensity", value: \.atmosphereIntensity)
-                    Text(viewModel.wallpaperEffects.atmosphere.detail)
+                Toggle("Water", isOn: binding(\.waterEnabled))
+                if viewModel.wallpaperEffects.waterEnabled {
+                    effectSlider("Water level", value: \.waterLevel)
+                    Text("Fills from the bottom · 0% empty · 100% full screen")
+                        .font(.system(size: 12)).foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
+                    effectSlider("Wave strength", value: \.waterStrength)
+                    Text("Move the cursor inside the water to create ripples. The area above the surface stays dry.")
+                        .font(.system(size: 13)).foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
+                }
+                Toggle("Sand", isOn: binding(\.sandEnabled))
+                if viewModel.wallpaperEffects.sandEnabled {
+                    effectSlider("Sand depth", value: \.sandDepth)
+                    effectSlider("Brush radius", value: \.sandCursorRadius)
+                    Text("Grains scatter around the cursor and gradually settle back into place.")
                         .font(.system(size: 13)).foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
                 }
 

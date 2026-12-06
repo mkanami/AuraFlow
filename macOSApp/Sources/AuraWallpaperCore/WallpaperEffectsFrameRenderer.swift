@@ -18,6 +18,7 @@ import QuartzCore
     private let overlay = WallpaperEffectsOverlay()
     private var motion = WallpaperEffectsMotion()
     private var simulation = WallpaperGlassRainSimulation()
+    private var waterSimulation = WallpaperWaterSimulation()
     private let glass: WallpaperGlassRainRenderer?
     private let glassTarget: MTLTexture?
     private let blend: MTLRenderPipelineState
@@ -35,7 +36,7 @@ import QuartzCore
         // motion as the Desktop's cursor-independent setting.
         ambient.reactsToCursor = false
         self.settings = ambient
-        glass = ambient.enabled && ambient.glassRainEnabled && ambient.glassRainIntensity > 0 ? WallpaperGlassRainRenderer() : nil
+        glass = ambient.enabled && ((ambient.glassRainEnabled && ambient.glassRainIntensity > 0) || (ambient.waterEnabled && ambient.waterLevel > 0)) ? WallpaperGlassRainRenderer() : nil
         guard let device = glass?.device ?? MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
             throw AerialLockScreenInstallerError.aerialVideoPreparationFailed("Metal is unavailable.")
         }
@@ -120,11 +121,12 @@ import QuartzCore
         }
         guard let command = queue.makeCommandBuffer() else { throw CancellationError() }
         if let glass, let glassTarget {
-            simulation.advance(deltaTime: deltaTime, aspect: size.width/size.height, settings: settings)
+            if settings.glassRainEnabled { simulation.advance(deltaTime: deltaTime, aspect: size.width/size.height, settings: settings) }
+            waterSimulation.advance(deltaTime: deltaTime, cursor: nil, settings: settings)
             let air = overlay.airRainInstances
             try glass.encode(command: command, target: glassTarget,
                 source: .init(image: base, gravity: .resize, revision: revision, label: "native-lock-screen"),
-                settings: settings, size: size, contentFrame: frame, instances: simulation.instances, airRain: air)
+                settings: settings, size: size, contentFrame: frame, instances: simulation.instances, airRain: air, waterState: waterSimulation)
             rainCount = air.count; dropCount = simulation.beads.count + simulation.runners.count
             let pass = MTLRenderPassDescriptor()
             pass.colorAttachments[0].texture = texture

@@ -8,7 +8,7 @@ import Testing
 @Suite(.serialized)
 struct WallpaperAtmosphereTests {
     @Test func presetsReplaceTheOldMaterialsAndKeepFrostIdentical() throws {
-        #expect(WallpaperEffectsPreset.allCases.map(\.title) == ["Aurora", "Sunlight", "Fireflies", "Frost", "Mist", "Drizzle"])
+        #expect(WallpaperEffectsPreset.allCases.map(\.title) == ["Frost", "Sand", "Water"])
         var frost = WallpaperEffectsSettings()
         frost.enabled = true; frost.parallaxEnabled = false; frost.glowEnabled = false; frost.edgeEffectEnabled = true
         #expect(WallpaperEffectsPreset.frost.settings == frost)
@@ -70,7 +70,7 @@ struct WallpaperAtmosphereTests {
         #expect(layer.isHidden)
     }
 
-    @Test(arguments: [WallpaperEffectsPreset.aurora, .sunlight, .fireflies, .mist, .drizzle]) @MainActor
+    @Test(arguments: [WallpaperEffectsPreset.aurora, .sunlight, .fireflies, .mist, .drizzle, .sand, .water]) @MainActor
     func nativeFramesContainTheNewEffectsWithoutACursorOrWindow(preset: WallpaperEffectsPreset) throws {
         let size = CGSize(width: 320, height: 200)
         let input = CIImage(color: CIColor(red: 0.08, green: 0.12, blue: 0.20))
@@ -87,7 +87,7 @@ struct WallpaperAtmosphereTests {
         #expect(zip(before, bytes(buffer)).filter { abs(Int($0) - Int($1)) > 2 }.count > 40)
     }
 
-    @Test(arguments: [WallpaperEffectsPreset.aurora, .sunlight, .fireflies, .mist, .drizzle], [false, true]) @MainActor
+    @Test(arguments: [WallpaperEffectsPreset.aurora, .sunlight, .fireflies, .mist, .drizzle, .sand, .water], [false, true]) @MainActor
     func newEffectsUseTheSharedManualIdleAndSleepPolicy(preset: WallpaperEffectsPreset, automatic: Bool) {
         let view = WallpaperEffectsView(content: NSView(frame: CGRect(x: 0, y: 0, width: 400, height: 250)), store: nil)
         view.update(settings: preset.settings)

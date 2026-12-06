@@ -253,7 +253,7 @@ public final class WallpaperEffectsView: NSView {
         } else {
             rainLightingSampler.stop()
         }
-        if !settings.glassRainEnabled || settings.glassRainIntensity <= 0 { stopGlass() }
+        if !(settings.glassRainEnabled && settings.glassRainIntensity > 0) && !(settings.waterEnabled && settings.waterLevel > 0) { stopGlass() }
         guard settings.hasAnimatedEffects else {
             stopAnimation()
             renderFrame(deltaTime: 0, cursor: nil)
@@ -292,7 +292,7 @@ public final class WallpaperEffectsView: NSView {
             if !overlay.isHidden {
                 overlay.render(settings: settings, motion: motion, size: bounds.size, scale: window?.backingScaleFactor ?? 1, cursor: cursor)
             }
-            renderGlass(contentFrame: frame, at: frameTime ?? CACurrentMediaTime())
+            renderGlass(contentFrame: frame, at: frameTime ?? CACurrentMediaTime(), cursor: cursor)
             overlay.setRainComposited(glassRenderer.map { !$0.layer.isHidden } ?? false)
         } else {
             motionContainer.layer?.setAffineTransform(.identity)
@@ -305,8 +305,9 @@ public final class WallpaperEffectsView: NSView {
         if isScreenSaver { CATransaction.flush() }
     }
 
-    private func renderGlass(contentFrame: CGRect, at now: CFTimeInterval) {
-        guard settings.glassRainEnabled, settings.glassRainIntensity > 0, !glassUnavailable else { stopGlass(restoreRain: true); return }
+    private func renderGlass(contentFrame: CGRect, at now: CFTimeInterval, cursor: CGPoint?) {
+        guard ((settings.glassRainEnabled && settings.glassRainIntensity > 0) || (settings.waterEnabled && settings.waterLevel > 0)),
+            !glassUnavailable else { stopGlass(restoreRain: true); return }
         if glassRenderer == nil {
             glassRenderer = WallpaperGlassRainRenderer(isScreenSaver: isScreenSaver)
             guard let glassRenderer else { glassUnavailable = true; return }
@@ -320,7 +321,7 @@ public final class WallpaperEffectsView: NSView {
         let source = glassFrameSource.current(content: wallpaperContent, surfaceID: rainLightingSurfaceID,
             sequence: rainFrameSequence, imageURL: rainLightingImageURL, surfaceGravity: rainFrameGravity, at: now)
         glassRenderer.render(source: source, settings: settings, size: bounds.size, contentFrame: contentFrame,
-            scale: window?.backingScaleFactor ?? 1, at: now, airRain: overlay.airRainInstances)
+            scale: window?.backingScaleFactor ?? 1, at: now, airRain: overlay.airRainInstances, cursor: cursor)
     }
 
     private func stopGlass(restoreRain: Bool = false) {

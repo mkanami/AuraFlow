@@ -53,6 +53,12 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
     public var edgeRecovery = 0.45
     public var atmosphere: WallpaperAtmosphere = .none
     public var atmosphereIntensity = 0.55
+    public var sandEnabled = false
+    public var sandDepth = 0.32
+    public var sandCursorRadius = 0.28
+    public var waterEnabled = false
+    public var waterLevel = 0.28
+    public var waterStrength = 0.55
     public var rainColor: WallpaperRainColor = .blue
     public var ambientSpeed = 0.3
     public var tint: WallpaperEffectsTint = .pearl
@@ -72,6 +78,8 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
             || (rainEnabled && rainAmount > 0)
             || (glassRainEnabled && glassRainIntensity > 0)
             || (atmosphere != .none && atmosphereIntensity > 0)
+            || (sandEnabled && sandDepth > 0)
+            || (waterEnabled && waterLevel > 0)
             || (edgeEffectEnabled && edgeIntensity > 0))
     }
 
@@ -90,7 +98,8 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
         \.flareIntensity, \.reflectionIntensity, \.bloomIntensity, \.bloomRadius, \.blurAmount,
         \.sparkleAmount, \.rainAmount, \.rainSpeed, \.rainAngle, \.rainBlur, \.ambientSpeed,
         \.glassRainIntensity, \.glassRainSpeed, \.glassRainWind, \.glassRainBlur, \.glassRainRefraction,
-        \.edgeIntensity, \.edgeCoverage, \.edgeCursorSize, \.edgeRecovery, \.atmosphereIntensity
+        \.edgeIntensity, \.edgeCoverage, \.edgeCursorSize, \.edgeRecovery, \.atmosphereIntensity,
+        \.sandDepth, \.sandCursorRadius, \.waterLevel, \.waterStrength
     ] }
 
     private enum CodingKeys: String, CodingKey {
@@ -102,6 +111,7 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
         case glassRainEnabled, glassRainSlidingEnabled, glassRainIntensity, glassRainSpeed, glassRainWind, glassRainBlur, glassRainRefraction
         case edgeEffectEnabled, edgeMaterial, edgeIntensity, edgeCoverage, edgeCursorSize, edgeRecovery
         case atmosphere, atmosphereIntensity
+        case sandEnabled, sandDepth, sandCursorRadius, waterEnabled, waterLevel, waterStrength
     }
 
     public init(from decoder: Decoder) throws {
@@ -150,6 +160,12 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
             atmosphere = WallpaperAtmosphere(rawValue: raw) ?? .none
         }
         atmosphereIntensity = try values.decodeIfPresent(Double.self, forKey: .atmosphereIntensity) ?? atmosphereIntensity
+        sandEnabled = try values.decodeIfPresent(Bool.self, forKey: .sandEnabled) ?? sandEnabled
+        sandDepth = try values.decodeIfPresent(Double.self, forKey: .sandDepth) ?? sandDepth
+        sandCursorRadius = try values.decodeIfPresent(Double.self, forKey: .sandCursorRadius) ?? sandCursorRadius
+        waterEnabled = try values.decodeIfPresent(Bool.self, forKey: .waterEnabled) ?? waterEnabled
+        waterLevel = try values.decodeIfPresent(Double.self, forKey: .waterLevel) ?? waterLevel
+        waterStrength = try values.decodeIfPresent(Double.self, forKey: .waterStrength) ?? waterStrength
         // Retired edge materials become the new atmosphere effects. Existing
         // Frost preferences, including its cursor and coverage controls, stay intact.
         if edgeMaterial != .frost {
@@ -172,6 +188,8 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
 
 public enum WallpaperEffectsPreset: String, CaseIterable, Identifiable {
     case aurora, sunlight, fireflies, frost, mist, drizzle
+    case sand, water
+    public static let allCases: [Self] = [.frost, .sand, .water]
     public var id: String { rawValue }
     public var title: String { rawValue.capitalized }
 
@@ -206,6 +224,10 @@ public enum WallpaperEffectsPreset: String, CaseIterable, Identifiable {
             result.rainColor = .white
         case .frost:
             result.edgeEffectEnabled = true
+        case .sand:
+            result.sandEnabled = true
+        case .water:
+            result.waterEnabled = true
         }
         result.parallaxEnabled = false
         result.glowEnabled = false
@@ -216,6 +238,8 @@ public enum WallpaperEffectsPreset: String, CaseIterable, Identifiable {
         switch self {
         case .frost: return WallpaperEdgeMaterial.frost.detail
         case .drizzle: return "Fine, lightly windblown rain with a clear view of the wallpaper."
+        case .sand: return "A bed of real grains scatters around the cursor, then settles back into place."
+        case .water: return "Water fills the screen from below. Moving the cursor underwater creates ripples and refracts the wallpaper."
         default: return settings.atmosphere.detail
         }
     }

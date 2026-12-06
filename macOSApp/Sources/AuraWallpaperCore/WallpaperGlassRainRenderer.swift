@@ -29,6 +29,8 @@ final class WallpaperGlassRainRenderer {
     private let mapPipeline: MTLRenderPipelineState
     private let airPipeline: MTLRenderPipelineState
     private let compositePipeline: MTLRenderPipelineState
+    private let surfacePipeline: MTLRenderPipelineState
+    private(set) var surfaceWater = WallpaperWaterSimulation()
     private var water: MTLTexture?
     private var airTexture: MTLTexture?
     private var airBuffer: MTLBuffer?
@@ -49,7 +51,7 @@ final class WallpaperGlassRainRenderer {
     init?(isScreenSaver: Bool = false) {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { return nil }
         do {
-            let library = try device.makeLibrary(source: Self.shader, options: nil)
+            let library = try device.makeLibrary(source: Self.shader + WallpaperWaterShader.source, options: nil)
             let map = MTLRenderPipelineDescriptor()
             map.vertexFunction = library.makeFunction(name: "dropVertex")
             map.fragmentFunction = library.makeFunction(name: "dropMap")
@@ -74,6 +76,13 @@ final class WallpaperGlassRainRenderer {
             composite.fragmentFunction = library.makeFunction(name: "refractPane")
             composite.colorAttachments[0].pixelFormat = .bgra8Unorm
             compositePipeline = try device.makeRenderPipelineState(descriptor: composite)
+            composite.fragmentFunction = library.makeFunction(name: "surfaceWater")
+            composite.colorAttachments[0].isBlendingEnabled = true
+            composite.colorAttachments[0].sourceRGBBlendFactor = .one
+            composite.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+            composite.colorAttachments[0].sourceAlphaBlendFactor = .one
+            composite.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            surfacePipeline = try device.makeRenderPipelineState(descriptor: composite)
         } catch {
             Self.logger.error("Glass shader unavailable: \(error.localizedDescription, privacy: .public)")
             return nil
@@ -94,6 +103,7 @@ final class WallpaperGlassRainRenderer {
 
     func stop() {
         drawables.stop()
+        surfaceWater = WallpaperWaterSimulation()
         let hadResources = background != nil || water != nil || lastTime != nil || !layer.isHidden
         lastTime = nil; cadence = WallpaperGlassRainCadence()
         guard hadResources else { return }
@@ -105,8 +115,8 @@ final class WallpaperGlassRainRenderer {
     }
 
     func render(source: WallpaperGlassFrameSource.Frame?, settings: WallpaperEffectsSettings,
-                size: CGSize, contentFrame: CGRect, scale: CGFloat, at time: Double, airRain: [WallpaperAirRainInstance] = []) {
-        guard settings.enabled, settings.glassRainEnabled, settings.glassRainIntensity > 0,
+                size: CGSize, contentFrame: CGRect, scale: CGFloat, at time: Double, airRain: [WallpaperAirRainInstance] = [], cursor: CGPoint? = nil) {
+        guard settings.enabled, ((settings.glassRainEnabled && settings.glassRainIntensity > 0) || (settings.waterEnabled && settings.waterLevel > 0)),
               size.width > 0, size.height > 0, let source else {
             if !layer.isHidden { layer.isHidden = true }
             lastTime = nil; cadence.sourceUnavailable(at: time); return
@@ -121,10 +131,13 @@ final class WallpaperGlassRainRenderer {
         cadence.submitted(at: time)
         let dt = lastTime.map { min(0.1, max(0, time - $0)) } ?? 0
         lastTime = time
-        simulation.advance(deltaTime: dt, aspect: size.width / size.height, settings: settings)
+        if settings.glassRainEnabled && settings.glassRainIntensity > 0 {
+            simulation.advance(deltaTime: dt, aspect: size.width / size.height, settings: settings)
+        } else { simulation = WallpaperGlassRainSimulation() }
+        surfaceWater.advance(deltaTime: dt, cursor: cursor, settings: settings)
         do {
             try encode(command: command, target: drawable.texture, source: source, settings: settings,
-                size: size, contentFrame: contentFrame, instances: simulation.instances, airRain: airRain)
+                size: size, contentFrame: contentFrame, instances: simulation.instances, airRain: airRain, waterState: surfaceWater)
         } catch {
             layer.isHidden = true; gate.release(); return
         }
@@ -155,7 +168,7 @@ final class WallpaperGlassRainRenderer {
     /// Also used by GPU regressions; no NSWindow or system presentation is needed.
     func encode(command: MTLCommandBuffer, target: MTLTexture, source: WallpaperGlassFrameSource.Frame,
                 settings: WallpaperEffectsSettings, size: CGSize, contentFrame: CGRect,
-                instances: [WallpaperGlassRainSimulation.Instance], airRain: [WallpaperAirRainInstance] = []) throws {
+                instances: [WallpaperGlassRainSimulation.Instance], airRain: [WallpaperAirRainInstance] = [], waterState: WallpaperWaterSimulation? = nil) throws {
         let width = target.width, height = target.height
         if water?.width != width || water?.height != height {
             let map = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: width, height: height, mipmapped: false)
@@ -174,6 +187,13 @@ final class WallpaperGlassRainRenderer {
             context.render(image, to: background, commandBuffer: command,
                 bounds: CGRect(x: 0, y: 0, width: width, height: height), colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
             uploadedRevision = source.revision; uploadedFrame = contentFrame; uploadedSettings = settings
+        }
+        if settings.waterEnabled, settings.waterLevel > 0,
+           !settings.glassRainEnabled, !settings.rainEnabled {
+            composedRainCount = 0
+            try encodeWater(command: command, target: target, background: background, settings: settings,
+                size: size, state: waterState ?? WallpaperWaterSimulation(), clear: true)
+            return
         }
         let byteCount = max(1, instances.count) * MemoryLayout<WallpaperGlassRainSimulation.Instance>.stride
         if (instanceBuffer?.length ?? 0) < byteCount {
@@ -231,6 +251,27 @@ final class WallpaperGlassRainRenderer {
         composite.setFragmentBytes(&uniforms, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
         composite.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         composite.endEncoding()
+        if settings.waterEnabled, settings.waterLevel > 0 {
+            try encodeWater(command: command, target: target, background: background, settings: settings,
+                size: size, state: waterState ?? WallpaperWaterSimulation(), clear: false)
+        }
+    }
+
+    private func encodeWater(command: MTLCommandBuffer, target: MTLTexture, background: MTLTexture,
+        settings: WallpaperEffectsSettings, size: CGSize, state: WallpaperWaterSimulation, clear: Bool) throws {
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = clear ? .clear : .load
+        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+        guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { throw GlassError.resource }
+        let uniforms = state.uniforms(settings: settings, size: size)
+        encoder.label = "Bottom water surface and cursor ripples"
+        encoder.setRenderPipelineState(surfacePipeline)
+        encoder.setFragmentTexture(background, index: 0)
+        uniforms.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0) }
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        encoder.endEncoding()
     }
 
     private static func wallpaperImage(source: WallpaperGlassFrameSource.Frame, target: CGSize, size: CGSize,
