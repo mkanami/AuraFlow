@@ -11,7 +11,8 @@ struct WallpaperWaterStoneTests {
         var water = WallpaperWaterSimulation()
         let level = settings.waterLevel
         var y = level + 0.12
-        while y > level - 0.06 {
+        // Stop just past the surface so only the impact, not later stirring, is compared.
+        while y > level - 0.01 {
             water.advance(deltaTime: 1/fps, cursor: CGPoint(x: 0, y: y*2 - 1), settings: settings, aspect: aspect)
             y -= speed / fps
         }

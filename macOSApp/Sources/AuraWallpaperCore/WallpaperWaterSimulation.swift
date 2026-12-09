@@ -59,6 +59,9 @@ struct WallpaperWaterSimulation {
     private(set) var stirringEnergy = 0.0
     private var nextEmission = 0.0
     private var nextSpray = 0.0
+    /// Right after a plunge the impact alone shapes the splash; the cursor's
+    /// continued descent must not keep pumping it.
+    private var impactSettlesAt = 0.0
     private struct Rebound {
         var x: Double
         var due: Double
@@ -118,11 +121,11 @@ struct WallpaperWaterSimulation {
         while pending < rebounds.count {
             if rebounds[pending].due > time { pending += 1; continue }
             let rebound = rebounds.remove(at: pending)
-            // The crater walls collapse inward and throw a narrow column of
-            // water straight up from the point of entry.
-            impulse(x: rebound.x, amount: (1.2 + 4.2 * rebound.energy) * settings.waterStrength,
-                width: max(0.008, rebound.width * 0.55), hat: true)
-            if rebound.energy > 0.3 {
+            // The crater walls close in and lift a soft mound where the
+            // cursor entered; only hard throws break it into a few drops.
+            impulse(x: rebound.x, amount: (0.2 + 0.6 * rebound.energy) * settings.waterStrength,
+                width: rebound.width * 0.8, hat: true)
+            if rebound.energy > 0.55 {
                 jet(x: rebound.x, momentum: rebound.momentum, energy: rebound.energy, settings: settings, aspect: aspect)
             }
         }
@@ -162,7 +165,9 @@ struct WallpaperWaterSimulation {
         while trail.count > 2, time - trail[0].time > 0.05 { trail.removeFirst() }
         let velocity = cursorVelocity(aspect: aspect) ?? .zero
         let surface = surfaceHeight(x: point.x, settings: settings)
-        let wet = point.y <= surface
+        // Hysteresis: the surface bobbing around a cursor resting at the
+        // waterline must not count as a stream of new plunges and exits.
+        let wet = point.y <= surface + (previousWet ? 0.012 : 0)
         if wet { submergedCursor = point }
         let dx = point.x - (previous?.x ?? point.x), dy = point.y - (previous?.y ?? point.y)
         let distance = hypot(dx * aspect, dy)
@@ -181,10 +186,10 @@ struct WallpaperWaterSimulation {
                 impactX = previous.x + dx*high
             }
             plunge(x: impactX, velocity: velocity, settings: settings, aspect: aspect)
-        } else if !wet && previousWet && moving {
+        } else if !wet && previousWet && moving && velocity.y > 0 {
             let rising = max(0, velocity.y)
             let amount = min(1.1, 0.15 + rising * 0.3) * settings.waterStrength
-            impulse(x: point.x, amount: 1.4 * amount, width: 0.026, hat: true)
+            impulse(x: point.x, amount: 0.8 * amount, width: 0.04, hat: true)
             if rising > 0.4 {
                 spray(x: point.x, momentum: velocity.x / aspect, amount: amount * 0.65, settings: settings, aspect: aspect)
             }
@@ -196,11 +201,12 @@ struct WallpaperWaterSimulation {
         // A moving submerged cursor transfers momentum to the free surface.
         let horizontal = min(4, max(-4, velocity.x / aspect))
         let vertical = min(4, max(-4, velocity.y))
-        let force = dt * coupling * 23
-        impulse(x: point.x + 0.022, amount: horizontal * force, width: 0.027, hat: false)
-        impulse(x: point.x - 0.022, amount: -horizontal * force, width: 0.027, hat: false)
-        impulse(x: point.x, amount: vertical * force * 0.9, width: 0.027, hat: true)
-        if speed > 0.30, time >= nextSpray {
+        let settling = time < impactSettlesAt ? 0.15 : 1.0
+        let force = dt * coupling * 16 * settling
+        impulse(x: point.x + 0.03, amount: horizontal * force, width: 0.04, hat: false)
+        impulse(x: point.x - 0.03, amount: -horizontal * force, width: 0.04, hat: false)
+        impulse(x: point.x, amount: vertical * force * 0.35, width: 0.04, hat: true)
+        if speed > 0.30, time >= nextSpray, time >= impactSettlesAt {
             spray(x: point.x, momentum: horizontal, amount: min(0.65, speed * 0.22) * coupling, settings: settings, aspect: aspect)
             nextSpray = time + 0.12
         }
@@ -221,13 +227,15 @@ struct WallpaperWaterSimulation {
         let entrySpeed = downward > 0 ? hypot(downward, sideways * 0.35) : 0
         let energy = Self.impactEnergy(entrySpeed: entrySpeed)
         lastImpact = Impact(speed: entrySpeed, energy: energy, x: x, time: time)
+        impactSettlesAt = time + 0.3
         let strength = settings.waterStrength
-        let width = 0.010 + 0.016 * energy
-        impulse(x: x, amount: -(0.5 + 3.5 * energy) * strength, width: width, hat: true)
+        // Broad, shallow profiles keep the surface rolling instead of spiking.
+        let width = 0.035 + 0.035 * energy
+        impulse(x: x, amount: -(0.15 + 0.9 * energy) * strength, width: width, hat: true)
         addRipple(Ripple(center: CGPoint(x: x, y: surfaceHeight(x: x, settings: settings)), born: time,
-            strength: 0.25 + 0.75 * energy))
+            strength: 0.2 + 0.5 * energy))
         let momentum = velocity.x / aspect
-        if energy > 0.12 { crown(x: x, width: width, momentum: momentum, energy: energy, settings: settings, aspect: aspect) }
+        if energy > 0.25 { crown(x: x, width: width, momentum: momentum, energy: energy, settings: settings, aspect: aspect) }
         if rebounds.count < 16 {
             rebounds.append(Rebound(x: x, due: time + 0.11 - 0.04 * energy, momentum: momentum, energy: energy, width: width))
         }
@@ -261,9 +269,9 @@ struct WallpaperWaterSimulation {
         let depth = max(0.005, fillLevel ?? 0.3)
         for mode in 1...Self.modeCount {
             let k = Double(mode) * Double.pi / aspect
-            let omegaSquared = (Self.gravity * k + 0.0004 * k*k*k) * tanh(k * depth)
+            let omegaSquared = (Self.gravity * k + 0.0001 * k*k*k) * tanh(k * depth)
             let omega = omegaSquared.squareRoot()
-            let damping = min(0.95 * omega, 0.35 + 0.00003 * k * k)
+            let damping = min(0.95 * omega, 0.35 + 0.00025 * k * k)
             let damped = (omegaSquared - damping*damping).squareRoot()
             let decay = exp(-damping * dt), c = cos(damped * dt), s = sin(damped * dt)
             let a = amplitudes[mode], b = rates[mode]
@@ -281,7 +289,9 @@ struct WallpaperWaterSimulation {
             var sum = 0.0
             let row = i * Self.modeCount
             for mode in 1...Self.modeCount { sum += amplitudes[mode] * table[row + mode - 1] }
-            heights[i] = min(upper, max(lower, sum))
+            // Saturate softly so big waves round off instead of being cut flat.
+            if sum >= 0 { heights[i] = upper > 0 ? upper * tanh(sum / upper) : 0 }
+            else { heights[i] = lower < 0 ? lower * tanh(sum / lower) : 0 }
         }
         // The cursor displaces water; it must not change the tank's volume.
         let mean = heights.reduce(0, +) / Double(Self.sampleCount)
@@ -304,10 +314,10 @@ struct WallpaperWaterSimulation {
         splashCount += 1
         let y = surfaceHeight(x: x, settings: settings)
         let lean = min(2, max(-2, momentum)) * 0.12
-        for _ in 0..<Int(6 + energy * 26) where droplets.count < 128 {
+        for _ in 0..<Int(2 + energy * 9) where droplets.count < 128 {
             let side = random() < 0.5 ? -1.0 : 1.0
-            let outward = (0.15 + random() * 0.45) * (0.4 + energy)
-            let upward = (0.35 + random() * 0.75) * (0.3 + energy * 1.1)
+            let outward = (0.10 + random() * 0.25) * (0.4 + energy)
+            let upward = (0.35 + random() * 0.45) * (0.3 + energy * 0.7)
             droplets.append(Droplet(position: CGPoint(x: min(1, max(0, x + side * width * (1.2 + random()))), y: y + 0.003),
                 velocity: CGPoint(x: side * outward / aspect + lean, y: upward),
                 radius: 0.002 + pow(random(), 1.5) * (0.003 + 0.005 * energy)))
@@ -319,11 +329,11 @@ struct WallpaperWaterSimulation {
         guard level(settings: settings) < 0.99 else { return }
         splashCount += 1
         let y = surfaceHeight(x: x, settings: settings)
-        for index in 0..<Int(2 + energy * 7) where droplets.count < 128 {
-            let height = Double(index) / max(1, 1 + energy * 7)
+        for index in 0..<Int(1 + energy * 3) where droplets.count < 128 {
+            let height = Double(index) / max(1, 1 + energy * 3)
             droplets.append(Droplet(position: CGPoint(x: x + (random() - 0.5) * 0.004, y: y + 0.004),
                 velocity: CGPoint(x: (random() - 0.5) * 0.08 / aspect + min(2, max(-2, momentum)) * 0.05,
-                    y: (0.6 + energy * 1.3) * (1 - height * 0.45)),
+                    y: (0.45 + energy * 0.65) * (1 - height * 0.35)),
                 radius: 0.003 + random() * (0.003 + 0.006 * energy)))
         }
     }
@@ -332,9 +342,9 @@ struct WallpaperWaterSimulation {
         guard amount > 0.03, level(settings: settings) < 0.99 else { return }
         splashCount += 1
         let y = surfaceHeight(x: x, settings: settings)
-        for _ in 0..<Int(8 + min(1.5, amount) * 18) where droplets.count < 128 {
+        for _ in 0..<Int(3 + min(1.5, amount) * 8) where droplets.count < 128 {
             let spread = random() - 0.5
-            let upward = (0.55 + random() * 0.80) * sqrt(amount)
+            let upward = (0.45 + random() * 0.45) * sqrt(amount)
             droplets.append(Droplet(position: CGPoint(x: min(1, max(0, x + spread * 0.04)), y: y + 0.003),
                 velocity: CGPoint(x: spread * 0.65 / aspect + min(2, max(-2, momentum)) * 0.12, y: upward),
                 radius: 0.0025 + pow(random(), 1.5) * 0.0075))
@@ -352,7 +362,7 @@ struct WallpaperWaterSimulation {
             let landed = drop.velocity.y < 0 && drop.position.y <= surfaceHeight(x: drop.position.x, settings: settings)
             if landed || drop.age > 2 || drop.position.x < -0.1 || drop.position.x > 1.1 {
                 if landed {
-                    impulse(x: drop.position.x, amount: -drop.radius * abs(drop.velocity.y) * 18, width: 0.012, hat: true)
+                    impulse(x: drop.position.x, amount: -drop.radius * abs(drop.velocity.y) * 10, width: 0.02, hat: true)
                 }
                 droplets.swapAt(i, droplets.count-1); droplets.removeLast()
             } else { i += 1 }

@@ -67,7 +67,7 @@ struct WallpaperWaterSplashTests {
         var pixels = [UInt8](repeating: 0, count: 640*400*4)
         target.getBytes(&pixels, bytesPerRow: 2560, from: MTLRegionMake2D(0,0,640,400), mipmapLevel: 0)
         var bodyAbove = 0, sprayAbove = 0
-        for row in 0..<228 { // The calm waterline is at row 240.
+        for row in 0..<235 { // The calm waterline is at row 240.
             for col in 150..<490 {
                 let alpha = pixels[(row*640+col)*4+3]
                 if alpha >= 250 { bodyAbove += 1 }
