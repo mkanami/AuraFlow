@@ -241,7 +241,7 @@ public enum WallpaperEffectsPreset: String, CaseIterable, Identifiable {
         case .frost: return WallpaperEdgeMaterial.frost.detail
         case .drizzle: return "Fine, lightly windblown rain with a clear view of the wallpaper."
         case .sand: return "A bed of real grains scatters around the cursor, then settles back into place."
-        case .water: return "Water fills from below. Plunge the cursor in to splash, then stir the surface into waves that throw droplets upward."
+        case .water: return "Water fills from below to the level you choose. Drop the cursor in like a stone: a faster plunge makes a bigger splash and stronger rings."
         default: return settings.atmosphere.detail
         }
     }

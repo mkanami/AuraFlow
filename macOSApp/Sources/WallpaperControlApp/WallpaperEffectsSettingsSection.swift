@@ -53,14 +53,14 @@ struct WallpaperEffectsSettingsSection: View {
 
                 Toggle("Water", isOn: binding(\.waterEnabled))
                 if viewModel.wallpaperEffects.waterEnabled {
-                    effectSlider("Water level", value: \.waterLevel)
-                    Text("Fills from the bottom · 0% empty · 100% full screen")
+                    effectSlider("Max water level", value: \.waterLevel)
+                    Text("Water rises from the bottom up to this level · 0% empty · 100% full screen")
                         .font(.system(size: 12)).foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
                     effectSlider("Wave strength", value: \.waterStrength)
                     effectSlider("Cursor radius", value: \.waterCursorRadius)
                     Text("A tiny air pocket follows the cursor underwater. Set to 0% to turn the pocket off.")
                         .font(.system(size: 12)).foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
-                    Text("Plunge the cursor into the water to splash. Move underwater to stir waves; droplets fall back and the surface settles naturally.")
+                    Text("Drop the cursor into the water like a stone: the faster it plunges, the deeper the crater, the higher the splash and the stronger the rings. A slow touch only ripples. Move underwater to stir waves.")
                         .font(.system(size: 13)).foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
                 }
                 Toggle("Sand", isOn: binding(\.sandEnabled))
