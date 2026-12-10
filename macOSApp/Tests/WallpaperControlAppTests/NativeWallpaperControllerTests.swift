@@ -1445,6 +1445,96 @@ func runtimeNativeBridgeCancellationKeepsSecureRoute(reason: String) throws {
     #expect(fixture.store.loadConfig().show_on_lock_screen == true)
 }
 
+// Restoring the user's wallpaper restarts WallpaperAgent on every route. Its
+// replacement needs a moment to draw, and AuraFlow has to cover that moment.
+private enum RemoveRoute: CaseIterable { case legacy, nativeShared, nativeIsolated }
+
+@Test(arguments: RemoveRoute.allCases, [true, false])
+private func removeKeepsTheWallpaperUntilTheSystemOneIsDrawn(
+    route: RemoveRoute, showsOnLockScreen: Bool
+) async throws {
+    let usesNativeBridge = route != .legacy
+    let fixture = try NativeRuntimeFixture("remove-covers-until-drawn")
+    defer { fixture.cleanup() }
+    let store = fixture.store
+    var config = store.loadConfig()
+    config.show_on_lock_screen = showsOnLockScreen
+    try store.saveConfig(config)
+    let installer = RecordingLockScreenSaverInstaller()
+    installer.requiresNativeBridge = usesNativeBridge
+    installer.requiresSessionPromotion = route == .nativeIsolated
+    let events = OSAllocatedUnfairLock<[String]>(initialState: [])
+    installer.onUninstall = { events.withLock { $0.append("restore") } }
+    let controller = try NativeWallpaperController(
+        store: store, helperURL: fixture.helperURL, lockScreenSaverInstaller: installer,
+        nativeBridgeCapabilitiesOverride: usesNativeBridge ? .init(availability: .available) : nil,
+        systemWallpaperHandoff: {
+            events.withLock { $0.append("capture") }
+            return {
+                let alive = store.processIsAlive(pid: store.loadPID())
+                events.withLock { $0.append(alive ? "drawn-while-covered" : "drawn-while-exposed") }
+            }
+        }
+    )
+    let started = try await controller.start(videoURL: fixture.videoURL, speed: 1)
+    #expect(store.processIsAlive(pid: started.pid))
+    let removed = try await controller.clearWallpaper()
+
+    let recorded = events.withLock { $0 }
+    #expect(recorded.first == "capture" && recorded.last == "drawn-while-covered")
+    #expect(!recorded.contains("drawn-while-exposed"))
+    #expect(!removed.running && !store.processIsAlive(pid: started.pid))
+    #expect(store.loadCommand() == nil && store.loadPID() == nil)
+    #expect(store.loadConfig().video_path.isEmpty)
+    #expect(store.loadConfig().show_on_lock_screen == showsOnLockScreen)
+}
+
+@Test(arguments: [true, false])
+func failedRemoveKeepsTheVisibleWallpaperRunning(usesNativeBridge: Bool) async throws {
+    let fixture = try NativeRuntimeFixture("failed-remove-keeps-cover")
+    defer { fixture.cleanup() }
+    let installer = RecordingLockScreenSaverInstaller()
+    installer.requiresNativeBridge = usesNativeBridge
+    let waits = OSAllocatedUnfairLock(initialState: 0)
+    let controller = try NativeWallpaperController(
+        store: fixture.store, helperURL: fixture.helperURL, lockScreenSaverInstaller: installer,
+        nativeBridgeCapabilitiesOverride: usesNativeBridge ? .init(availability: .available) : nil,
+        systemWallpaperHandoff: { { waits.withLock { $0 += 1 } } }
+    )
+    let started = try await controller.start(videoURL: fixture.videoURL, speed: 1)
+    installer.uninstallError = .uninstallFailed
+    await expectAsyncThrowing(TestInstallerError.self) { _ = try await controller.clearWallpaper() }
+    #expect(fixture.store.loadPID() == started.pid)
+    #expect(fixture.store.processIsAlive(pid: started.pid))
+    #expect(fixture.store.loadConfig().video_path == fixture.videoURL.path)
+    #expect(waits.withLock { $0 } == 0)
+}
+
+@Test func switchingToLockScreenOnlyKeepsTheDesktopCoveredUntilDrawn() async throws {
+    let fixture = try NativeRuntimeFixture("lock-only-covers-until-drawn")
+    defer { fixture.cleanup() }
+    let store = fixture.store
+    let coveredDuringWait = OSAllocatedUnfairLock<[Bool]>(initialState: [])
+    let controller = try NativeWallpaperController(
+        store: store, helperURL: fixture.helperURL,
+        lockScreenSaverInstaller: RecordingLockScreenSaverInstaller(),
+        systemWallpaperHandoff: {
+            {
+                let alive = store.processIsAlive(pid: store.loadPID())
+                coveredDuringWait.withLock { $0.append(alive) }
+            }
+        }
+    )
+    let started = try await controller.start(videoURL: fixture.videoURL, speed: 1)
+    _ = try await controller.installLockScreenOnly(videoURL: fixture.videoURL)
+    #expect(coveredDuringWait.withLock { $0 } == [true])
+    #expect(!store.processIsAlive(pid: started.pid))
+    #expect(store.isLockScreenOnlyAgent())
+    // Lock-only never owned the Desktop, so there is nothing left to cover.
+    _ = try await controller.clearWallpaper()
+    #expect(coveredDuringWait.withLock { $0 } == [true])
+}
+
 @Test func nativeRemovePreservesExplicitlyDisabledLockScreenPreference() async throws {
     let fixture = try NativeRuntimeFixture("remove-preserves-disabled-lock-screen")
     defer { fixture.cleanup() }

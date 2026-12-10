@@ -103,6 +103,7 @@ final class NativeTerminalWallpaperController: TerminalWallpaperControlling, @un
     private let lockScreenFrameReadinessWaiter: (TimeInterval, String?) -> Bool
     private let runningAgentNeedsReplacement: () -> Bool
     private let sessionIsLocked: () -> Bool?
+    private let systemWallpaperHandoff: @Sendable () -> (@Sendable () -> Void)
     private let applicationStore: WallpaperRuntimeStore?
     private let autostartManager: AutostartManager?
     private struct PendingRuntimeRearm {
@@ -124,9 +125,12 @@ final class NativeTerminalWallpaperController: TerminalWallpaperControlling, @un
         lockScreenCoordinator: (any TerminalLockScreenCoordinating)? = nil,
         lockScreenFrameReadinessWaiter: ((TimeInterval, String?) -> Bool)? = nil,
         runningAgentNeedsReplacement: (() -> Bool)? = nil,
-        sessionIsLocked: @escaping () -> Bool? = { LockScreenSession.currentIsLocked() }
+        sessionIsLocked: @escaping () -> Bool? = { LockScreenSession.currentIsLocked() },
+        systemWallpaperHandoff: @escaping @Sendable () -> (@Sendable () -> Void) =
+            SystemWallpaperHandoff.begin
     ) throws {
         self.store = store
+        self.systemWallpaperHandoff = systemWallpaperHandoff
         let resolvedHelper = try Self.resolveHelperURL(explicitURL: helperURL)
         self.helperURL = resolvedHelper
         if store.appSupportURL.lastPathComponent == "terminal-wallpaper" {
@@ -277,10 +281,7 @@ final class NativeTerminalWallpaperController: TerminalWallpaperControlling, @un
     func stop() throws -> TerminalWallpaperStatus {
         lockScreenOperationLock.lock()
         defer { lockScreenOperationLock.unlock() }
-        // Keep the Desktop window and published frame alive while macOS
-        // restores its provider. Closing them first exposes WallpaperAgent's
-        // empty grey surface during its stop/start transaction.
-        try lockScreenCoordinator.restore()
+        try restoreSystemWallpaperBehindRenderer()
         if store.processIsAlive(pid: store.loadPID()) {
             try send(.stop, config: store.loadConfig())
             guard store.terminateAgent(timeout: 2) else {
@@ -300,10 +301,21 @@ final class NativeTerminalWallpaperController: TerminalWallpaperControlling, @un
         return store.status()
     }
 
+    /// Keeps the Desktop window and published frame alive until macOS has
+    /// drawn its own wallpaper again. Closing them earlier exposes
+    /// WallpaperAgent's empty grey surface during its stop/start transaction.
+    private func restoreSystemWallpaperBehindRenderer() throws {
+        let coversDesktop = store.processIsAlive(pid: store.loadPID())
+            && !store.loadConfig().behavior.lockScreenOnly
+        let waitUntilDrawn = systemWallpaperHandoff()
+        try lockScreenCoordinator.restore()
+        if coversDesktop { waitUntilDrawn() }
+    }
+
     func terminate() throws -> TerminalWallpaperStatus {
         lockScreenOperationLock.lock()
         defer { lockScreenOperationLock.unlock() }
-        try lockScreenCoordinator.restore()
+        try restoreSystemWallpaperBehindRenderer()
         if store.processIsAlive(pid: store.loadPID()) {
             try send(.terminate, config: store.loadConfig())
             guard store.terminateAgent(timeout: 2) else {

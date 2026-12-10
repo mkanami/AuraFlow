@@ -362,6 +362,7 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
     private let nativeBridgeCapabilities: NativeLockScreenBridgeCapabilities
     private let lockScreenPlatform: LockScreenPlatformOperating
     private let desktopSurfaceTimeout: TimeInterval
+    private let systemWallpaperHandoff: @Sendable () -> (@Sendable () -> Void)
     private let daemonProcessManager: DaemonProcessManager
     private let autostartManager: AutostartManager
     private let recoveryCoordinator: WallpaperRecoveryCoordinator
@@ -436,9 +437,12 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         nativeBridgeCapabilitiesOverride: NativeLockScreenBridgeCapabilities? = nil,
         terminalRuntimeIsRunning: (() -> Bool)? = nil,
         terminalLockScreenToggle: ((Bool) throws -> Void)? = nil,
-        desktopSurfaceTimeout: TimeInterval? = nil
+        desktopSurfaceTimeout: TimeInterval? = nil,
+        systemWallpaperHandoff: @escaping @Sendable () -> (@Sendable () -> Void) =
+            SystemWallpaperHandoff.begin
     ) throws {
         self.store = store
+        self.systemWallpaperHandoff = systemWallpaperHandoff
         // Test fixtures use lightweight helpers that never show a window.
         self.desktopSurfaceTimeout = desktopSurfaceTimeout
             ?? (store.appSupportURL.standardizedFileURL
@@ -899,6 +903,13 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         }
     }
 
+    /// The wait polls and sleeps, so it must not occupy the caller's actor.
+    private func waitUntilSystemWallpaperIsDrawn(
+        _ wait: @escaping @Sendable () -> Void
+    ) async {
+        await Task.detached(priority: .userInitiated) { wait() }.value
+    }
+
     static func desktopSurfaceIsPresented(_ health: DaemonHealth?) -> Bool {
         guard let visible = health?.visible_desktop_windows else { return false }
         return visible > 0 && visible >= (health?.windows ?? 0)
@@ -1165,27 +1176,19 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
             && lockScreenPlatform.capabilities
                 .usesPrivateWallpaperFramework
             && lockScreenPlatform.requiresLockScreenSessionPromotion
-        // Shared native Start owns the visible Desktop while the Aerial
-        // transaction restores the user's last route. Do not tear down that
-        // cover first: the safe pre-Start provider would otherwise become
-        // visible for a frame before the journal's final image transition.
-        // Lock-only and legacy routes keep their existing termination order.
-        let deferSharedNativeRuntimeTermination =
-            runtimeWasRunning
-            && !removingLockScreenOnly
-            && lockScreenPlatform.capabilities
-                .usesPrivateWallpaperFramework
+        // A Desktop wallpaper's window covers the whole restoration: every
+        // route restarts WallpaperAgent, and the Desktop is grey until its
+        // new generation has drawn. Lock-only has no Desktop window to keep,
+        // so it stops first and cannot race the provider it is removing.
+        let desktopCoverIsVisible = runtimeWasRunning && !removingLockScreenOnly
         let hadNativeSharedWallpaperRoute =
-            deferSharedNativeRuntimeTermination
+            desktopCoverIsVisible
+            && lockScreenPlatform.capabilities.usesPrivateWallpaperFramework
             && lockScreenPlatform.isInstalled
+        let systemWallpaperDrawn = systemWallpaperHandoff()
         var runtimeWasTerminated = !runtimeWasRunning
-        if runtimeWasRunning && !deferSharedNativeRuntimeTermination {
-            try? send(
-                removingLockScreenOnly
-                    ? .terminatePreservingDesktop
-                    : .terminate,
-                config: currentConfig
-            )
+        if runtimeWasRunning && !desktopCoverIsVisible {
+            try? send(.terminatePreservingDesktop, config: currentConfig)
             guard daemonProcessManager.terminate(timeout: 2.0).succeeded else {
                 throw NativeWallpaperControllerError.unavailable(
                     "The wallpaper agent did not stop, so its desktop window could not be removed."
@@ -1232,25 +1235,6 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
             throw error
         }
 
-        if deferSharedNativeRuntimeTermination {
-            // The Aerial installer has now committed the user's final
-            // Desktop route. Remove the temporary Aura cover only after that
-            // point, so the user never sees the bootstrap/pre-Start route.
-            try? send(.terminate, config: currentConfig)
-            guard daemonProcessManager.terminate(timeout: 2.0).succeeded else {
-                throw NativeWallpaperControllerError.unavailable(
-                    "The wallpaper agent did not stop, so its desktop window could not be removed."
-                )
-            }
-            // `send(.terminate)` recreates command.json after the early
-            // cleanup above. Once the covered runtime has exited, remove that
-            // one-shot command so Monitoring and the next Start cannot read a
-            // stale termination request.
-            store.removeCommand()
-            store.removeHealth()
-        }
-        store.clearLockScreenOnlySource()
-        store.markLockScreenOnlyAgent(false)
         let restoreStatus: WallpaperRestoreStatus
         if removingLockScreenOnly {
             // Lock-only mode never owns Desktop. The modern uninstaller has
@@ -1283,6 +1267,26 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
                 store.markWallpaperRestorePending(false)
             }
         }
+        if desktopCoverIsVisible {
+            // The user's final Desktop route is committed and drawn. Only now
+            // can the Aura cover go without exposing an intermediate route or
+            // WallpaperAgent's empty grey surface.
+            await waitUntilSystemWallpaperIsDrawn(systemWallpaperDrawn)
+            try? send(.terminate, config: currentConfig)
+            guard daemonProcessManager.terminate(timeout: 2.0).succeeded else {
+                throw NativeWallpaperControllerError.unavailable(
+                    "The wallpaper agent did not stop, so its desktop window could not be removed."
+                )
+            }
+            // `send(.terminate)` recreates command.json after the early
+            // cleanup above. Once the covered runtime has exited, remove that
+            // one-shot command so Monitoring and the next Start cannot read a
+            // stale termination request.
+            store.removeCommand()
+            store.removeHealth()
+        }
+        store.clearLockScreenOnlySource()
+        store.markLockScreenOnlyAgent(false)
         // Remove clears the selected media, not the user's Lock Screen
         // preference. Keep an explicit true/false choice intact so opening
         // Settings after Remove does not silently invert the toggle.
@@ -1353,6 +1357,7 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         if blendEnabled { _ = try await blendCache.prepare(normalizedURL) }
         let playbackURL = blendCache.playbackURL(for: normalizedURL, enabled: blendEnabled)
         let previousSource = store.loadLockScreenOnlySource()
+        let systemWallpaperDrawn = systemWallpaperHandoff()
         do {
             // The legacy screen-saver host can be relaunched while the
             // installer is selecting the bundle. Persist the new source
@@ -1385,7 +1390,11 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
             // would continue presenting AuraFlow windows on the Desktop. The
             // legacy saver also owns the Lock Screen route without an agent,
             // so any existing agent must be stopped before entering either
-            // Lock Screen-only mode.
+            // Lock Screen-only mode. Its window still hides the restarting
+            // system wallpaper, so close it only once that one is drawn.
+            if !store.isLockScreenOnlyAgent() {
+                await waitUntilSystemWallpaperIsDrawn(systemWallpaperDrawn)
+            }
             guard daemonProcessManager.terminate(timeout: 2.0).succeeded else {
                 throw NativeWallpaperControllerError.unavailable(
                     "The desktop wallpaper agent did not stop before enabling Lock Screen only mode."

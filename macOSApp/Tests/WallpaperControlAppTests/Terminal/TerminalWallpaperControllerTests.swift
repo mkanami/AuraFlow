@@ -222,6 +222,38 @@ func terminalRemovalKeepsRendererUntilSystemWallpaperIsRestored(terminate: Bool)
     #expect(fixture.store.loadCommand() == nil)
 }
 
+@Test(arguments: [false, true], [false, true])
+func terminalRemovalWaitsForADrawnSystemWallpaper(terminate: Bool, lockScreenOnly: Bool) throws {
+    let fixture = try TerminalControllerFixture("covered-until-drawn")
+    defer { fixture.cleanup() }
+    let store = fixture.store
+    let lockScreen = MockTerminalLockScreenCoordinator()
+    let events = TerminalRemovalEvents()
+    let controller = try NativeTerminalWallpaperController(
+        store: store, helperURL: fixture.helperURL,
+        videoRuntimeIsRunning: { false }, lockScreenVideoIsActive: { false },
+        lockScreenCoordinator: lockScreen, lockScreenFrameReadinessWaiter: { _, _ in true },
+        systemWallpaperHandoff: {
+            events.add("capture")
+            return { events.add(store.processIsAlive(pid: store.loadPID()) ? "covered" : "exposed") }
+        }
+    )
+    _ = try controller.start(config: .init(command: .init(executable: "/bin/echo"),
+        behavior: .init(lockScreenOnly: lockScreenOnly)))
+    lockScreen.onRestore = { events.add("restore") }
+    _ = try terminate ? controller.terminate() : controller.stop()
+    // Lock-only has no Desktop window, so waiting would only delay Remove.
+    #expect(events.values == ["capture", "restore"] + (lockScreenOnly ? [] : ["covered"]))
+    #expect(!store.processIsAlive(pid: store.loadPID()))
+}
+
+private final class TerminalRemovalEvents: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String] = []
+    var values: [String] { lock.withLock { storage } }
+    func add(_ value: String) { lock.withLock { storage.append(value) } }
+}
+
 @Test(arguments: [false, true])
 func terminalRemovalFailureKeepsExistingRendererAndFrame(terminate: Bool) throws {
     let fixture = try TerminalControllerFixture("removal-restore-failure")

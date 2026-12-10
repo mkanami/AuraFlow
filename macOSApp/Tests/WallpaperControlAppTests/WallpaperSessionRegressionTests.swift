@@ -247,6 +247,48 @@ struct WallpaperHandoffTests {
         #expect(agent.windows.isEmpty && agent.outgoingWindows.isEmpty)
     }
 
+    // Remove has already taken the Lock Screen route back, and the window only
+    // stays to hide macOS redrawing the user's wallpaper. Locking right then,
+    // by hand or by macOS, must neither drop the cover nor outlive Remove.
+    @Test(arguments: LockPath.allCases) @MainActor
+    func removalCoverSurvivesEveryLockPathAndLeavesWithTheAgent(path: LockPath) async throws {
+        var presented: [NSWindow] = []
+        let fixture = try WallpaperSessionFixture(presentWindow: { window, _ in presented.append(window) })
+        defer { fixture.cleanup() }
+        let agent = try await fixture.start()
+        try await requireAdvancingWallpaper(agent)
+        let cover = agent.windows
+        #expect(!cover.isEmpty)
+        // Remove clears the command before restoring the system wallpaper.
+        fixture.store.removeCommand()
+        switch path {
+        case .none: break
+        case .manualLock: fixture.setLocked(true)
+        case .idleSaverWithDelayedNotification, .missedNotification: fixture.locked = true
+        case .sleepAndWake: agent.systemWillSleep(); fixture.setLocked(true)
+        }
+        for _ in 0..<3 {
+            agent.pollCommand()
+            agent.samplePlaybackHealth()
+            if path == .idleSaverWithDelayedNotification { agent.handleSessionNotification(expectedLocked: true) }
+            pumpSessionRegressionAppKit()
+            #expect(agent.windows.elementsEqual(cover, by: { $0 === $1 }))
+        }
+        if path != .none {
+            if path == .missedNotification {
+                fixture.locked = false
+                agent.samplePlaybackHealth()
+            } else {
+                if path == .sleepAndWake { agent.systemDidWake() }
+                fixture.setLocked(false)
+            }
+            #expect(agent.windows.elementsEqual(cover, by: { $0 === $1 }))
+        }
+        #expect(fixture.store.loadCommand() == nil)
+        agent.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+        #expect(agent.windows.isEmpty && cover.allSatisfy { !$0.isVisible })
+    }
+
     @Test(arguments: ["missing.png", "broken.mp4"]) @MainActor
     func unplayableReplacementDoesNotKeepTheOldWallpaperForever(name: String) async throws {
         let fixture = try WallpaperSessionFixture(presentWindow: { _, _ in })

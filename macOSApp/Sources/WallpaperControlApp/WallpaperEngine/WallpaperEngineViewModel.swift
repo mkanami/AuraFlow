@@ -362,10 +362,14 @@ enum WebWallpaperController {
             try LockScreenSaverInstaller().activateForWeb()
             try Data(config.generation.utf8).write(to: WebWallpaperRuntime.url("route-active"), options: .atomic)
         } catch {
+            // Restore behind the helper's window; see `remove()`.
+            let restored = Result {
+                try restoreSystemWallpaperBehindHelper { try LockScreenSaverInstaller().restoreAfterWeb() }
+            }
             process.terminate()
             process.waitUntilExit()
             do {
-                try LockScreenSaverInstaller().restoreAfterWeb()
+                try restored.get()
                 try? FileManager.default.removeItem(at: WebWallpaperRuntime.url("route-active"))
             } catch let restoreError {
                 try? Data(config.generation.utf8).write(to: WebWallpaperRuntime.url("route-active"), options: .atomic)
@@ -374,16 +378,36 @@ enum WebWallpaperController {
             throw error
         }
     }
+    static func restoreSystemWallpaperBehindHelper(
+        handoff: () -> (@Sendable () -> Void) = SystemWallpaperHandoff.begin,
+        helperIsRunning: () -> Bool = { WebWallpaperRuntime.agentPID != nil },
+        _ restore: () throws -> Void
+    ) throws {
+        let waitUntilDrawn = handoff()
+        try restore()
+        if helperIsRunning() { waitUntilDrawn() }
+    }
     static func remove() throws {
         lock.lock(); defer { lock.unlock() }
+        // Withdraw the route before restoring it, so the still-running helper
+        // cannot repair it back. Its window stays up until macOS has drawn
+        // the user's wallpaper: closing it first exposes a grey Desktop.
+        let routeMarker = WebWallpaperRuntime.url("route-active")
+        let route = WebWallpaperRuntime.agentPID == nil ? nil : try? Data(contentsOf: routeMarker)
+        if route != nil { try? FileManager.default.removeItem(at: routeMarker) }
+        do {
+            try restoreSystemWallpaperBehindHelper { try LockScreenSaverInstaller().restoreAfterWeb() }
+        } catch {
+            try? route?.write(to: routeMarker, options: .atomic)
+            throw error
+        }
         if let pid = WebWallpaperRuntime.agentPID {
             try Data().write(to: WebWallpaperRuntime.url("stop"), options: .atomic)
             let deadline = Date().addingTimeInterval(3)
             while WebWallpaperRuntime.isAgent(pid), Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
             guard !WebWallpaperRuntime.isAgent(pid) else { throw WallpaperEngineError.invalid("The Web wallpaper helper did not stop. Try Remove again.") }
         }
-        try LockScreenSaverInstaller().restoreAfterWeb()
-        try? FileManager.default.removeItem(at: WebWallpaperRuntime.url("route-active"))
+        try? FileManager.default.removeItem(at: routeMarker)
         for name in ["agent.pid", "status.json", "stop"] { try? FileManager.default.removeItem(at: WebWallpaperRuntime.url(name)) }
         let frames = (try? FileManager.default.contentsOfDirectory(at: WebWallpaperRuntime.root, includingPropertiesForKeys: nil)) ?? []
         for frame in frames where frame.pathExtension == "png" { try? FileManager.default.removeItem(at: frame) }
