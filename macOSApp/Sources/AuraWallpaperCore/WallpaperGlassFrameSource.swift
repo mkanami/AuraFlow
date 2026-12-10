@@ -59,9 +59,16 @@ final class WallpaperGlassFrameSource {
                 } else { frame = nil }
             }
         case .video:
-            // Swapping an AVPlayerItem in the same layer must invalidate the cached output.
-            if videoLayer?.player?.currentItem !== videoItem {
+            let currentItem = videoLayer?.player?.currentItem
+            if currentItem == nil {
                 nextDiscovery = -.infinity; frame = nil; return nil
+            }
+            if let currentItem, currentItem !== videoItem {
+                // A looping queue player advanced to its next copy of the same
+                // video. Move the output along and keep showing the last frame
+                // until the new item decodes one; dropping it here hid the
+                // effects layer for a moment at the end of every loop.
+                attachOutput(to: currentItem)
             }
             if let item = videoItem, let output {
                 let itemTime = item.currentTime()
@@ -131,14 +138,17 @@ final class WallpaperGlassFrameSource {
             }
             return
         }
+        if case .video = selected, case .video = source, let video, video === videoLayer,
+           let item = video.player?.currentItem {
+            // The same player layer moved on to its next looped item.
+            attachOutput(to: item)
+            return
+        }
         stop(); source = selected; surfaceProvider = provider
         switch selected {
         case .video:
             videoLayer = video
-            videoItem = video?.player?.currentItem
-            let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
-            output.suppressesPlayerRendering = false
-            videoItem?.add(output); self.output = output
+            if let item = video?.player?.currentItem { attachOutput(to: item) }
         case .web: webView = web
         case .image:
             self.imageLayer = imageLayer
@@ -159,6 +169,16 @@ final class WallpaperGlassFrameSource {
             }
         default: break
         }
+    }
+
+    private func attachOutput(to item: AVPlayerItem) {
+        if let output { videoItem?.remove(output) }
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+        output.suppressesPlayerRendering = false
+        item.add(output)
+        self.output = output
+        videoItem = item
+        source = .video(ObjectIdentifier(item))
     }
 
     private func publish(_ image: CIImage, label: String, gravity: AVLayerVideoGravity) {

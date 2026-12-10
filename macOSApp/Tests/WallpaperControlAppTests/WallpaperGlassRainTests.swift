@@ -639,6 +639,47 @@ struct WallpaperGlassRainTests {
         return try #require(context.makeImage())
     }
 
+    @Test @MainActor func loopingVideoKeepsItsEffectsFrameAcrossEveryLoop() async throws {
+        let file = try await videoFile()
+        defer { try? FileManager.default.removeItem(at: file) }
+        // The Desktop agent loops with AVPlayerLooper, which swaps the queue
+        // player's current item at the end of every pass.
+        let player = AVQueuePlayer(items: []); player.isMuted = true; player.actionAtItemEnd = .none
+        let looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: file))
+        let content = NSView(frame: CGRect(x: 0,y: 0,width: 640,height: 360)); content.wantsLayer = true
+        content.layer?.addSublayer(AVPlayerLayer(player: player))
+        let source = WallpaperGlassFrameSource()
+        player.play()
+        defer { source.stop(); player.pause(); looper.disableLooping() }
+        var frame: WallpaperGlassFrameSource.Frame?
+        var deadline = Date().addingTimeInterval(5)
+        while frame == nil && Date() < deadline {
+            frame = source.current(content: content,surfaceID: nil,sequence: nil,imageURL: nil,at: Date.timeIntervalSinceReferenceDate)
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        let firstItem = try #require(player.currentItem)
+        var gaps = 0, freshFramesAfterLoop = 0, lastRevision = try #require(frame).revision
+        deadline = Date().addingTimeInterval(6)
+        while Date() < deadline && freshFramesAfterLoop < 10 {
+            let current = source.current(content: content,surfaceID: nil,sequence: nil,imageURL: nil,at: Date.timeIntervalSinceReferenceDate)
+            if current == nil { gaps += 1 }
+            if let current, current.revision != lastRevision {
+                lastRevision = current.revision
+                if looper.loopCount > 0, player.currentItem !== firstItem { freshFramesAfterLoop += 1 }
+            }
+            if let item = player.currentItem {
+                #expect(item.outputs.count == 1, "The frame output must follow the item that is playing")
+            }
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        #expect(looper.loopCount > 0)
+        #expect(gaps == 0, "Effects must keep a frame through the loop instead of hiding for a moment")
+        #expect(freshFramesAfterLoop >= 10, "The next pass must keep delivering live frames")
+        #expect(firstItem.outputs.isEmpty, "The finished pass must not keep a stale output")
+        source.stop()
+        #expect(player.currentItem?.outputs.isEmpty == true)
+    }
+
     @MainActor private func videoFile() async throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("Glass-\(UUID()).mp4")
         let writer = try AVAssetWriter(outputURL: url,fileType: .mp4)
