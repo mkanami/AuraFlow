@@ -53,9 +53,18 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
     public var edgeRecovery = 0.45
     public var atmosphere: WallpaperAtmosphere = .none
     public var atmosphereIntensity = 0.55
-    public var sandEnabled = false
-    public var sandDepth = 0.32
-    public var sandCursorRadius = 0.28
+    public var lightsEnabled = false
+    public var lightsEdges: [WallpaperLightsEdge] = [.top]
+    public var lightsPattern: WallpaperLightsPattern = .twinkle
+    public var lightsPalette: WallpaperLightsPalette = .multicolor
+    public var lightsColor = WallpaperLightsColor(red: 1, green: 0.42, blue: 0.22)
+    public var lightsBrightness = 0.8
+    public var lightsSpeed = 0.35
+    public var lightsSize = 0.45
+    public var bubblesEnabled = false
+    public var bubblesAmount = 0.45
+    public var bubblesSize = 0.45
+    public var bubblesSpeed = 0.35
     public var waterEnabled = false
     public var waterLevel = 0.28
     public var waterStrength = 0.55
@@ -79,13 +88,22 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
             || (rainEnabled && rainAmount > 0)
             || (glassRainEnabled && glassRainIntensity > 0)
             || (atmosphere != .none && atmosphereIntensity > 0)
-            || (sandEnabled && sandDepth > 0)
+            || showsLights
+            || showsBubbles
             || (waterEnabled && waterLevel > 0)
             || (edgeEffectEnabled && edgeIntensity > 0))
     }
 
+    var showsLights: Bool { enabled && lightsEnabled && lightsBrightness > 0 && !lightsEdges.isEmpty }
+    var showsBubbles: Bool { enabled && bubblesEnabled && bubblesAmount > 0 }
+    var showsFrost: Bool { enabled && edgeEffectEnabled && edgeIntensity > 0 }
+
     public func normalized() -> Self {
         var result = self
+        // One canonical order, so equal choices always compare and save alike.
+        let edges = WallpaperLightsEdge.allCases.filter(lightsEdges.contains)
+        result.lightsEdges = edges.isEmpty ? [.top] : edges
+        result.lightsColor = lightsColor.normalized()
         let defaults = Self()
         for key in Self.numericKeys {
             let value = self[keyPath: key]
@@ -100,7 +118,8 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
         \.sparkleAmount, \.rainAmount, \.rainSpeed, \.rainAngle, \.rainBlur, \.ambientSpeed,
         \.glassRainIntensity, \.glassRainSpeed, \.glassRainWind, \.glassRainBlur, \.glassRainRefraction,
         \.edgeIntensity, \.edgeCoverage, \.edgeCursorSize, \.edgeRecovery, \.atmosphereIntensity,
-        \.sandDepth, \.sandCursorRadius, \.waterLevel, \.waterStrength, \.waterCursorRadius
+        \.lightsBrightness, \.lightsSpeed, \.lightsSize, \.bubblesAmount, \.bubblesSize, \.bubblesSpeed,
+        \.waterLevel, \.waterStrength, \.waterCursorRadius
     ] }
 
     private enum CodingKeys: String, CodingKey {
@@ -112,7 +131,9 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
         case glassRainEnabled, glassRainSlidingEnabled, glassRainIntensity, glassRainSpeed, glassRainWind, glassRainBlur, glassRainRefraction
         case edgeEffectEnabled, edgeMaterial, edgeIntensity, edgeCoverage, edgeCursorSize, edgeRecovery
         case atmosphere, atmosphereIntensity
-        case sandEnabled, sandDepth, sandCursorRadius, waterEnabled, waterLevel, waterStrength, waterCursorRadius
+        case lightsEnabled, lightsEdges, lightsPattern, lightsPalette, lightsColor, lightsBrightness, lightsSpeed, lightsSize
+        case bubblesEnabled, bubblesAmount, bubblesSize, bubblesSpeed
+        case waterEnabled, waterLevel, waterStrength, waterCursorRadius
     }
 
     public init(from decoder: Decoder) throws {
@@ -161,9 +182,24 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
             atmosphere = WallpaperAtmosphere(rawValue: raw) ?? .none
         }
         atmosphereIntensity = try values.decodeIfPresent(Double.self, forKey: .atmosphereIntensity) ?? atmosphereIntensity
-        sandEnabled = try values.decodeIfPresent(Bool.self, forKey: .sandEnabled) ?? sandEnabled
-        sandDepth = try values.decodeIfPresent(Double.self, forKey: .sandDepth) ?? sandDepth
-        sandCursorRadius = try values.decodeIfPresent(Double.self, forKey: .sandCursorRadius) ?? sandCursorRadius
+        lightsEnabled = try values.decodeIfPresent(Bool.self, forKey: .lightsEnabled) ?? lightsEnabled
+        if let raw = try values.decodeIfPresent([String].self, forKey: .lightsEdges) {
+            lightsEdges = raw.compactMap(WallpaperLightsEdge.init(rawValue:))
+        }
+        if let raw = try values.decodeIfPresent(String.self, forKey: .lightsPattern) {
+            lightsPattern = WallpaperLightsPattern(rawValue: raw) ?? lightsPattern
+        }
+        if let raw = try values.decodeIfPresent(String.self, forKey: .lightsPalette) {
+            lightsPalette = WallpaperLightsPalette(rawValue: raw) ?? lightsPalette
+        }
+        lightsColor = try values.decodeIfPresent(WallpaperLightsColor.self, forKey: .lightsColor) ?? lightsColor
+        lightsBrightness = try values.decodeIfPresent(Double.self, forKey: .lightsBrightness) ?? lightsBrightness
+        lightsSpeed = try values.decodeIfPresent(Double.self, forKey: .lightsSpeed) ?? lightsSpeed
+        lightsSize = try values.decodeIfPresent(Double.self, forKey: .lightsSize) ?? lightsSize
+        bubblesEnabled = try values.decodeIfPresent(Bool.self, forKey: .bubblesEnabled) ?? bubblesEnabled
+        bubblesAmount = try values.decodeIfPresent(Double.self, forKey: .bubblesAmount) ?? bubblesAmount
+        bubblesSize = try values.decodeIfPresent(Double.self, forKey: .bubblesSize) ?? bubblesSize
+        bubblesSpeed = try values.decodeIfPresent(Double.self, forKey: .bubblesSpeed) ?? bubblesSpeed
         waterEnabled = try values.decodeIfPresent(Bool.self, forKey: .waterEnabled) ?? waterEnabled
         waterLevel = try values.decodeIfPresent(Double.self, forKey: .waterLevel) ?? waterLevel
         waterStrength = try values.decodeIfPresent(Double.self, forKey: .waterStrength) ?? waterStrength
@@ -190,10 +226,10 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
 
 public enum WallpaperEffectsPreset: String, CaseIterable, Identifiable {
     case aurora, sunlight, fireflies, frost, mist, drizzle
-    case sand, water
-    public static let allCases: [Self] = [.frost, .sand, .water]
+    case lights, water, bubbles
+    public static let allCases: [Self] = [.frost, .lights, .water, .bubbles]
     public var id: String { rawValue }
-    public var title: String { rawValue.capitalized }
+    public var title: String { self == .lights ? "Garland" : rawValue.capitalized }
 
     public var settings: WallpaperEffectsSettings {
         var result = WallpaperEffectsSettings()
@@ -226,8 +262,10 @@ public enum WallpaperEffectsPreset: String, CaseIterable, Identifiable {
             result.rainColor = .white
         case .frost:
             result.edgeEffectEnabled = true
-        case .sand:
-            result.sandEnabled = true
+        case .lights:
+            result.lightsEnabled = true
+        case .bubbles:
+            result.bubblesEnabled = true
         case .water:
             result.waterEnabled = true
         }
@@ -240,9 +278,66 @@ public enum WallpaperEffectsPreset: String, CaseIterable, Identifiable {
         switch self {
         case .frost: return WallpaperEdgeMaterial.frost.detail
         case .drizzle: return "Fine, lightly windblown rain with a clear view of the wallpaper."
-        case .sand: return "A bed of real grains scatters around the cursor, then settles back into place."
+        case .lights: return "A garland of lights along any edge of the screen. Combine it with Frost for a winter window."
+        case .bubbles: return "Soap bubbles drift upward. Nudge them with the cursor, or flick through one to pop it."
         case .water: return "Water fills from below to the level you choose. Drop the cursor in like a stone: a faster plunge makes a bigger splash and stronger rings."
         default: return settings.atmosphere.detail
+        }
+    }
+}
+
+public extension WallpaperEffectsSettings {
+    /// Whether the effect behind a one-click button is on.
+    func isActive(_ preset: WallpaperEffectsPreset) -> Bool {
+        guard enabled else { return false }
+        switch preset {
+        case .frost: return edgeEffectEnabled
+        case .lights: return lightsEnabled
+        case .water: return waterEnabled
+        case .bubbles: return bubblesEnabled
+        case .drizzle: return rainEnabled
+        case .aurora, .sunlight, .fireflies, .mist: return atmosphere == preset.settings.atmosphere
+        }
+    }
+
+    /// Effects that are only reachable under More Effects.
+    var usesAdvancedEffects: Bool {
+        enabled && (parallaxEnabled || glowEnabled || flareEnabled || reflectionEnabled || bloomEnabled
+            || blurEnabled || sparkleEnabled || rainEnabled || glassRainEnabled)
+    }
+
+    /// Turns a one-click effect on or off. Frost and Garland share the screen;
+    /// every other effect replaces what was there. Sliders keep their values,
+    /// so returning to an effect never loses its tuning.
+    func toggling(_ preset: WallpaperEffectsPreset) -> Self {
+        var result = self
+        guard !isActive(preset) else {
+            result.set(preset, false)
+            return result
+        }
+        let pair: [WallpaperEffectsPreset] = [.frost, .lights]
+        let joins = pair.contains(preset) && pair.contains(where: isActive)
+        if !joins {
+            result.parallaxEnabled = false; result.glowEnabled = false
+            result.flareEnabled = false; result.reflectionEnabled = false
+            result.bloomEnabled = false; result.blurEnabled = false
+            result.sparkleEnabled = false; result.rainEnabled = false; result.glassRainEnabled = false
+            result.edgeEffectEnabled = false; result.lightsEnabled = false; result.atmosphere = .none
+        }
+        result.waterEnabled = false; result.bubblesEnabled = false
+        result.enabled = true
+        result.set(preset, true)
+        return result
+    }
+
+    private mutating func set(_ preset: WallpaperEffectsPreset, _ on: Bool) {
+        switch preset {
+        case .frost: edgeEffectEnabled = on
+        case .lights: lightsEnabled = on
+        case .water: waterEnabled = on
+        case .bubbles: bubblesEnabled = on
+        case .drizzle: rainEnabled = on
+        case .aurora, .sunlight, .fireflies, .mist: atmosphere = on ? preset.settings.atmosphere : .none
         }
     }
 }

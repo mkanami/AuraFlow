@@ -5,10 +5,12 @@ struct WallpaperEffectsSettingsSection: View {
     @ObservedObject var viewModel: AppViewModel
     @Environment(\.adaptiveGlassAppearance) private var adaptiveGlassAppearance
     @State private var isExpanded: Bool
+    @State private var showsMoreEffects: Bool
 
     init(viewModel: AppViewModel) {
         self.viewModel = viewModel
         _isExpanded = State(initialValue: viewModel.wallpaperEffects.enabled)
+        _showsMoreEffects = State(initialValue: viewModel.wallpaperEffects.usesAdvancedEffects)
     }
 
     var body: some View {
@@ -31,66 +33,271 @@ struct WallpaperEffectsSettingsSection: View {
         VStack(alignment: .leading, spacing: 14) {
             Toggle("Enable wallpaper effects", isOn: binding(\.enabled))
                 .toggleStyle(.switch)
-            Text("Applies to the Desktop, Lock Screen and this preview, for photos, videos, terminal and web wallpapers.")
-                .font(.system(size: 13))
-                .foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
+            note("Applies to the Desktop, Lock Screen and this preview, for photos, videos, terminal and web wallpapers.")
 
             if viewModel.wallpaperEffects.enabled {
-                AuraGlassContentGroup(spacing: 8) {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: 8)], alignment: .leading, spacing: 8) {
-                        ForEach(WallpaperEffectsPreset.allCases) { preset in
-                            Button(preset.title) { viewModel.applyWallpaperEffectsPreset(preset) }
-                                .buttonStyle(AuraGlassButtonStyle(fillWidth: true))
-                                .help(preset.detail)
-                        }
-                    }
-                }
+                effectPicker
+                if viewModel.wallpaperEffects.isActive(.frost) { frostPanel }
+                if viewModel.wallpaperEffects.isActive(.lights) { garlandPanel }
+                if viewModel.wallpaperEffects.isActive(.water) { waterPanel }
+                if viewModel.wallpaperEffects.isActive(.bubbles) { bubblesPanel }
 
                 Toggle("React to cursor", isOn: binding(\.reactsToCursor))
-                    .help("Follow the cursor on its display. Turn off for gentle automatic motion.")
+                    .help("Let effects respond to the cursor on its display. Turn off for gentle automatic motion.")
+
+                DisclosureGroup(isExpanded: $showsMoreEffects) {
+                    moreEffects
+                } label: {
+                    Text("More Effects")
+                        .font(.system(size: 15, weight: .semibold))
+                }
+                .accessibilityIdentifier("wallpaper-effects-more")
+
+                note("Effects pause with playback, sleep and Reduce Motion. Low Power Mode uses 30 fps. The Desktop and Lock Screen share these settings.")
+                Button("Reset effects") { viewModel.resetWallpaperEffects() }
+                    .buttonStyle(AuraGlassButtonStyle(fillWidth: false))
+            }
+        }
+        .font(.system(size: 15, weight: .medium))
+        .toggleStyle(.checkbox)
+        .padding(.top, 8)
+        .padding(.leading, 4)
+    }
+
+    // MARK: - Main effects
+
+    private var effectPicker: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
+                ForEach(WallpaperEffectsPreset.allCases) { preset in
+                    let isActive = viewModel.wallpaperEffects.isActive(preset)
+                    Button { viewModel.toggleWallpaperEffect(preset) } label: {
+                        VStack(spacing: 4) {
+                            Image(systemName: preset.symbolName)
+                                .font(.system(size: 18, weight: .medium))
+                                .frame(height: 22)
+                            Text(preset.title)
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        .padding(.vertical, 8)
+                    }
+                    .buttonStyle(WallpaperEffectsChoiceButtonStyle(isSelected: isActive))
+                    .help(preset.detail)
+                    .accessibilityLabel(preset.title)
+                    .accessibilityAddTraits(isActive ? .isSelected : [])
+                    .accessibilityIdentifier("wallpaper-effect-\(preset.rawValue)")
+                }
+            }
+            note(pickerHint)
+        }
+    }
+
+    private var pickerHint: String {
+        let effects = viewModel.wallpaperEffects
+        switch (effects.isActive(.frost), effects.isActive(.lights)) {
+        case (true, true): return "Frost and Garland are on together: the lights glow through the ice."
+        case (true, false): return "Add Garland to hang lights over the ice."
+        case (false, true): return "Add Frost to hang the lights on a frozen window."
+        case (false, false):
+            let active = WallpaperEffectsPreset.allCases.first(where: effects.isActive)
+            return active?.detail ?? "Choose an effect. Frost and Garland can be on together."
+        }
+    }
+
+    private var frostPanel: some View {
+        panel(.frost) {
+            effectSlider("Ice intensity", value: \.edgeIntensity)
+            effectSlider("Freeze reach", value: \.edgeCoverage)
+            note("Thin rim at 0% · Full screen at 100%")
+            effectSlider("Melt radius", value: \.edgeCursorSize)
+            effectSlider("Refreeze speed", value: \.edgeRecovery)
+        }
+    }
+
+    private var garlandPanel: some View {
+        panel(.lights) {
+            settingRow("Placement") {
+                ViewThatFits(in: .horizontal) {
+                    edgeButtons.labelStyle(.titleAndIcon)
+                    edgeButtons.labelStyle(.iconOnly)
+                }
+            }
+            settingRow("Color") {
+                HStack(spacing: 8) {
+                    ForEach(WallpaperLightsPalette.allCases) { palette in swatch(palette) }
+                    if viewModel.wallpaperEffects.lightsPalette == .custom {
+                        ColorPicker("Custom garland color", selection: garlandColor, supportsOpacity: false)
+                            .labelsHidden()
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        Text(viewModel.wallpaperEffects.lightsPalette.title)
+                            .font(.system(size: 13))
+                            .foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
+                            .fixedSize()
+                        // The swatches name themselves on hover when there is no room.
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                }
+            }
+            settingRow("Mode") {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) { patternButtons }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 62), spacing: 5)], spacing: 5) { patternButtons }
+                }
+            }
+            effectSlider("Brightness", value: \.lightsBrightness)
+            if viewModel.wallpaperEffects.lightsPattern != .steady {
+                effectSlider("Blink speed", value: \.lightsSpeed)
+            }
+            effectSlider("Bulb size", value: \.lightsSize)
+            note("Bulbs swing when the cursor brushes past them.")
+        }
+    }
+
+    private var edgeButtons: some View {
+        HStack(spacing: 6) {
+            ForEach(WallpaperLightsEdge.allCases) { edge in
+                let isOn = viewModel.wallpaperEffects.lightsEdges.contains(edge)
+                Button { toggleGarland(edge) } label: {
+                    Label(edge.title, systemImage: edge.symbolName)
+                        .font(.system(size: 13, weight: .semibold))
+                        .padding(.vertical, 5)
+                }
+                .buttonStyle(WallpaperEffectsChoiceButtonStyle(isSelected: isOn, isGlass: false))
+                .help(isOn && viewModel.wallpaperEffects.lightsEdges.count == 1
+                    ? "The garland needs at least one edge." : "Hang lights along the \(edge.rawValue) edge.")
+                .accessibilityAddTraits(isOn ? .isSelected : [])
+            }
+        }
+    }
+
+    private var patternButtons: some View {
+        ForEach(WallpaperLightsPattern.allCases) { pattern in
+            let isOn = viewModel.wallpaperEffects.lightsPattern == pattern
+            Button { viewModel.setWallpaperEffect(\.lightsPattern, pattern) } label: {
+                Text(pattern.title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .padding(.vertical, 5)
+            }
+            .buttonStyle(WallpaperEffectsChoiceButtonStyle(isSelected: isOn, isGlass: false))
+            .help(pattern.detail)
+            .accessibilityAddTraits(isOn ? .isSelected : [])
+        }
+    }
+
+    private var waterPanel: some View {
+        panel(.water) {
+            effectSlider("Max water level", value: \.waterLevel)
+            note("Water rises from the bottom up to this level · 0% empty · 100% full screen")
+            effectSlider("Wave strength", value: \.waterStrength)
+            effectSlider("Cursor radius", value: \.waterCursorRadius)
+            note("A tiny air pocket follows the cursor underwater. Set to 0% to turn the pocket off.")
+        }
+    }
+
+    private var bubblesPanel: some View {
+        panel(.bubbles) {
+            effectSlider("Amount", value: \.bubblesAmount)
+            effectSlider("Bubble size", value: \.bubblesSize)
+            effectSlider("Rise speed", value: \.bubblesSpeed)
+        }
+    }
+
+    /// The last edge stays on: a garland that hangs nowhere looks broken.
+    private func toggleGarland(_ edge: WallpaperLightsEdge) {
+        var edges = viewModel.wallpaperEffects.lightsEdges
+        if let index = edges.firstIndex(of: edge) {
+            guard edges.count > 1 else { return }
+            edges.remove(at: index)
+        } else { edges.append(edge) }
+        viewModel.setWallpaperEffect(\.lightsEdges, edges)
+    }
+
+    private var garlandColor: Binding<Color> {
+        Binding(get: { Color(viewModel.wallpaperEffects.lightsColor) }, set: { color in
+            guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return }
+            viewModel.setWallpaperEffect(\.lightsColor, WallpaperLightsColor(red: rgb.redComponent,
+                green: rgb.greenComponent, blue: rgb.blueComponent))
+        })
+    }
+
+    private func swatch(_ palette: WallpaperLightsPalette) -> some View {
+        let isOn = viewModel.wallpaperEffects.lightsPalette == palette
+        let colors = palette.colors(custom: viewModel.wallpaperEffects.lightsColor).map { Color($0) }
+        // Hard stops show the actual bulbs instead of blending them.
+        let stops = colors.enumerated().flatMap { index, color in [
+            Gradient.Stop(color: color, location: Double(index) / Double(colors.count)),
+            Gradient.Stop(color: color, location: Double(index + 1) / Double(colors.count))] }
+        return Button { viewModel.setWallpaperEffect(\.lightsPalette, palette) } label: {
+            Circle()
+                .fill(AngularGradient(gradient: Gradient(stops: stops), center: .center))
+                .frame(width: 20, height: 20)
+                .overlay {
+                    if palette == .custom {
+                        Image(systemName: "eyedropper").font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white).shadow(color: .black.opacity(0.7), radius: 1)
+                    }
+                }
+                .padding(3)
+                .overlay {
+                    Circle().stroke(isOn ? Color.accentColor
+                        : adaptiveGlassAppearance.centerTextTone.primaryTextColor.opacity(0.18), lineWidth: isOn ? 2.5 : 1)
+                }
+                .contentShape(Circle())
+        }
+        .buttonStyle(AuraPlainPressButtonStyle())
+        .help(palette.title)
+        .accessibilityLabel(palette.title)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
+    private func settingRow<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            Text(title)
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 128, alignment: .leading)
+                .shadow(color: adaptiveGlassAppearance.centerTextTone.textShadowColor, radius: 0.6)
+            content().frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(title)
+    }
+
+    private func panel<Content: View>(_ preset: WallpaperEffectsPreset, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label(preset.title, systemImage: preset.symbolName)
+                .font(.system(size: 15, weight: .semibold))
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+            shape.fill(adaptiveGlassAppearance.centerTextTone.primaryTextColor.opacity(0.05))
+                .overlay { shape.stroke(adaptiveGlassAppearance.centerTextTone.primaryTextColor.opacity(0.10), lineWidth: 0.8) }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(preset.title)
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 13))
+            .foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    // MARK: - More effects
+
+    private var moreEffects: some View {
+            VStack(alignment: .leading, spacing: 14) {
                 effectSlider("Smoothing", value: \.smoothing)
                 effectSlider("Ambient speed", value: \.ambientSpeed)
-
-                Toggle("Water", isOn: binding(\.waterEnabled))
-                if viewModel.wallpaperEffects.waterEnabled {
-                    effectSlider("Max water level", value: \.waterLevel)
-                    Text("Water rises from the bottom up to this level · 0% empty · 100% full screen")
-                        .font(.system(size: 12)).foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
-                    effectSlider("Wave strength", value: \.waterStrength)
-                    effectSlider("Cursor radius", value: \.waterCursorRadius)
-                    Text("A tiny air pocket follows the cursor underwater. Set to 0% to turn the pocket off.")
-                        .font(.system(size: 12)).foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
-                    Text("Drop the cursor into the water like a stone: the faster it plunges, the deeper the crater, the higher the splash and the stronger the rings. A slow touch only ripples. Move underwater to stir waves.")
-                        .font(.system(size: 13)).foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
-                }
-                Toggle("Sand", isOn: binding(\.sandEnabled))
-                if viewModel.wallpaperEffects.sandEnabled {
-                    effectSlider("Sand depth", value: \.sandDepth)
-                    effectSlider("Brush radius", value: \.sandCursorRadius)
-                    Text("Grains scatter around the cursor and gradually settle back into place.")
-                        .font(.system(size: 13)).foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
-                }
-
-                Divider()
-                Toggle("Frost", isOn: binding(\.edgeEffectEnabled))
-                if viewModel.wallpaperEffects.edgeEffectEnabled {
-                    effectSlider("Edge intensity", value: \.edgeIntensity)
-                    effectSlider(viewModel.wallpaperEffects.edgeMaterial == .frost ? "Freeze reach" : "Edge reach", value: \.edgeCoverage)
-                    Text("Thin rim at 0% · Full screen at 100%")
-                        .font(.system(size: 12)).foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
-                    effectSlider("Melt radius", value: \.edgeCursorSize)
-                    Text("Controls how much the cursor clears, from a small spot to a wide circle.")
-                        .font(.system(size: 12)).foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
-                    effectSlider("Recovery speed", value: \.edgeRecovery)
-                    Text(viewModel.wallpaperEffects.edgeMaterial.detail)
-                        .font(.system(size: 13)).foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
-                }
 
                 Toggle("Parallax", isOn: binding(\.parallaxEnabled))
                 if viewModel.wallpaperEffects.parallaxEnabled {
                     effectSlider("Depth", value: \.parallaxAmount)
-                    Text("Adds a slight crop so movement keeps the edges covered.")
-                        .font(.system(size: 13)).foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
+                    note("Adds a slight crop so movement keeps the edges covered.")
                 }
 
                 lightColorMenu
@@ -133,8 +340,7 @@ struct WallpaperEffectsSettingsSection: View {
                     effectSlider("Rain speed", value: \.rainSpeed)
                     effectSlider("Wind direction", value: \.rainAngle)
                     effectSlider("Rain blur", value: \.rainBlur)
-                    Text("Three depth layers, gentle wind gusts and lighting sampled from the wallpaper. Cursor movement adds a small parallax.")
-                        .font(.system(size: 13)).foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
+                    note("Three depth layers, gentle wind gusts and lighting sampled from the wallpaper. Cursor movement adds a small parallax.")
                 }
 
                 Toggle("Rain on Glass", isOn: binding(\.glassRainEnabled))
@@ -148,23 +354,12 @@ struct WallpaperEffectsSettingsSection: View {
                     }
                     effectSlider("Glass blur", value: \.glassRainBlur)
                     effectSlider("Refraction", value: \.glassRainRefraction)
-                    Text("Wet glass refracts both the wallpaper and Falling Rain. Sliding drops collect beads, merge and leave connected water trails.")
-                        .font(.system(size: 13)).foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
+                    note("Wet glass refracts both the wallpaper and Falling Rain. Sliding drops collect beads, merge and leave connected water trails.")
                 }
 
-                Text("Parallax moves the wallpaper, distant light and foreground particles at different depths. Flat media uses simulated depth.")
-                    .font(.system(size: 13)).foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
-
-                Text("Effects pause with playback, sleep and Reduce Motion. Low Power Mode uses 30 fps. The Desktop and Lock Screen share these settings.")
-                    .font(.system(size: 13)).foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
-                Button("Reset effects") { viewModel.resetWallpaperEffects() }
-                    .buttonStyle(AuraGlassButtonStyle(fillWidth: false))
+                note("Parallax moves the wallpaper, distant light and foreground particles at different depths. Flat media uses simulated depth.")
             }
-        }
-        .font(.system(size: 15, weight: .medium))
-        .toggleStyle(.checkbox)
-        .padding(.top, 8)
-        .padding(.leading, 4)
+            .padding(.top, 10)
     }
 
     private var lightColorMenu: some View {
@@ -256,6 +451,86 @@ private struct WallpaperEffectsFocusAppearance: ViewModifier {
             content.focusEffectDisabled()
         } else {
             content
+        }
+    }
+}
+
+/// A selectable tile or chip. Selection is a solid fill, so it stays clear on
+/// any wallpaper behind the glass.
+private struct WallpaperEffectsChoiceButtonStyle: ButtonStyle {
+    let isSelected: Bool
+    var isGlass = true
+
+    func makeBody(configuration: Configuration) -> some View {
+        Choice(configuration: configuration, isSelected: isSelected, isGlass: isGlass)
+    }
+
+    private struct Choice: View {
+        let configuration: Configuration
+        let isSelected: Bool
+        let isGlass: Bool
+        @Environment(\.adaptiveGlassAppearance) private var appearance
+
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius: isGlass ? 12 : 8, style: .continuous)
+            let text = appearance.centerTextTone.primaryTextColor
+            configuration.label
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 6)
+                .foregroundStyle(isSelected ? Color.white : text)
+                .background {
+                    if isSelected { shape.fill(Color.accentColor) }
+                    else if !isGlass { shape.fill(text.opacity(0.08)) }
+                }
+                .modifier(AuraGlassInsetCardModifier(cornerRadius: 12, enabled: isGlass))
+                .contentShape(shape)
+                .opacity(configuration.isPressed ? 0.75 : 1)
+                .scaleEffect(configuration.isPressed ? 0.97 : 1)
+                .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+                .animation(.easeOut(duration: 0.18), value: isSelected)
+        }
+    }
+}
+
+private extension Color {
+    init(_ color: WallpaperLightsColor) {
+        self.init(.sRGB, red: color.red, green: color.green, blue: color.blue)
+    }
+}
+
+private extension WallpaperEffectsPreset {
+    var symbolName: String {
+        switch self {
+        case .frost: return "snowflake"
+        case .lights: return "lightbulb.fill"
+        case .water: return "drop.fill"
+        case .bubbles: return "bubbles.and.sparkles.fill"
+        default: return "sparkles"
+        }
+    }
+}
+
+private extension WallpaperLightsEdge {
+    var symbolName: String {
+        switch self {
+        case .top: return "rectangle.topthird.inset.filled"
+        case .bottom: return "rectangle.bottomthird.inset.filled"
+        case .left: return "rectangle.leftthird.inset.filled"
+        case .right: return "rectangle.rightthird.inset.filled"
+        }
+    }
+}
+
+private extension WallpaperLightsPattern {
+    var detail: String {
+        switch self {
+        case .steady: return "Every bulb stays lit."
+        case .twinkle: return "Each bulb shimmers at its own pace."
+        case .chase: return "Light runs along the garland."
+        case .blink: return "Neighboring bulbs take turns."
+        case .fade: return "The whole garland breathes slowly."
         }
     }
 }

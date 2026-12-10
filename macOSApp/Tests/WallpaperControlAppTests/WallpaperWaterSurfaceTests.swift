@@ -6,7 +6,7 @@ import Testing
 @testable import AuraWallpaperCore
 
 @Suite(.serialized)
-struct WallpaperSandWaterTests {
+struct WallpaperWaterSurfaceTests {
     @Test(arguments: [30.0, 60.0])
     func onlyAnUnderwaterCursorCreatesBoundedRipples(fps: Double) {
         var settings = WallpaperEffectsPreset.water.settings
@@ -35,38 +35,13 @@ struct WallpaperSandWaterTests {
 
     @Test func controlsRoundTripAndOlderFilesKeepTheNewSurfacesOff() throws {
         let old = try JSONDecoder().decode(WallpaperEffectsSettings.self, from: Data("{}".utf8))
-        #expect(!old.waterEnabled && !old.sandEnabled)
+        #expect(!old.waterEnabled && !old.lightsEnabled && !old.bubblesEnabled)
         let malformed = try JSONDecoder().decode(WallpaperEffectsSettings.self,
-            from: Data(#"{"waterLevel":99,"sandDepth":-1,"waterStrength":2}"#.utf8))
-        #expect(malformed.waterLevel == 1 && malformed.sandDepth == 0 && malformed.waterStrength == 1)
-        for preset in [WallpaperEffectsPreset.sand, .water, .frost] {
+            from: Data(#"{"waterLevel":99,"lightsSize":-1,"waterStrength":2}"#.utf8))
+        #expect(malformed.waterLevel == 1 && malformed.lightsSize == 0 && malformed.waterStrength == 1)
+        for preset in WallpaperEffectsPreset.allCases {
             #expect(try JSONDecoder().decode(WallpaperEffectsSettings.self, from: JSONEncoder().encode(preset.settings)) == preset.settings)
         }
-    }
-
-    @Test @MainActor func sandBlowsLocallyAndLiveDepthChangesReuseTheBed() throws {
-        let sand = WallpaperSandLayer(), size = CGSize(width: 640, height: 400)
-        var settings = WallpaperEffectsPreset.sand.settings
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
-        sand.render(settings: settings, size: size, time: 0, cursor: nil)
-        let original = try rendered(sand, size: size)
-        let generation = sand.textureGeneration
-        sand.render(settings: settings, size: size, time: 1.0/60, cursor: CGPoint(x: 0, y: 0.8))
-        #expect(sand.activeGrainCount == 0)
-        for i in 2...30 { sand.render(settings: settings, size: size, time: Double(i)/60, cursor: CGPoint(x: 0, y: -0.75)) }
-        #expect(sand.activeGrainCount > 0 && sand.activeGrainCount <= 240)
-        let blown = try rendered(sand, size: size)
-        #expect(original != blown)
-        #expect(original[20*640*4+320*4+3] == 0, "Sand must leave the upper wallpaper clear")
-        for i in 31...400 { sand.render(settings: settings, size: size, time: Double(i)/60, cursor: nil) }
-        #expect(sand.activeGrainCount == 0)
-        #expect(try rendered(sand, size: size) == original)
-        for i in 1...40 {
-            settings.sandDepth = Double(i)/50
-            sand.render(settings: settings, size: size, time: 7+Double(i)/60, cursor: nil)
-        }
-        #expect(sand.textureGeneration == generation)
     }
 
     @Test(arguments: [0.0, 0.2, 0.65, 1.0]) @MainActor
@@ -128,7 +103,7 @@ struct WallpaperSandWaterTests {
             "Mouse waves must distort the real image, not just draw rings over it")
     }
 
-    @Test(arguments: [WallpaperEffectsPreset.sand, .water], [false, true]) @MainActor
+    @Test(arguments: [WallpaperEffectsPreset.lights, .bubbles, .water], [false, true]) @MainActor
     func surfacesSuspendForManualIdleAndMissingLockEvents(preset: WallpaperEffectsPreset, automatic: Bool) {
         for saver in [false, true] { checkPolicy(preset: preset, automatic: automatic, saver: saver) }
     }
@@ -149,12 +124,5 @@ struct WallpaperSandWaterTests {
         activity.sessionLocked = false; view.applyActivity(activity); #expect(view.isAnimating)
         activity.windowVisible = false; view.applyActivity(activity); #expect(!view.isAnimating)
         #expect(view.window == nil)
-    }
-
-    private func rendered(_ layer: CALayer, size: CGSize) throws -> [UInt8] {
-        let context = try #require(CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8,
-            bytesPerRow: Int(size.width)*4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        layer.render(in: context)
-        return Array(UnsafeBufferPointer(start: context.data!.assumingMemoryBound(to: UInt8.self), count: Int(size.width*size.height)*4))
     }
 }

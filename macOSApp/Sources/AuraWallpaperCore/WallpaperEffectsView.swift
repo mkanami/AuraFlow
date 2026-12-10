@@ -31,6 +31,8 @@ public final class WallpaperEffectsView: NSView {
     private var screenSaverPlaybackPaused = false
     private let motionContainer = NSView()
     private let overlay = WallpaperEffectsOverlay()
+    /// Above the Metal glass pass, which redraws the wallpaper under water.
+    private let lights = WallpaperLightsLayer()
     private(set) var settings = WallpaperEffectsSettings()
     private var motion = WallpaperEffectsMotion()
     private var frameClock: WallpaperEffectsFrameClock?
@@ -80,6 +82,8 @@ public final class WallpaperEffectsView: NSView {
         addSubview(motionContainer)
         layer?.addSublayer(overlay)
         overlay.isHidden = true
+        lights.zPosition = 2
+        layer?.addSublayer(lights)
         autoresizingMask = [.width, .height]
         if let store { settings = store.load() }
         rainLightingSampler.onSample = { [weak self] lighting in self?.overlay.rainLighting = lighting }
@@ -204,6 +208,7 @@ public final class WallpaperEffectsView: NSView {
     }
 
     private func refreshActivity() {
+        updateLightsInsets()
         var activity = WallpaperEffectsActivity()
         let saverVisible = isScreenSaver && screenSaverPresenting && screenSaverPresentationIsVisible()
         var displayAsleep = false
@@ -304,11 +309,13 @@ public final class WallpaperEffectsView: NSView {
             if !overlay.isHidden {
                 overlay.render(settings: settings, motion: motion, size: bounds.size, scale: window?.backingScaleFactor ?? 1, cursor: cursor)
             }
+            lights.render(settings: settings, size: bounds.size, time: motion.elapsedTime, cursor: cursor)
             renderGlass(contentFrame: frame, at: frameTime ?? CACurrentMediaTime(), cursor: cursor)
             overlay.setRainComposited(glassRenderer.map { !$0.layer.isHidden } ?? false)
         } else {
             motionContainer.layer?.setAffineTransform(.identity)
             overlay.isHidden = true
+            hideLights()
             stopGlass()
         }
         CATransaction.commit()
@@ -352,7 +359,27 @@ public final class WallpaperEffectsView: NSView {
         motionContainer.layer?.setAffineTransform(.identity)
         updateFilters(active: false)
         overlay.isHidden = true
+        hideLights()
         CATransaction.commit()
+    }
+
+    private func hideLights() {
+        lights.isHidden = true
+        lights.stop()
+    }
+
+    /// The Desktop window runs under the menu bar and the Dock, which would
+    /// hide lights hung on the physical edge. A saver only has the notch.
+    private func updateLightsInsets() {
+        guard settings.showsLights else { return }
+        guard !isPreview, let screen = window?.screen else { lights.insets = .init(); return }
+        lights.insets = Self.lightsInsets(frame: screen.frame,
+            visibleFrame: isScreenSaver ? screen.frame : screen.visibleFrame, notch: screen.safeAreaInsets.top)
+    }
+
+    static func lightsInsets(frame: CGRect, visibleFrame: CGRect, notch: CGFloat) -> WallpaperLightsInsets {
+        WallpaperLightsInsets(top: max(0, notch, frame.maxY - visibleFrame.maxY), left: max(0, visibleFrame.minX - frame.minX),
+            bottom: max(0, visibleFrame.minY - frame.minY), right: max(0, frame.maxX - visibleFrame.maxX))
     }
 
     private func updateFilters(active: Bool) {

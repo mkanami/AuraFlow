@@ -16,6 +16,7 @@ import QuartzCore
     private let root = CALayer()
     private let content = CALayer()
     private let overlay = WallpaperEffectsOverlay()
+    private let lights = WallpaperLightsLayer()
     private var motion = WallpaperEffectsMotion()
     private var simulation = WallpaperGlassRainSimulation()
     private var waterSimulation = WallpaperWaterSimulation()
@@ -101,6 +102,7 @@ import QuartzCore
         content.frame = frame; content.contents = image
         overlay.render(settings: settings, motion: motion, size: size, scale: 1)
         overlay.isHidden = !settings.hasAnimatedEffects
+        lights.render(settings: settings, size: size, time: motion.elapsedTime, cursor: nil)
         overlay.setRainComposited(glass != nil)
         CATransaction.commit(); CATransaction.flush()
         CVPixelBufferLockBaseAddress(buffer, [])
@@ -138,6 +140,20 @@ import QuartzCore
         command.commit(); command.waitUntilCompleted()
         if let error = command.error { throw error }
         withExtendedLifetime(reference) {}
+        if !lights.isHidden { try drawLights(into: buffer) }
+    }
+
+    /// Drawn last: the glass pass would otherwise wash water over the bulbs.
+    private func drawLights(into buffer: CVPixelBuffer) throws {
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard let bitmap = CGContext(data: CVPixelBufferGetBaseAddress(buffer),
+            width: Int(size.width), height: Int(size.height), bitsPerComponent: 8,
+            bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else {
+            throw AerialLockScreenInstallerError.aerialVideoPreparationFailed("Could not draw the lights onto the encoder frame.")
+        }
+        lights.render(in: bitmap)
     }
 
     static func fit(_ image: CIImage, to size: CGSize, mode: WallpaperScaleMode) -> CIImage {

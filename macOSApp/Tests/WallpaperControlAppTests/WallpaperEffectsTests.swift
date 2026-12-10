@@ -397,7 +397,7 @@ struct WallpaperEffectsTests {
         let model = AppViewModel(controller: MockNativeWallpaperController(), appSupportDirectoryURL: root)
         let file = WallpaperEffectsStore(appSupportURL: root).url
         try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
-        model.applyWallpaperEffectsPreset(.aurora)
+        model.toggleWallpaperEffect(.frost)
         #expect(model.wallpaperEffects == WallpaperEffectsSettings())
         #expect(model.alertMessage?.contains("Could not save wallpaper effects") == true)
     }
@@ -419,7 +419,8 @@ struct WallpaperEffectsTests {
         controller.statusConfigAutostart = login
         controller.statusShowOnLockScreen = lock
         let model = AppViewModel(controller: controller, appSupportDirectoryURL: root)
-        model.applyWallpaperEffectsPreset(.sunlight)
+        model.toggleWallpaperEffect(.frost)
+        model.setWallpaperEffect(\.tint, .warm)
         model.setWallpaperEffect(\.rainEnabled, true)
         model.setWallpaperEffect(\.rainSpeed, 0.8)
         model.setWallpaperEffect(\.rainColor, .red)

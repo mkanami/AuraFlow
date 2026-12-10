@@ -48,7 +48,7 @@ supported sessions, and remaining features. The sections below describe macOS.
     <tr><td><strong>Terminal wallpapers</strong></td><td>Run CLI animations, static compositions, and terminal dashboards as wallpapers.</td></tr>
     <tr><td><strong>Playback controls</strong></td><td>Change speed and volume, mute, pause, resume, and automatically pause for fullscreen apps.</td></tr>
     <tr><td><strong>Scaling</strong></td><td>Use one Fill / Fit / Stretch control for the installed media or terminal wallpaper.</td></tr>
-    <tr><td><strong>Wallpaper effects</strong></td><td>Add cursor parallax, glow, lens flare, reflections, bloom, blur, sparkles, and rain with live controls.</td></tr>
+    <tr><td><strong>Wallpaper effects</strong></td><td>Frost, a blinking garland, water and soap bubbles, plus parallax, glow, bloom, blur and rain, all with live controls.</td></tr>
     <tr><td><strong>Launch at login</strong></td><td>Restore your selected wallpaper automatically when you sign in.</td></tr>
     <tr><td><strong>Safe removal</strong></td><td>Stop AuraFlow and restore the previous macOS wallpaper with one action.</td></tr>
   </tbody>
@@ -109,9 +109,10 @@ Lock Screen playback is enabled by default. Scale is unavailable for web project
 
 Expand **Wallpaper Effects** in Playback Settings to enable effects for the
 Desktop, Lock Screen and main preview. Effects work with images, videos, terminal wallpapers,
-and web projects. Choose **Subtle**, **Cinematic**, **Dreamy**, **Frost**, **Embers**,
-or **Moss**, or adjust each
-effect separately. Controls include depth, smoothing, light color, glow size,
+and web projects. Choose **Frost**, **Garland**, **Water** or **Bubbles**. Each tile turns its
+effect on or off and keeps its settings. Frost and Garland can be on together;
+any other choice replaces the current effect. Everything else is under
+**More Effects**, where each effect is adjusted separately. Controls include depth, smoothing, light color, glow size,
 blur, bloom, particle density, rain color, speed, and wind. **Falling Rain** is blue by
 default, with red, cyan, purple, green, gold, pink, and white alternatives. Its
 color is independent of the lighting palette. Rain has three depth layers
@@ -126,14 +127,24 @@ the pointer for lighting and parallax; turn it off for ambient motion. Flat medi
 simulated depth: the wallpaper, light, and foreground particles move at different
 rates, without separating objects in the source image.
 
-**Interactive edges** adds an irregular material rim. **Frost** combines cloudy
+**Garland** hangs a string of lights along the top, bottom, left or right edge,
+in any combination. **Color** is multicolor, warm white, icy blue, candy cane or
+a custom color. **Mode** is Steady, Twinkle, Chase, Blink or Fade, with separate
+brightness, speed and bulb size. The fastest mode stays at 1.5 cycles per second,
+under the three-flash limit for photosensitive viewers. On the Desktop the string
+stays clear of the menu bar, notch and Dock. Bulbs swing when the cursor brushes
+past them. With Frost on, the lights glow wider through the ice. Blinking changes
+only layer opacity; bulb artwork is drawn once per color.
+
+**Bubbles** are iridescent soap bubbles that rise through the screen. A slow
+cursor nudges them aside; a quick flick pops them. At most 30 are on screen.
+
+**Frost** combines cloudy
 ice with fine feathered crystals. **Freeze reach** runs from a very thin rim at
 0% to ice across the full screen at 100%, including the center. The actual
 cursor melts a local patch, fast sweeps leave a connected trail, and the rim
-freezes over after the pointer leaves. **Embers** adds a charred amber rim that
-dims and rekindles; **Glowing moss** has fine green fronds that retreat and
-regrow. Both have a gentle brightness pulse and the same coverage range.
-Intensity, coverage, **Melt radius** and recovery speed are independent controls.
+freezes over after the pointer leaves.
+Intensity, reach, **Melt radius** and **Refreeze speed** are independent controls.
 Melt radius ranges from a small spot to a broad circle around the cursor,
 including when the whole screen is frozen.
 Turn off **React to cursor** to keep an undisturbed rim. Material textures are
@@ -142,7 +153,7 @@ small alpha mask; untouched cells do no simulation work. Artwork generation
 runs off the UI thread, with one active job and only the latest resize retained.
 Live Desktop and preview
 surfaces support melting; prepared native Lock Screen movies contain the rim
-without cursor input. The three material presets leave parallax and glow off.
+without cursor input.
 
 **Rain on Glass** is a separate mode and can run together with Falling Rain.
 Small beads have individual, fixed asymmetrical contours, proportions and

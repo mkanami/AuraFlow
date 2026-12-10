@@ -4379,8 +4379,9 @@ final class AppViewModel: ObservableObject {
         saveWallpaperEffects(settings)
     }
 
-    func applyWallpaperEffectsPreset(_ preset: WallpaperEffectsPreset) {
-        saveWallpaperEffects(preset.settings)
+    /// One click turns an effect on, the next turns it off.
+    func toggleWallpaperEffect(_ preset: WallpaperEffectsPreset) {
+        saveWallpaperEffects(wallpaperEffects.toggling(preset))
     }
 
     func resetWallpaperEffects() {

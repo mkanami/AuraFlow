@@ -47,7 +47,7 @@ struct SettingsPopupLayoutTests {
     @Test(arguments: [180.0, 520])
     func expandedEffectsRemainScrollableAndResizeWhenDisabled(maximumHeight: Double) async throws {
         let model = makeModel()
-        model.applyWallpaperEffectsPreset(.aurora)
+        model.toggleWallpaperEffect(.frost)
         model.setWallpaperEffect(\.rainEnabled, true)
         model.setWallpaperEffect(\.blurEnabled, true)
         model.setWallpaperEffect(\.reflectionEnabled, true)
