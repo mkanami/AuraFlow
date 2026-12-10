@@ -43,6 +43,12 @@ if [[ -x "$XCODE_DEVELOPER_DIR/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift
   SWIFT_ARGS=(--sdk "$XCODE_DEVELOPER_DIR/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk")
 fi
 
+# Anyone judging scrolling or effects must see the shipped speed. Only the
+# debugger needs an unoptimized build.
+if [[ "$MODE" != "--debug" && "$MODE" != "debug" ]]; then
+  SWIFT_ARGS+=(--configuration release)
+fi
+
 pkill -x "$PROCESS_NAME" >/dev/null 2>&1 || true
 # Runtime controllers replace changed helpers after preserving their surfaces.
 # Rebuilding the GUI must not terminate an unchanged live Terminal wallpaper.

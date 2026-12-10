@@ -52,6 +52,67 @@ private final class EdgeArtworkProbe: @unchecked Sendable {
         #expect(field.opacity(at: .zero) == 1 && field.visitedCells == 0)
     }
 
+    /// The melt runs on the main thread next to scrolling. A pass of the cursor
+    /// over a frozen preview once took 12 of the 16 ms a display frame has.
+    @Test @MainActor func meltingLeavesTheMainThreadFreeForScrolling() {
+        let layer = WallpaperEdgeLayer()
+        var settings = WallpaperEffectsPreset.frost.settings
+        settings.edgeCoverage = 1; settings.edgeCursorSize = 0.6
+        let size = CGSize(width: 1280, height: 800)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        defer { layer.stop(); CATransaction.commit() }
+        var costs: [Double] = []
+        for frame in 0..<180 {
+            let angle = Double(frame) / 24
+            let start = CACurrentMediaTime()
+            layer.render(settings: settings, size: size, scale: 2, time: Double(frame) / 60,
+                cursor: CGPoint(x: sin(angle) * 0.8, y: cos(angle * 0.8) * 0.8))
+            if frame > 60 { costs.append(CACurrentMediaTime() - start) }
+        }
+        #expect(layer.maskGeneration > 100, "Ice must follow a moving cursor on every frame")
+        // Unoptimized test builds take about 0.5 ms; leave room for a busy machine.
+        #expect(costs.sorted()[costs.count / 2] < 0.004)
+    }
+
+    @Test func bareWallpaperNeverMeltsOrUploadsAMask() {
+        var field = WallpaperEdgeRecovery(size: CGSize(width: 1280, height: 800))
+        let settings = WallpaperEffectsPreset.frost.settings
+        var coverage = [UInt8](repeating: 0, count: field.width * field.height)
+        for column in 0..<field.width { coverage[column] = 255 } // Ice on the top row only.
+        field.setCoverage(coverage)
+        for _ in 0..<60 {
+            let melted = field.advance(cursor: CGPoint(x: 0, y: -0.2), deltaTime: 1.0/60, settings: settings)
+            #expect(!melted, "A cursor over clear wallpaper has no ice to melt")
+        }
+        var changed = false
+        for _ in 0..<30 { changed = field.advance(cursor: CGPoint(x: 0, y: 0.99), deltaTime: 1.0/60, settings: settings) || changed }
+        #expect(changed && field.opacity(at: CGPoint(x: 0, y: 0.999)) < 0.05)
+    }
+
+    @Test @MainActor func refreezingIceUpdatesAtHalfRateAndStillFinishes() {
+        let layer = WallpaperEdgeLayer()
+        var settings = WallpaperEffectsPreset.frost.settings
+        settings.edgeCoverage = 1; settings.edgeRecovery = 1
+        let size = CGSize(width: 1280, height: 800)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        defer { layer.stop(); CATransaction.commit() }
+        var frame = 0
+        func run(_ count: Int, cursor: CGPoint?) -> Int {
+            let before = layer.maskGeneration
+            for _ in 0..<count {
+                layer.render(settings: settings, size: size, scale: 2, time: Double(frame) / 60, cursor: cursor)
+                frame += 1
+            }
+            return layer.maskGeneration - before
+        }
+        _ = run(1, cursor: nil)
+        #expect(run(40, cursor: .zero) > 4)
+        let refreezing = run(40, cursor: nil)
+        #expect(refreezing >= 10 && refreezing <= 22)
+        _ = run(240, cursor: nil)
+        #expect(run(120, cursor: nil) == 0, "Solid ice must stop uploading masks")
+    }
+
     @Test @MainActor func artworkGenerationNeverBlocksTheUIAndKeepsOnlyTheLatestResize() async throws {
         let probe = EdgeArtworkProbe()
         let source = WallpaperEdgeTextureSource(factory: { probe.make($0) })

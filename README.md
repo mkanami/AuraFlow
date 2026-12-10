@@ -410,7 +410,7 @@ bundling of portable FFmpeg tools.
 macOSApp/                   Swift package, app, agents, bridges, and tests
 scripts/build_release.sh   Universal release, signing, ZIP, and DMG pipeline
 scripts/test_macos_app.sh  Core and UI test suites in separate test hosts
-script/build_and_run.sh    Local debug build and launch helper
+script/build_and_run.sh    Local optimized build and launch helper (--debug for lldb)
 docs/                      README media and release documentation
 ```
 

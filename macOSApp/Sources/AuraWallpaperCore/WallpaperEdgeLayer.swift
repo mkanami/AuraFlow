@@ -11,6 +11,11 @@ final class WallpaperEdgeLayer: CALayer {
     /// Encoder frames need their pixels immediately, without a UI run loop.
     var rendersSynchronously = false
     private var previousTime = 0.0
+    private var previousCursor: CGPoint?
+    /// Ice that only refreezes changes too slowly to need every display frame.
+    private static let refreezeInterval = 1.0 / 30 - 0.004
+    private var pendingMask = false
+    private var lastMaskTime = 0.0
     private(set) var textureGeneration = 0
     private(set) var maskGeneration = 0
 
@@ -62,15 +67,20 @@ final class WallpaperEdgeLayer: CALayer {
         var maskChanged = false
         if coverageReach != settings.edgeCoverage || coverageMaterial != settings.edgeMaterial {
             coverage?.update(reach: settings.edgeCoverage, material: settings.edgeMaterial)
+            if let coverage { recovery?.setCoverage(coverage.pixels) }
             coverageReach = settings.edgeCoverage; coverageMaterial = settings.edgeMaterial
             maskChanged = true
         }
         let dt = max(0, time - previousTime)
         previousTime = time
-        let melted = recovery?.advance(cursor: cursor, deltaTime: dt, settings: settings) == true
-        if maskChanged || melted {
-            recoveryMask.contents = recovery?.image(coverage: coverage?.pixels)
+        if recovery?.advance(cursor: cursor, deltaTime: dt, settings: settings) == true { pendingMask = true }
+        let cursorMoved = cursor != previousCursor
+        previousCursor = cursor
+        if maskChanged || (pendingMask && (cursorMoved || time - lastMaskTime >= Self.refreezeInterval)) {
+            recoveryMask.contents = recovery?.image()
             maskGeneration += 1
+            pendingMask = false
+            lastMaskTime = time
         }
         let pulse = settings.edgeMaterial == .frost ? 1 : 0.94 + sin(time * 1.4) * 0.06
         opacity = Float(settings.edgeIntensity * pulse)
@@ -82,6 +92,7 @@ final class WallpaperEdgeLayer: CALayer {
         coverage = nil
         coverageReach = nil; coverageMaterial = nil
         previousTime = 0
+        previousCursor = nil; pendingMask = false; lastMaskTime = 0
         recoveryMask.contents = nil
     }
 

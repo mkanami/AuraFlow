@@ -5,8 +5,7 @@ import QuartzCore
 /// effect, so ice, water and rain on glass all stay behind it.
 final class WallpaperLightsLayer: CALayer {
     private let halos = CALayer()
-    private let wire = CAShapeLayer()
-    private let wireShine = CAShapeLayer()
+    private let wires = WallpaperLightsEdge.allCases.map { _ in (line: CAShapeLayer(), shine: CAShapeLayer()) }
     private let string = CALayer()
 
     private struct Swing {
@@ -32,6 +31,8 @@ final class WallpaperLightsLayer: CALayer {
     private var lastTime: Double?
     private var phase = 0.0
     private var previousCursor: CGPoint?
+    private static let lightInterval = 1.0 / 30 - 0.004
+    private(set) var updateCount = 0
     private(set) var textureGeneration = 0
     private(set) var layoutGeneration = 0
 
@@ -47,8 +48,11 @@ final class WallpaperLightsLayer: CALayer {
         name = "lights"
         masksToBounds = true
         isHidden = true
-        for shape in [wire, wireShine] { shape.fillColor = nil; shape.lineCap = .round }
-        for layer in [halos, wire, wireShine, string] { addSublayer(layer) }
+        addSublayer(halos)
+        for wire in wires {
+            for shape in [wire.line, wire.shine] { shape.fillColor = nil; shape.lineCap = .round; addSublayer(shape) }
+        }
+        addSublayer(string)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
@@ -64,8 +68,13 @@ final class WallpaperLightsLayer: CALayer {
             return
         }
         isHidden = false
-        configure(settings: settings, size: size)
+        let changed = configure(settings: settings, size: size)
         guard let layout else { return }
+        // Slow light looks the same at 30 fps and leaves the display half as
+        // much to composite. A swinging bulb still gets every frame.
+        if !changed, swings.allSatisfy({ $0.offset == 0 }), let lastTime,
+           time >= lastTime, time - lastTime < Self.lightInterval { return }
+        updateCount &+= 1
         let dt = lastTime.map { min(0.1, max(0, time - $0)) } ?? 0
         lastTime = time
         phase += dt * WallpaperLightsPattern.cyclesPerSecond(speed: settings.lightsSpeed)
@@ -113,10 +122,11 @@ final class WallpaperLightsLayer: CALayer {
         }
     }
 
-    private func configure(settings: WallpaperEffectsSettings, size: CGSize) {
+    /// Returns whether anything but the light itself changed.
+    private func configure(settings: WallpaperEffectsSettings, size: CGSize) -> Bool {
         let key = WallpaperLightsLayout.Key(size: size, edges: settings.lightsEdges, bulbSize: settings.lightsSize, insets: insets)
         let nextLook = Look(colors: settings.lightsPalette.colors(custom: settings.lightsColor), onFrost: settings.showsFrost)
-        guard key != layoutKey || nextLook != look else { return }
+        guard key != layoutKey || nextLook != look else { return false }
         let next: WallpaperLightsLayout
         if key == layoutKey, let layout { next = layout } else {
             next = WallpaperLightsLayout(key)
@@ -132,13 +142,16 @@ final class WallpaperLightsLayer: CALayer {
         }
 
         let length = next.bulbLength
-        wire.path = next.wire; wireShine.path = next.wire
-        wire.lineWidth = max(1, length * 0.085)
-        wire.strokeColor = CGColor(srgbRed: 0.05, green: 0.11, blue: 0.07, alpha: 0.92)
-        wireShine.lineWidth = max(0.5, length * (nextLook.onFrost ? 0.045 : 0.025))
-        wireShine.strokeColor = nextLook.onFrost
-            ? CGColor(srgbRed: 0.90, green: 0.96, blue: 1, alpha: 0.75)
-            : CGColor(srgbRed: 0.62, green: 0.80, blue: 0.66, alpha: 0.30)
+        for (index, wire) in wires.enumerated() {
+            let path = index < next.wires.count ? next.wires[index] : nil
+            wire.line.path = path; wire.shine.path = path
+            wire.line.lineWidth = max(1, length * 0.085)
+            wire.line.strokeColor = CGColor(srgbRed: 0.05, green: 0.11, blue: 0.07, alpha: 0.92)
+            wire.shine.lineWidth = max(0.5, length * (nextLook.onFrost ? 0.045 : 0.025))
+            wire.shine.strokeColor = nextLook.onFrost
+                ? CGColor(srgbRed: 0.90, green: 0.96, blue: 1, alpha: 0.75)
+                : CGColor(srgbRed: 0.62, green: 0.80, blue: 0.66, alpha: 0.30)
+        }
 
         while slots.count < next.bulbs.count {
             let halo = CALayer(), body = CALayer(), glow = CALayer()
@@ -150,7 +163,7 @@ final class WallpaperLightsLayer: CALayer {
         }
         swings = (0..<next.bulbs.count).map { $0 < swings.count ? swings[$0] : Swing() }
         let bulbBounds = CGRect(x: 0, y: 0, width: length * WallpaperLightsTexture.aspect, height: length)
-        let haloSide = length * (nextLook.onFrost ? 6.6 : 5)
+        let haloSide = length * (nextLook.onFrost ? 6.6 : 5) * WallpaperLightsTexture.haloCrop
         for (index, slot) in slots.enumerated() {
             let visible = index < next.bulbs.count
             slot.halo.isHidden = !visible; slot.body.isHidden = !visible
@@ -166,5 +179,6 @@ final class WallpaperLightsLayer: CALayer {
             slot.glow.frame = bulbBounds
             slot.glow.contents = texture?.glow
         }
+        return true
     }
 }

@@ -122,7 +122,8 @@ struct WallpaperLightsLayout {
     static let bulbsPerSwag = 6
     let bulbLength: CGFloat
     let bulbs: [Bulb]
-    let wire: CGPath
+    /// One path per edge: a path around the whole screen would blend a full-screen surface.
+    let wires: [CGPath]
 
     init(_ key: Key) {
         let area = CGRect(x: key.insets.left, y: key.insets.bottom,
@@ -130,7 +131,7 @@ struct WallpaperLightsLayout {
             height: max(1, key.size.height - key.insets.top - key.insets.bottom))
         let length = max(5, min(key.size.width, key.size.height) * (0.014 + 0.034 * key.bulbSize))
         bulbLength = length
-        let path = CGMutablePath()
+        var wires: [CGPath] = []
         var bulbs: [Bulb] = []
         // Walk the screen clockwise from the top left, so a pattern that runs
         // along one edge continues onto the next one.
@@ -163,12 +164,14 @@ struct WallpaperLightsLayout {
                 CGPoint(x: start.x + (end.x - start.x) * along + inward.dx * (inset + depth),
                         y: start.y + (end.y - start.y) * along + inward.dy * (inset + depth))
             }
+            let path = CGMutablePath()
             path.move(to: point(0, 0))
             for swag in 0..<swags {
                 let from = CGFloat(swag) / CGFloat(swags), to = CGFloat(swag + 1) / CGFloat(swags)
                 // A quadratic curve reaches half its control point's depth.
                 path.addQuadCurve(to: point(to, 0), control: point((from + to) / 2, bow * 2))
             }
+            wires.append(path)
             for index in 0..<count {
                 let along = (CGFloat(index) + 0.5) / CGFloat(count)
                 let u = (along * CGFloat(swags)).truncatingRemainder(dividingBy: 1)
@@ -183,6 +186,6 @@ struct WallpaperLightsLayout {
             }
         }
         self.bulbs = bulbs
-        wire = path
+        self.wires = wires
     }
 }

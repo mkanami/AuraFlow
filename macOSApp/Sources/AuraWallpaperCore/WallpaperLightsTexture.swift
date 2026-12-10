@@ -78,6 +78,8 @@ enum WallpaperLightsTexture {
         context.restoreGState()
     }
 
+    static let haloCrop = 0.72
+
     private static func drawHalo(_ color: WallpaperLightsColor) -> CGImage? {
         let side = 128
         let tint = color.mixed(with: .init(red: 1, green: 1, blue: 1), by: 0.12)
@@ -85,8 +87,10 @@ enum WallpaperLightsTexture {
         for row in 0..<side {
             for column in 0..<side {
                 let x = (Double(column) + 0.5) / Double(side) * 2 - 1, y = (Double(row) + 0.5) / Double(side) * 2 - 1
-                let radius = hypot(x, y)
-                guard radius < 1 else { continue }
+                guard hypot(x, y) < 1 else { continue }
+                // The glow is already invisible past this radius. Drawing it
+                // would blend twice the pixels for nothing.
+                let radius = hypot(x, y) * haloCrop
                 let edge = 1 - radius
                 let alpha = min(1, (exp(-radius * radius * 26) * 0.60 + exp(-radius * radius * 5) * 0.52) * edge * edge)
                 let offset = (row * side + column) * 4

@@ -195,6 +195,20 @@ struct WallpaperLightsTests {
         #expect(lights.isHidden && lights.bulbCount == 0)
     }
 
+    @Test(arguments: [30.0, 60.0, 120.0]) @MainActor
+    func lightChangesAtThirtyFramesWhileSettingsApplyAtOnce(fps: Double) {
+        let lights = WallpaperLightsLayer()
+        var settings = garland(WallpaperLightsEdge.allCases)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        for frame in 0..<Int(fps * 2) { lights.render(settings: settings, size: size, time: Double(frame) / fps, cursor: nil) }
+        #expect(abs(lights.updateCount - 60) <= 2, "Compositing the garland more often only steals time from scrolling")
+        let updates = lights.updateCount
+        settings.lightsEdges = [.left]
+        lights.render(settings: settings, size: size, time: 2, cursor: nil)
+        #expect(lights.updateCount == updates + 1 && lights.bulbEdges == [.left])
+    }
+
     @Test @MainActor func aPassingCursorSwingsNearbyBulbsWhichThenSettle() {
         let lights = WallpaperLightsLayer()
         var settings = garland()
