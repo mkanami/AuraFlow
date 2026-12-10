@@ -361,6 +361,7 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
     private let nativeBridgeURL: URL?
     private let nativeBridgeCapabilities: NativeLockScreenBridgeCapabilities
     private let lockScreenPlatform: LockScreenPlatformOperating
+    private let desktopSurfaceTimeout: TimeInterval
     private let daemonProcessManager: DaemonProcessManager
     private let autostartManager: AutostartManager
     private let recoveryCoordinator: WallpaperRecoveryCoordinator
@@ -434,9 +435,14 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         nativeBridgeURL: URL? = nil,
         nativeBridgeCapabilitiesOverride: NativeLockScreenBridgeCapabilities? = nil,
         terminalRuntimeIsRunning: (() -> Bool)? = nil,
-        terminalLockScreenToggle: ((Bool) throws -> Void)? = nil
+        terminalLockScreenToggle: ((Bool) throws -> Void)? = nil,
+        desktopSurfaceTimeout: TimeInterval? = nil
     ) throws {
         self.store = store
+        // Test fixtures use lightweight helpers that never show a window.
+        self.desktopSurfaceTimeout = desktopSurfaceTimeout
+            ?? (store.appSupportURL.standardizedFileURL
+                == WallpaperRuntimeStore.defaultAppSupportURL().standardizedFileURL ? 3 : 0)
         let terminalStore = TerminalWallpaperRuntimeStore(
             appSupportURL: store.appSupportURL.appendingPathComponent("terminal-wallpaper", isDirectory: true)
         )
@@ -879,6 +885,23 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         throw NativeWallpaperControllerError.unavailable(
             "The Lock Screen provider did not confirm the selected wallpaper."
         )
+    }
+
+    /// Installing the shared Lock Screen route restarts Apple's wallpaper
+    /// service, and the desktop is plain grey until it returns. Let AuraFlow's
+    /// own window cover the desktop first. A slow or absent surface only
+    /// delays the installation; it never fails it.
+    private func waitForDesktopSurface() async throws {
+        let deadline = Date().addingTimeInterval(desktopSurfaceTimeout)
+        while Date() < deadline, daemonProcessManager.isRunning {
+            if Self.desktopSurfaceIsPresented(store.loadHealth()) { return }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
+    static func desktopSurfaceIsPresented(_ health: DaemonHealth?) -> Bool {
+        guard let visible = health?.visible_desktop_windows else { return false }
+        return visible > 0 && visible >= (health?.windows ?? 0)
     }
 
     private func waitForSharedLockScreenReady(operationID: UInt64) async throws {
@@ -2157,6 +2180,7 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
                     ) ?? .fill
                 )
             } else {
+                try await waitForDesktopSurface()
                 try await lockScreenPlatform.installForDesktopAgent(
                     videoURL: videoURL,
                     playbackSpeed: config.playback_speed,

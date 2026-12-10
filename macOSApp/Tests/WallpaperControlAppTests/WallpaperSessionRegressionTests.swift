@@ -164,6 +164,102 @@ struct HiddenLoginPlaybackTests {
     }
 }
 
+// Changing wallpaper must never expose the desktop underneath. Window ordering
+// is intercepted, so nothing appears on the user's Desktop.
+@Suite(.serialized)
+struct WallpaperHandoffTests {
+    enum LockPath: CaseIterable { case none, manualLock, idleSaverWithDelayedNotification, missedNotification, sleepAndWake }
+
+    @MainActor private func reload(_ fixture: WallpaperSessionFixture, _ agent: WallpaperAgentDelegate, to name: String) throws {
+        var config = fixture.store.loadConfig()
+        let next = fixture.root.appendingPathComponent(name)
+        if name.hasSuffix(".mp4"), !FileManager.default.fileExists(atPath: next.path), name != "broken.mp4" {
+            try FileManager.default.copyItem(at: URL(fileURLWithPath: config.video_path), to: next)
+        }
+        config.video_path = next.path
+        try fixture.store.saveCommand(.init(action: .reload, config: config))
+        agent.pollCommand()
+    }
+
+    @MainActor private func waitForHandoff(_ agent: WallpaperAgentDelegate) async throws {
+        let deadline = Date().addingTimeInterval(6)
+        while !agent.outgoingWindows.isEmpty {
+            try #require(Date() < deadline, "The old wallpaper must leave once the new one is on screen")
+            pumpSessionRegressionAppKit()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    @Test(arguments: LockPath.allCases) @MainActor
+    func previousWallpaperStaysUntilTheNextOneIsOnScreen(path: LockPath) async throws {
+        var presented: [ObjectIdentifier] = []
+        let fixture = try WallpaperSessionFixture(presentWindow: { window, _ in presented.append(ObjectIdentifier(window)) })
+        defer { fixture.cleanup() }
+        let agent = try await fixture.start()
+        try await requireAdvancingWallpaper(agent)
+        let old = agent.windows
+        presented.removeAll()
+        try reload(fixture, agent, to: "next.mp4")
+        #expect(agent.outgoingWindows.elementsEqual(old, by: { $0 === $1 }), "Nothing may be ordered out before the next frame is decoded")
+        #expect(!agent.windows.contains { window in old.contains { $0 === window } })
+        #expect(presented.isEmpty)
+
+        // The replacement cannot be presented behind a secure session, however
+        // macOS got there, and the old wallpaper must still cover the unlock.
+        switch path {
+        case .none: break
+        case .manualLock: fixture.setLocked(true)
+        case .idleSaverWithDelayedNotification, .missedNotification: fixture.locked = true
+        case .sleepAndWake: agent.systemWillSleep(); fixture.setLocked(true)
+        }
+        if path != .none {
+            let until = Date().addingTimeInterval(0.6)
+            while Date() < until { pumpSessionRegressionAppKit(); try await Task.sleep(for: .milliseconds(10)) }
+            if path == .idleSaverWithDelayedNotification { agent.handleSessionNotification(expectedLocked: true) }
+            #expect(presented.isEmpty && agent.outgoingWindows.elementsEqual(old, by: { $0 === $1 }))
+            if path == .missedNotification {
+                fixture.locked = false
+                agent.samplePlaybackHealth()
+            } else {
+                if path == .sleepAndWake { agent.systemDidWake() }
+                fixture.setLocked(false)
+            }
+        }
+        try await requireAdvancingWallpaper(agent)
+        try await waitForHandoff(agent)
+        #expect(!agent.windows.isEmpty && agent.windows.allSatisfy { presented.contains(ObjectIdentifier($0)) })
+        #expect(old.allSatisfy { !$0.isVisible })
+    }
+
+    @Test @MainActor
+    func repeatedChangesKeepOnlyTheWallpaperThatWasActuallyVisible() async throws {
+        let fixture = try WallpaperSessionFixture(presentWindow: { _, _ in })
+        defer { fixture.cleanup() }
+        let agent = try await fixture.start()
+        try await requireAdvancingWallpaper(agent)
+        let old = agent.windows
+        for name in ["second.mp4", "third.mp4", "fourth.mp4"] { try reload(fixture, agent, to: name) }
+        #expect(agent.outgoingWindows.elementsEqual(old, by: { $0 === $1 }))
+        try await requireAdvancingWallpaper(agent)
+        try await waitForHandoff(agent)
+        // A watchdog rebuild or termination must not leave a stale window.
+        agent.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+        #expect(agent.windows.isEmpty && agent.outgoingWindows.isEmpty)
+    }
+
+    @Test(arguments: ["missing.png", "broken.mp4"]) @MainActor
+    func unplayableReplacementDoesNotKeepTheOldWallpaperForever(name: String) async throws {
+        let fixture = try WallpaperSessionFixture(presentWindow: { _, _ in })
+        defer { fixture.cleanup() }
+        let agent = try await fixture.start()
+        try await requireAdvancingWallpaper(agent)
+        agent.outgoingSurfaceTimeout = 0.2
+        if name == "broken.mp4" { try Data("not a movie".utf8).write(to: fixture.root.appendingPathComponent(name)) }
+        try reload(fixture, agent, to: name)
+        try await waitForHandoff(agent)
+    }
+}
+
 private final class SessionLaunchctlCalls { var values: [[String]] = [] }
 
 @Suite(.serialized)

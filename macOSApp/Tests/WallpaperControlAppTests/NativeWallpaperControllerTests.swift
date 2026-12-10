@@ -1,6 +1,7 @@
 import Darwin
 import AVFoundation
 import Foundation
+import os
 import Testing
 @testable import AuraWallpaperCore
 @testable import WallpaperControlApp
@@ -807,6 +808,50 @@ func runtimeNativeBridgeCancellationKeepsSecureRoute(reason: String) throws {
     installGate.release()
     let status = try await startTask.value
     #expect(status.running)
+}
+
+@Test func nativeStartCoversTheDesktopBeforeRestartingTheSystemWallpaperService() async throws {
+    // Installing the Lock Screen route restarts Apple's WallpaperAgent, which
+    // leaves a grey desktop. AuraFlow's own window has to be up before that.
+    let fixture = try NativeRuntimeFixture("start-covers-desktop")
+    defer { fixture.cleanup() }
+    let store = fixture.store
+    let installer = RecordingLockScreenSaverInstaller()
+    let coveredAtInstall = OSAllocatedUnfairLock<[Bool]>(initialState: [])
+    installer.onInstallForDesktopAgent = {
+        let covered = NativeWallpaperController.desktopSurfaceIsPresented(store.loadHealth())
+        coveredAtInstall.withLock { $0.append(covered) }
+    }
+    let controller = try NativeWallpaperController(store: store, helperURL: fixture.helperURL,
+        lockScreenSaverInstaller: installer, desktopSurfaceTimeout: 60)
+    let videoURL = fixture.videoURL
+    let start = Task.detached { try await controller.start(videoURL: videoURL, speed: 1) }
+    let deadline = Date().addingTimeInterval(30)
+    while !store.processIsAlive(pid: store.loadPID()), Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    // The agent first reports that its window exists, then that it is visible.
+    try store.saveHealth(DaemonHealth(windows: 1, visible_desktop_windows: 0))
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(coveredAtInstall.withLock { $0 }.isEmpty, "An invisible window must not count as covering the desktop")
+    try store.saveHealth(DaemonHealth(windows: 1, visible_desktop_windows: 1))
+    #expect(try await start.value.running)
+    #expect(coveredAtInstall.withLock { $0 } == [true])
+}
+
+@Test func missingDesktopSurfaceOnlyDelaysStart() async throws {
+    let fixture = try NativeRuntimeFixture("start-without-surface")
+    defer { fixture.cleanup() }
+    let installer = RecordingLockScreenSaverInstaller()
+    let controller = try NativeWallpaperController(store: fixture.store, helperURL: fixture.helperURL,
+        lockScreenSaverInstaller: installer, desktopSurfaceTimeout: 0.2)
+    #expect(try await controller.start(videoURL: fixture.videoURL, speed: 1).running)
+    #expect(installer.desktopAgentInstallCallCount == 1)
+}
+
+@Test func desktopSurfaceNeedsEveryDisplayCovered() {
+    #expect(!NativeWallpaperController.desktopSurfaceIsPresented(nil))
+    #expect(!NativeWallpaperController.desktopSurfaceIsPresented(DaemonHealth(windows: 0, visible_desktop_windows: 0)))
+    #expect(!NativeWallpaperController.desktopSurfaceIsPresented(DaemonHealth(windows: 2, visible_desktop_windows: 1)))
+    #expect(NativeWallpaperController.desktopSurfaceIsPresented(DaemonHealth(windows: 2, visible_desktop_windows: 2)))
 }
 
 @Test func runtimeCommandDecodesLegacyPayloadWithoutOperationID() async throws {

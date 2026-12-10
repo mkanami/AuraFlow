@@ -330,6 +330,19 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
     private var config: ControlConfig
     private(set) var windows: [NSWindow] = []
     private(set) var playerLayers: [AVPlayerLayer] = []
+    /// The previous wallpaper stays on screen until its replacement has a
+    /// decoded frame, so changing wallpaper never exposes the desktop below.
+    private struct OutgoingSurface {
+        let window: NSWindow
+        let displayID: UInt32?
+        let player: AVQueuePlayer?
+        let looper: AVPlayerLooper?
+    }
+    private var outgoingSurfaces: [OutgoingSurface] = []
+    var outgoingWindows: [NSWindow] { outgoingSurfaces.map(\.window) }
+    var outgoingSurfaceTimeout: TimeInterval = 8
+    private var outgoingExpiryTask: Task<Void, Never>?
+    private var presentedWindows: Set<ObjectIdentifier> = []
     private var firstFrameObservers: [ObjectIdentifier: NSKeyValueObservation] = [:]
     private var windowDisplayIDs: [ObjectIdentifier: UInt32] = [:]
     private var audioScreenSaverActive = false
@@ -2095,7 +2108,7 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func rebuildPlayback(from config: ControlConfig, keepPaused: Bool) {
-        tearDownPlayback(preserveMusic: true)
+        tearDownPlayback(preserveMusic: true, keepsVisibleSurface: !lockScreenOnlyMode)
         let url: URL
         if lockScreenOnlyMode {
             guard let lockScreenURL = effectiveLockScreenVideoURL() else {
@@ -2107,6 +2120,7 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
         } else {
             guard !config.video_path.isEmpty else {
                 music.setSource(nil)
+                retireOutgoingSurfaces()
                 writeHealth(reason: "missing-video")
                 return
             }
@@ -2115,6 +2129,7 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
         }
         guard FileManager.default.fileExists(atPath: url.path) else {
             music.setSource(nil)
+            retireOutgoingSurfaces()
             writeHealth(reason: "missing-video")
             return
         }
@@ -2260,6 +2275,7 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
         }
         for window in remainingWindows {
             window.orderOut(nil)
+            presentedWindows.remove(ObjectIdentifier(window))
             firstFrameObservers.removeValue(forKey: ObjectIdentifier(window))
             windowDisplayIDs.removeValue(forKey: ObjectIdentifier(window))
         }
@@ -2272,18 +2288,30 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func tearDownPlayback(preserveMusic: Bool = false) {
+    private func tearDownPlayback(preserveMusic: Bool = false, keepsVisibleSurface: Bool = false) {
         if !preserveMusic { music.stop() }
+        if keepsVisibleSurface {
+            // Paused, the old layer keeps its last frame without competing
+            // with the new video for the decoder.
+            for window in windows where presentedWindows.contains(ObjectIdentifier(window)) {
+                outgoingSurfaces.append(OutgoingSurface(window: window,
+                    displayID: windowDisplayIDs[ObjectIdentifier(window)], player: player, looper: looper))
+            }
+            scheduleOutgoingExpiry()
+        } else {
+            retireOutgoingSurfaces()
+        }
         player?.pause()
         if let playbackTimeObserver, let player {
             player.removeTimeObserver(playbackTimeObserver)
         }
         playbackTimeObserver = nil
         looper = nil
-        for window in windows {
+        for window in windows where !outgoingSurfaces.contains(where: { $0.window === window }) {
             window.orderOut(nil)
         }
         windows.removeAll()
+        presentedWindows.removeAll()
         playerLayers.removeAll()
         firstFrameObservers.removeAll()
         windowDisplayIDs.removeAll()
@@ -2292,6 +2320,55 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
         lastObservedPlaybackTime = nil
         waitingForVideoSurfaceSince = nil
         consecutiveStallPolls = 0
+    }
+
+    private func retireOutgoingSurfaces() {
+        outgoingExpiryTask?.cancel()
+        outgoingExpiryTask = nil
+        let retired = outgoingSurfaces
+        outgoingSurfaces.removeAll()
+        for surface in retired {
+            surface.window.orderOut(nil)
+            surface.player?.pause()
+        }
+    }
+
+    /// The replacement is ordered in front, so the old window can go as soon
+    /// as the compositor has shown the new one.
+    private func retireOutgoingSurface(replacedBy window: NSWindow) {
+        guard !outgoingSurfaces.isEmpty else { return }
+        let displayID = windowDisplayIDs[ObjectIdentifier(window)]
+        let allPresented = windows.allSatisfy { presentedWindows.contains(ObjectIdentifier($0)) }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            guard let self,
+                  self.windows.contains(where: { $0 === window }) else { return }
+            if allPresented { self.retireOutgoingSurfaces(); return }
+            guard let displayID else { return }
+            for surface in self.outgoingSurfaces where surface.displayID == displayID {
+                surface.window.orderOut(nil)
+            }
+            self.outgoingSurfaces.removeAll { $0.displayID == displayID }
+        }
+    }
+
+    /// A wallpaper that never produces a frame must not leave the previous one
+    /// on screen forever. A locked session cannot present its replacement, so
+    /// the old surface waits there for the unlock.
+    private func scheduleOutgoingExpiry() {
+        guard !outgoingSurfaces.isEmpty, outgoingExpiryTask == nil else { return }
+        let timeout = outgoingSurfaceTimeout
+        outgoingExpiryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+            while !Task.isCancelled, let self, !self.outgoingSurfaces.isEmpty {
+                if self.systemSessionIsLocked() == false, self.lockScreenState.sessionState == .unlocked {
+                    self.retireOutgoingSurfaces()
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+            if !Task.isCancelled { self?.outgoingExpiryTask = nil }
+        }
     }
 
     private func showWindows(forceOrder: Bool = false) {
@@ -2394,13 +2471,22 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
             return
         }
         window.level = windowLevel(for: mode)
-        if let presentWindow { presentWindow(window, mode); return }
-        switch mode {
-        case .desktop:
-            window.orderBack(nil)
-            window.orderFrontRegardless()
-        case .lockScreen:
-            window.orderFrontRegardless()
+        if let presentWindow {
+            presentWindow(window, mode)
+        } else {
+            switch mode {
+            case .desktop:
+                window.orderBack(nil)
+                window.orderFrontRegardless()
+            case .lockScreen:
+                window.orderFrontRegardless()
+            }
+        }
+        if presentedWindows.insert(ObjectIdentifier(window)).inserted {
+            retireOutgoingSurface(replacedBy: window)
+            // Start waits for this before it restarts the system wallpaper
+            // service, which leaves a grey desktop until it is back.
+            writeHealth(reason: "ok")
         }
     }
 
