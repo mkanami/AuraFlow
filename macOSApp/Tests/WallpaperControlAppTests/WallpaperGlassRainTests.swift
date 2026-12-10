@@ -680,6 +680,35 @@ struct WallpaperGlassRainTests {
         #expect(player.currentItem?.outputs.isEmpty == true)
     }
 
+    @Test @MainActor func effectsStartWithTheWallpaperInsteadOfWaitingForTheFirstDecodedFrame() async throws {
+        let file = try await videoFile()
+        defer { try? FileManager.default.removeItem(at: file) }
+        // The Desktop agent shows the poster in the content layer and adds the
+        // player layer on top; the effects source must not wait for decoding.
+        let content = NSView(frame: CGRect(x: 0,y: 0,width: 640,height: 360)); content.wantsLayer = true
+        let source = WallpaperGlassFrameSource()
+        let start = Date.timeIntervalSinceReferenceDate
+        #expect(source.current(content: content,surfaceID: nil,sequence: nil,imageURL: nil,at: start) == nil)
+        content.layer?.contents = try pattern(width: 64,height: 36)
+        content.layer?.contentsGravity = .resizeAspectFill
+        let player = AVPlayer(url: file); player.isMuted = true
+        content.layer?.addSublayer(AVPlayerLayer(player: player))
+        defer { source.stop(); player.pause() }
+        // Media attached a frame later is picked up on the very next frame.
+        let first = try #require(source.current(content: content,surfaceID: nil,sequence: nil,imageURL: nil,at: start + 1.0/60))
+        #expect(first.label == "video-poster" && first.gravity == .resizeAspectFill)
+        #expect(source.hasVideoOutput && player.currentItem?.outputs.count == 1)
+        player.play()
+        var frame = first
+        let deadline = Date().addingTimeInterval(5)
+        while frame.label != "video" && Date() < deadline {
+            frame = try #require(source.current(content: content,surfaceID: nil,sequence: nil,imageURL: nil,at: Date.timeIntervalSinceReferenceDate),
+                "The poster must keep effects visible until live video arrives")
+            try await Task.sleep(for: .milliseconds(16))
+        }
+        #expect(frame.label == "video" && frame.revision > first.revision, "Live video replaces the poster")
+    }
+
     @MainActor private func videoFile() async throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("Glass-\(UUID()).mp4")
         let writer = try AVAssetWriter(outputURL: url,fileType: .mp4)

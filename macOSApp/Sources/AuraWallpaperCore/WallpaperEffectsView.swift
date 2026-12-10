@@ -39,6 +39,7 @@ public final class WallpaperEffectsView: NSView {
     private var lastFrameTime: CFTimeInterval?
     private var workspaceObservers: [WallpaperEffectsCleanup] = []
     private var distributedObservers: [WallpaperEffectsCleanup] = []
+    private var windowObservers: [WallpaperEffectsCleanup] = []
     private var suspensionHints = WallpaperEffectsSuspensionHints()
     private var filtersApplied = false
     private var presentationActive = false
@@ -155,6 +156,17 @@ public final class WallpaperEffectsView: NSView {
     }
 
     private func installObservers() {
+        if let window {
+            // Start the moment the wallpaper window becomes visible instead of
+            // waiting for the next status poll.
+            let center = NotificationCenter.default
+            for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didChangeScreenNotification] {
+                let observer = center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.refreshActivity() }
+                }
+                windowObservers.append(WallpaperEffectsCleanup { center.removeObserver(observer) })
+            }
+        }
         let workspace = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification,
                      NSWorkspace.screensDidWakeNotification, NSWorkspace.didWakeNotification,
@@ -376,13 +388,16 @@ public final class WallpaperEffectsView: NSView {
         statusTimer = nil
         for observer in workspaceObservers { observer.run() }
         for observer in distributedObservers { observer.run() }
+        for observer in windowObservers { observer.run() }
         workspaceObservers.removeAll()
         distributedObservers.removeAll()
+        windowObservers.removeAll()
     }
 
     deinit {
         statusTimer?.run()
         for observer in workspaceObservers { observer.run() }
         for observer in distributedObservers { observer.run() }
+        for observer in windowObservers { observer.run() }
     }
 }

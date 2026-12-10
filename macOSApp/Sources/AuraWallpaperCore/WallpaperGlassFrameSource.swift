@@ -46,7 +46,9 @@ final class WallpaperGlassFrameSource {
     func current(content: NSView, surfaceID: UInt32?, sequence: UInt64?, imageURL: URL?, surfaceGravity: AVLayerVideoGravity? = nil, at time: Double) -> Frame? {
         if time >= nextDiscovery {
             discover(content: content, surfaceID: surfaceID, imageURL: imageURL)
-            nextDiscovery = time + 0.5
+            // Until the wallpaper's media exists, look again on the next glass
+            // frame so effects start with the wallpaper, not half a second later.
+            nextDiscovery = source == nil ? time : time + 0.5
         }
         switch source {
         case .surface(let id):
@@ -76,6 +78,12 @@ final class WallpaperGlassFrameSource {
                    let pixelBuffer = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) {
                     publish(CIImage(cvPixelBuffer: pixelBuffer), label: "video", gravity: videoLayer?.videoGravity ?? .resizeAspectFill)
                 }
+            }
+            if frame == nil, let imageLayer, let contents = imageLayer.contents,
+               CFGetTypeID(contents as CFTypeRef) == CGImage.typeID {
+                // A freshly attached output needs a decoded frame first. The
+                // wallpaper's own poster stands in, so effects appear at once.
+                publish(CIImage(cgImage: contents as! CGImage), label: "video-poster", gravity: Self.gravity(imageLayer.contentsGravity))
             }
         case .web:
             if time >= nextWeb, !pending, let webView, webView.bounds.width > 0 {
@@ -130,7 +138,7 @@ final class WallpaperGlassFrameSource {
             // SwiftUI can rebuild the leaf while keeping the same media item.
             // Refresh weak owners even when its texture identity is unchanged.
             switch selected {
-            case .video: videoLayer = video
+            case .video: videoLayer = video; self.imageLayer = imageLayer
             case .image: self.imageLayer = imageLayer
             case .web: webView = web
             case .surface: surfaceProvider = provider
@@ -141,13 +149,14 @@ final class WallpaperGlassFrameSource {
         if case .video = selected, case .video = source, let video, video === videoLayer,
            let item = video.player?.currentItem {
             // The same player layer moved on to its next looped item.
+            self.imageLayer = imageLayer
             attachOutput(to: item)
             return
         }
         stop(); source = selected; surfaceProvider = provider
         switch selected {
         case .video:
-            videoLayer = video
+            videoLayer = video; self.imageLayer = imageLayer
             if let item = video?.player?.currentItem { attachOutput(to: item) }
         case .web: webView = web
         case .image:
