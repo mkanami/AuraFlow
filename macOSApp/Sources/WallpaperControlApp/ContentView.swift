@@ -220,8 +220,14 @@ struct ContentView: View {
     private let zoomedTopOverlayPadding: CGFloat = 38
     private let fullScreenTopOverlayPadding: CGFloat = 38
     private let dragTitlebarTopOffset: CGFloat = -40
-    private var dragTitlebarHeight: CGFloat {
-        topOverlayTopPadding - dragTitlebarTopOffset
+
+    /// The custom title bar reaches from the window's top edge down to the
+    /// playback panels, and at least to the bottom of the native title bar, so a
+    /// click anywhere above the panels drags or zooms the same way at every
+    /// window size. The panels are drawn above it and keep their own clicks.
+    private func dragTitlebarHeight(topOverlayPadding: CGFloat) -> CGFloat {
+        let nativeTitlebarHeight = window.map { max(0, $0.frame.height - $0.contentLayoutRect.maxY) } ?? 0
+        return max(topOverlayPadding, nativeTitlebarHeight) - dragTitlebarTopOffset
     }
 
     var body: some View {
@@ -404,9 +410,6 @@ struct ContentView: View {
 
             TitlebarInteractionOverlay(
                 window: window,
-                protectedCenterWidth: viewModel.isCatalogOpen || !viewModel.showsPreviewSpeedControl
-                    ? nil
-                    : WallpaperPlaybackOverlayLayout.width(available: availableWidth, includesVolume: viewModel.showsWallpaperVolumeControl),
                 onDragStateChange: { dragging in
                     if dragging {
                         beginWindowDrag()
@@ -415,7 +418,7 @@ struct ContentView: View {
                     }
                 }
             )
-            .frame(height: dragTitlebarHeight)
+            .frame(height: dragTitlebarHeight(topOverlayPadding: topOverlayPadding))
             .offset(y: dragTitlebarTopOffset)
 
             optimizedGlassControls(
@@ -539,60 +542,38 @@ struct ContentView: View {
 
 struct TitlebarInteractionOverlay: View {
     let window: NSWindow?
-    let protectedCenterWidth: CGFloat?
     let onDragStateChange: (Bool) -> Void
 
     var body: some View {
-        TitlebarInteractionView(
-            window: window,
-            protectedCenterWidth: protectedCenterWidth,
-            onDragStateChange: onDragStateChange
-        )
+        TitlebarInteractionView(window: window, onDragStateChange: onDragStateChange)
     }
 }
 
 struct TitlebarInteractionView: NSViewRepresentable {
     let window: NSWindow?
-    let protectedCenterWidth: CGFloat?
     let onDragStateChange: (Bool) -> Void
 
     func makeNSView(context: Context) -> TitlebarInteractionNSView {
         let view = TitlebarInteractionNSView()
         view.windowReference = window
-        view.protectedCenterWidth = protectedCenterWidth
         view.onDragStateChange = onDragStateChange
         return view
     }
 
     func updateNSView(_ nsView: TitlebarInteractionNSView, context: Context) {
         nsView.windowReference = window
-        nsView.protectedCenterWidth = protectedCenterWidth
         nsView.onDragStateChange = onDragStateChange
     }
 }
 
+/// The whole strip above the playback panels, including the part over them:
+/// the panels are drawn above this view, so they still receive their own clicks.
 final class TitlebarInteractionNSView: NSView {
     weak var windowReference: NSWindow?
-    var protectedCenterWidth: CGFloat?
     var onDragStateChange: ((Bool) -> Void)?
 
     override var mouseDownCanMoveWindow: Bool {
         true
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        if let protectedCenterWidth {
-            let protectedRect = NSRect(
-                x: bounds.midX - (protectedCenterWidth * 0.5),
-                y: bounds.minY,
-                width: protectedCenterWidth,
-                height: bounds.height
-            )
-            if protectedRect.contains(point) {
-                return nil
-            }
-        }
-        return self
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -602,7 +583,7 @@ final class TitlebarInteractionNSView: NSView {
         }
 
         if event.clickCount == 2 {
-            toggleFastWindowZoom(targetWindow)
+            performTitlebarDoubleClick(targetWindow)
             return
         }
 
@@ -3062,12 +3043,7 @@ private extension ContentView {
             return false
         }
 
-        let tolerance: CGFloat = 2
-        let frame = window.frame
-        return abs(frame.minX - visibleFrame.minX) <= tolerance
-            && abs(frame.minY - visibleFrame.minY) <= tolerance
-            && abs(frame.maxX - visibleFrame.maxX) <= tolerance
-            && abs(frame.maxY - visibleFrame.maxY) <= tolerance
+        return windowFrameFillsScreen(window.frame, visibleFrame: visibleFrame)
     }
 
     func resolvedBottomOverlayPadding() -> CGFloat {

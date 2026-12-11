@@ -118,23 +118,73 @@ func ensureWindowIsVisibleOnScreen(_ window: NSWindow) {
     window.setFrame(targetFrame, display: false)
 }
 
+/// What a double click on a title bar does, as chosen in System Settings ▸
+/// Desktop & Dock ▸ "Double-click a window's title bar to".
+enum TitlebarDoubleClickAction: Equatable {
+    case zoom
+    case minimize
+    case none
+
+    static func preferred(in defaults: UserDefaults = .standard) -> Self {
+        resolve(setting: defaults.string(forKey: "AppleActionOnDoubleClick"),
+                legacyMinimize: defaults.bool(forKey: "AppleMiniaturizeOnDoubleClick"))
+    }
+
+    static func resolve(setting: String?, legacyMinimize: Bool) -> Self {
+        switch setting {
+        case "Minimize": return .minimize
+        case "None": return .none
+        // "Maximize" (Zoom) and "Fill" both enlarge the window to the screen
+        // and back again, which is what AuraFlow's quick zoom does.
+        case .some: return .zoom
+        // Before the choice existed, a checkbox could switch it to Minimize.
+        case nil: return legacyMinimize ? .minimize : .zoom
+        }
+    }
+}
+
+/// The custom title bar area answers a double click the way a native title bar
+/// does, so every part of it behaves the same.
+@MainActor
+func performTitlebarDoubleClick(_ window: NSWindow, action: TitlebarDoubleClickAction = .preferred()) {
+    // A full-screen window has no size to toggle, just as with a native title bar.
+    guard !window.styleMask.contains(.fullScreen) else { return }
+    switch action {
+    case .zoom: toggleFastWindowZoom(window)
+    case .minimize: window.performMiniaturize(nil)
+    case .none: break
+    }
+}
+
+/// Whether a window covers the usable part of its screen, however it got there.
+func windowFrameFillsScreen(_ frame: NSRect, visibleFrame: NSRect) -> Bool {
+    let tolerance: CGFloat = 2
+    return abs(frame.minX - visibleFrame.minX) <= tolerance
+        && abs(frame.minY - visibleFrame.minY) <= tolerance
+        && abs(frame.maxX - visibleFrame.maxX) <= tolerance
+        && abs(frame.maxY - visibleFrame.maxY) <= tolerance
+}
+
+/// Enlarges the window to the screen, or returns it to its earlier size.
+///
+/// It decides from the window's current frame, not from what it did last, so
+/// it also undoes the Zoom button and Window ▸ Zoom, and a window the user has
+/// resized since is enlarged again instead of jumping to an old size.
 @MainActor
 func toggleFastWindowZoom(_ window: NSWindow) {
     let windowID = ObjectIdentifier(window)
-    let targetFrame: NSRect
+    let currentFrame = window.frame
+    let visibleFrame = (window.screen ?? NSScreen.main)?.visibleFrame ?? currentFrame
 
-    if let restoredFrame = auraFlowStoredWindowFrames.removeValue(forKey: windowID) {
-        targetFrame = restoredFrame
-    } else {
-        let currentFrame = window.frame
-        let targetVisibleFrame = (window.screen ?? NSScreen.main)?.visibleFrame ?? currentFrame
-        let needsZoom = !currentFrame.equalTo(targetVisibleFrame)
-
-        guard needsZoom else { return }
-
+    guard windowFrameFillsScreen(currentFrame, visibleFrame: visibleFrame) else {
         auraFlowStoredWindowFrames[windowID] = currentFrame
-        targetFrame = targetVisibleFrame
+        window.setFrame(visibleFrame, display: false, animate: true)
+        return
     }
-
-    window.setFrame(targetFrame, display: false, animate: true)
+    if let restoredFrame = auraFlowStoredWindowFrames.removeValue(forKey: windowID) {
+        window.setFrame(restoredFrame, display: false, animate: true)
+    } else if window.isZoomed {
+        // Enlarged by the Zoom button or menu: macOS kept the earlier size.
+        window.zoom(nil)
+    }
 }
