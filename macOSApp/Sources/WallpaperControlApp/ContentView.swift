@@ -1743,9 +1743,7 @@ struct WallpaperCatalogDetailView: View {
                     } else {
                         HStack(spacing: 8) {
                             Button {
-                                mediaPreviewModel.suspendForForegroundDownload(
-                                    wallpaper: wallpaper
-                                )
+                                // The preview keeps playing while the wallpaper downloads.
                                 viewModel.applyCatalogWallpaper(wallpaper)
                             } label: {
                                 Text("Download")
@@ -1774,11 +1772,7 @@ struct WallpaperCatalogDetailView: View {
                 .frame(width: sidebarWidth)
                 .frame(maxHeight: .infinity, alignment: .top)
 
-                CatalogDetailMediaPreview(
-                    wallpaper: wallpaper,
-                    model: mediaPreviewModel,
-                    isDownloadActive: viewModel.isDownloading(wallpaper)
-                )
+                CatalogDetailMediaPreview(wallpaper: wallpaper, model: mediaPreviewModel)
                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
                     .layoutPriority(1)
@@ -1897,19 +1891,8 @@ private struct CatalogDownloadProgressView: View {
 
 private struct CatalogDetailMediaPreview: View {
     let wallpaper: CatalogWallpaper
-    let isDownloadActive: Bool
     @ObservedObject var model: CatalogDetailMediaPreviewModel
     @Environment(\.adaptiveGlassAppearance) private var adaptiveGlassAppearance
-
-    init(
-        wallpaper: CatalogWallpaper,
-        model: CatalogDetailMediaPreviewModel,
-        isDownloadActive: Bool
-    ) {
-        self.wallpaper = wallpaper
-        self.model = model
-        self.isDownloadActive = isDownloadActive
-    }
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
@@ -1941,15 +1924,6 @@ private struct CatalogDetailMediaPreview: View {
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .opacity(model.isVideoVisible ? 0 : 1)
-
-            if let frozenFrame = model.frozenFrame {
-                Image(nsImage: frozenFrame)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
-                    .transition(.opacity)
-            }
         }
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
@@ -1957,12 +1931,7 @@ private struct CatalogDetailMediaPreview: View {
                 .stroke(adaptiveGlassAppearance.bottomTextTone.primaryTextColor.opacity(0.14), lineWidth: 1)
         )
         .task(id: wallpaper.id) {
-            if !isDownloadActive {
-                await model.load(wallpaper)
-            }
-        }
-        .onChange(of: isDownloadActive) { downloading in
-            model.setNetworkSuspended(downloading, wallpaper: wallpaper)
+            await model.load(wallpaper)
         }
         .onDisappear {
             model.stop()

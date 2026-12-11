@@ -10,17 +10,12 @@ enum CatalogDetailImmediatePreviewSource: Equatable {
     case native(URL)
 }
 
-struct CatalogPreviewSuspension {
-    let frozenFrame: NSImage?
-}
-
 @MainActor
 final class CatalogDetailMediaPreviewModel: ObservableObject {
     @Published private(set) var imageURL: URL?
     @Published private(set) var player: AVPlayer?
     @Published private(set) var streamingVideoURL: URL?
     @Published private(set) var isVideoVisible = false
-    @Published private(set) var frozenFrame: NSImage?
 
     private enum Winner { case native, web }
 
@@ -34,7 +29,6 @@ final class CatalogDetailMediaPreviewModel: ObservableObject {
     private var nativeAttemptGeneration = 0
     private var winner: Winner?
     private var attemptedURLs = Set<URL>()
-    private var isNetworkSuspended = false
     private var activeWallpaperID: String?
     private var activeWallpaper: CatalogWallpaper?
     private var loadStartedAt: Date?
@@ -49,10 +43,9 @@ final class CatalogDetailMediaPreviewModel: ObservableObject {
     }
 
     func load(_ wallpaper: CatalogWallpaper) async {
-        guard !isNetworkSuspended else { return }
         generation &+= 1
         let requestedGeneration = generation
-        stopPlayback(preservingFrozenFrame: frozenFrame != nil)
+        stopPlayback()
         activeWallpaperID = wallpaper.id
         activeWallpaper = wallpaper
         loadStartedAt = Date()
@@ -95,38 +88,6 @@ final class CatalogDetailMediaPreviewModel: ObservableObject {
     func stop() {
         generation &+= 1
         stopPlayback()
-    }
-
-    @discardableResult
-    func suspendForForegroundDownload(wallpaper: CatalogWallpaper) -> CatalogPreviewSuspension {
-        isNetworkSuspended = true
-        generation &+= 1
-        let frame: NSImage?
-        if let streamingVideoURL {
-            frame = CatalogStreamingVideoSessionStore.shared.snapshotAndStop(url: streamingVideoURL)
-        } else {
-            frame = nil
-        }
-        if let frame { frozenFrame = frame }
-        stopPlayback(preservingFrozenFrame: true)
-        logger.info("provider=\(wallpaper.attribution, privacy: .public) stage=preview-suspended")
-        return CatalogPreviewSuspension(frozenFrame: frame)
-    }
-
-    func resumeAfterForegroundDownload(wallpaper: CatalogWallpaper) {
-        guard isNetworkSuspended else { return }
-        isNetworkSuspended = false
-        logger.info("provider=\(wallpaper.attribution, privacy: .public) stage=preview-resumed")
-        Task { [weak self] in await self?.load(wallpaper) }
-    }
-
-    func setNetworkSuspended(_ suspended: Bool, wallpaper: CatalogWallpaper) {
-        guard isNetworkSuspended != suspended else { return }
-        if suspended {
-            _ = suspendForForegroundDownload(wallpaper: wallpaper)
-        } else {
-            resumeAfterForegroundDownload(wallpaper: wallpaper)
-        }
     }
 
     static func immediatePreviewSource(for wallpaper: CatalogWallpaper) -> CatalogDetailImmediatePreviewSource? {
@@ -232,11 +193,10 @@ final class CatalogDetailMediaPreviewModel: ObservableObject {
         return false
     }
 
-    private func stopPlayback(preservingFrozenFrame: Bool = false) {
+    private func stopPlayback() {
         winner = nil
         attemptedURLs.removeAll()
         isVideoVisible = false
-        if !preservingFrozenFrame { frozenFrame = nil }
         directTimeoutTask?.cancel()
         directTimeoutTask = nil
         streamingVideoURL = nil
@@ -264,7 +224,7 @@ final class CatalogDetailMediaPreviewModel: ObservableObject {
     }
 
     private func beginPreparedFallback(for wallpaper: CatalogWallpaper, reason: String) {
-        guard !fallbackRequested, !isNetworkSuspended else { return }
+        guard !fallbackRequested else { return }
         fallbackRequested = true
         directTimeoutTask?.cancel()
         directTimeoutTask = nil
@@ -285,7 +245,6 @@ final class CatalogDetailMediaPreviewModel: ObservableObject {
     private func revealMovingPreview() {
         withAnimation(.easeInOut(duration: 0.16)) {
             isVideoVisible = true
-            frozenFrame = nil
         }
     }
 

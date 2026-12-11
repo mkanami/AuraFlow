@@ -87,16 +87,6 @@ final class CatalogStreamingVideoSessionStore {
             webView.removeFromSuperview()
         }
 
-        func snapshot() -> NSImage? {
-            guard webView.bounds.width > 0, webView.bounds.height > 0 else { return nil }
-            let representation = webView.bitmapImageRepForCachingDisplay(in: webView.bounds)
-            guard let representation else { return nil }
-            webView.cacheDisplay(in: webView.bounds, to: representation)
-            let image = NSImage(size: webView.bounds.size)
-            image.addRepresentation(representation)
-            return image
-        }
-
         private static func document(for url: URL) -> String {
             let encodedURL = jsonString(url.absoluteString)
             return """
@@ -278,13 +268,6 @@ final class CatalogStreamingVideoSessionStore {
         hostView.url = nil
         sessions[url] = nil
         session.stop()
-    }
-
-    func snapshotAndStop(url: URL) -> NSImage? {
-        guard let session = sessions.removeValue(forKey: url) else { return nil }
-        let image = session.snapshot()
-        session.stop()
-        return image
     }
 
     func stop(url: URL) {

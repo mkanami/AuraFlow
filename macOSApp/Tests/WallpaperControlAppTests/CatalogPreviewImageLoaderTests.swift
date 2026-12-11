@@ -50,24 +50,24 @@ struct CatalogPreviewImageLoaderTests {
     @Test func fastScrollingCancelsActiveAndQueuedImagesBeforeLoadingLatestCard() async throws {
         let session = try makeSession()
         defer { session.invalidateAndCancel() }
-        let first = (0..<3).map { _ in CatalogPreviewImageLoader(session: session) }
+        let first = (0..<6).map { _ in CatalogPreviewImageLoader(session: session) }
         for (index, loader) in first.enumerated() {
             loader.load(url: url("hold-\(index)"), referer: nil)
         }
-        try await eventually { PreviewImageURLProtocol.startedCount == 3 }
+        try await eventually { PreviewImageURLProtocol.startedCount == 6 }
 
         let queued = (0..<12).map { _ in CatalogPreviewImageLoader(session: session) }
         for (index, loader) in queued.enumerated() {
             loader.load(url: url("queued-\(index)"), referer: nil)
         }
-        // The first three requests deliberately never complete. New cards must
+        // The first six requests deliberately never complete. New cards must
         // get permits through cancellation, rather than their 20-second timeout.
         for loader in queued + first { loader.cancel() }
         let latest = CatalogPreviewImageLoader(session: session)
         latest.load(url: url("latest"), referer: nil)
         try await eventually { latest.image != nil }
-        try await eventually { PreviewImageURLProtocol.stoppedCount == 3 }
-        #expect(PreviewImageURLProtocol.startedCount == 4)
+        try await eventually { PreviewImageURLProtocol.stoppedCount == 6 }
+        #expect(PreviewImageURLProtocol.startedCount == 7)
         #expect((queued + first).allSatisfy { $0.image == nil })
     }
 
@@ -156,7 +156,7 @@ struct CatalogPreviewImageLoaderTests {
         }
         posters.update(wallpapers: wallpapers)
         for item in wallpapers.prefix(4) { posters.setVisible(item.id, true) }
-        try await eventually { PreviewImageURLProtocol.startedCount == 3 }
+        try await eventually { PreviewImageURLProtocol.startedCount == 6 }
         for item in wallpapers.prefix(4) { posters.setVisible(item.id, false) }
         posters.setVisible(wallpapers[50].id, true)
         posters.setVisible(wallpapers[51].id, true)
@@ -168,7 +168,54 @@ struct CatalogPreviewImageLoaderTests {
             if PreviewImageURLProtocol.startedPaths.contains("moving-54") { loadedDuringScroll = true }
         }
         #expect(loadedDuringScroll, "Lookahead must advance during continuous appearance callbacks")
-        #expect(PreviewImageURLProtocol.stoppedCount >= 3)
+        #expect(PreviewImageURLProtocol.stoppedCount >= 6)
+    }
+
+    @Test func aPosterSeenOnceShowsFromDiskWithoutTheNetwork() async throws {
+        let session = try makeSession()
+        defer { session.invalidateAndCancel() }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("AuraPosters-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let disk = CatalogPosterDiskCache(directory: directory)
+        let source = url("from-disk")
+        let first = CatalogPreviewImageLoader(session: session, diskCache: disk)
+        first.load(url: source, referer: nil)
+        try await eventually { first.image != nil }
+        disk.flush()
+
+        // A new launch starts with an empty memory cache.
+        CatalogPreviewImageLoader.clearCache(disk: nil)
+        let reopened = CatalogPreviewImageLoader(session: session, diskCache: disk)
+        reopened.load(url: source, referer: nil)
+        try await eventually { reopened.image != nil }
+        #expect(PreviewImageURLProtocol.startedCount == 1)
+        #expect(reopened.image?.size == first.image?.size)
+
+        // Clearing the cache in Settings also clears the posters on disk.
+        CatalogPreviewImageLoader.clearCache(disk: disk)
+        let cleared = CatalogPreviewImageLoader(session: session, diskCache: disk)
+        cleared.load(url: source, referer: nil)
+        try await eventually { cleared.image != nil }
+        #expect(PreviewImageURLProtocol.startedCount == 2)
+    }
+
+    @Test func posterDiskCacheStaysWithinItsLimit() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("AuraPosters-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let disk = CatalogPosterDiskCache(directory: directory, byteLimit: 4_096)
+        let context = try #require(CGContext(data: nil, width: 64, height: 36, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        for index in 0..<80 {
+            context.setFillColor(CGColor(srgbRed: Double(index % 7) / 7, green: Double(index % 5) / 5, blue: 0.4, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 64, height: 36))
+            disk.store(try #require(context.makeImage()), for: url("limit-\(index)"))
+        }
+        disk.flush()
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey])
+        let bytes = try files.reduce(0) { $0 + (try $1.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) }
+        #expect(files.count < 80 && files.count > 0)
+        #expect(bytes <= 4_096 + 40 * 2_048, "Only writes since the last trim may exceed the limit")
+        #expect(disk.image(for: url("limit-79")) != nil, "The newest posters are kept")
     }
 
     private func makeSession() throws -> URLSession {

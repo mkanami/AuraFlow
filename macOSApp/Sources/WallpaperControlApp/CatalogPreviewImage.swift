@@ -4,7 +4,9 @@ import Foundation
 import ImageIO
 import SwiftUI
 
-private let catalogPreviewImageLoadLimiter = CatalogPreviewPermitPool(limit: 3)
+// Posters are small and most hosts serve them over one HTTP/2 connection, so
+// six at a time fill a screen of cards about twice as fast as three.
+private let catalogPreviewImageLoadLimiter = CatalogPreviewPermitPool(limit: 6)
 
 struct CatalogPreviewImage: View {
     let url: URL?
@@ -64,7 +66,10 @@ final class CatalogPreviewImageLoader: ObservableObject {
     private final class DecodedPreview: @unchecked Sendable {
         let image: NSImage
         let cost: Int
-        init(image: NSImage, cost: Int) { self.image = image; self.cost = cost }
+        let thumbnail: CGImage?
+        init(image: NSImage, cost: Int, thumbnail: CGImage? = nil) {
+            self.image = image; self.cost = cost; self.thumbnail = thumbnail
+        }
     }
 
     private static let cache: NSCache<NSURL, DecodedPreview> = {
@@ -75,15 +80,18 @@ final class CatalogPreviewImageLoader: ObservableObject {
     }()
     private var task: Task<Void, Never>?
     private let session: URLSession
+    private let diskCache: CatalogPosterDiskCache?
 
-    init(session: URLSession = .shared) {
+    init(session: URLSession = .shared, diskCache: CatalogPosterDiskCache? = .shared) {
         self.session = session
+        self.diskCache = diskCache
     }
 
     deinit { task?.cancel() }
 
-    static func clearCache() {
+    static func clearCache(disk: CatalogPosterDiskCache? = .shared) {
         cache.removeAllObjects()
+        disk?.removeAll()
     }
 
     func load(url: URL?, fallbackURL: URL? = nil, referer: URL?, priority: CatalogPreviewPriority = .visible) {
@@ -106,9 +114,10 @@ final class CatalogPreviewImageLoader: ObservableObject {
             image = nil
         }
 
-        let session = session
+        let session = session, diskCache = diskCache
         task = Task { [weak self] in
-            let decoded = await Self.sharedImage(url: url, referer: referer, session: session, priority: priority)
+            let decoded = await Self.sharedImage(url: url, referer: referer, session: session,
+                diskCache: diskCache, priority: priority)
             guard !Task.isCancelled, let decoded else { return }
             self?.image = decoded.image
         }
@@ -122,6 +131,7 @@ final class CatalogPreviewImageLoader: ObservableObject {
     private static var requests: [URL: ImageRequest] = [:]
 
     private static func sharedImage(url: URL, referer: URL?, session: URLSession,
+                                    diskCache: CatalogPosterDiskCache?,
                                     priority: CatalogPreviewPriority) async -> DecodedPreview? {
         if let cached = cache.object(forKey: url as NSURL) { return cached }
         let waiter = UUID()
@@ -133,7 +143,7 @@ final class CatalogPreviewImageLoader: ObservableObject {
                     requests[url] = existing
                     Task { await catalogPreviewImageLoadLimiter.promote(key: url.absoluteString, to: priority) }
                 } else {
-                    startRequest(url: url, referer: referer, session: session,
+                    startRequest(url: url, referer: referer, session: session, diskCache: diskCache,
                         priority: priority, waiter: waiter, continuation: continuation)
                 }
             }
@@ -154,10 +164,15 @@ final class CatalogPreviewImageLoader: ObservableObject {
     }
 
     private static func startRequest(url: URL, referer: URL?, session: URLSession,
-        priority: CatalogPreviewPriority, waiter: UUID,
+        diskCache: CatalogPosterDiskCache?, priority: CatalogPreviewPriority, waiter: UUID,
         continuation: CheckedContinuation<DecodedPreview?, Never>) {
         let generation = UUID()
         let fetch = Task.detached(priority: .utility) { () -> DecodedPreview? in
+            // A poster seen before needs neither the network nor a permit.
+            if !url.isFileURL, let thumbnail = diskCache?.image(for: url) {
+                return DecodedPreview(image: NSImage(cgImage: thumbnail, size: .zero),
+                    cost: max(thumbnail.width * thumbnail.height * 4, 1))
+            }
             do {
                 try await catalogPreviewImageLoadLimiter.acquire(priority: priority, key: url.absoluteString)
             } catch { return nil }
@@ -181,6 +196,7 @@ final class CatalogPreviewImageLoader: ObservableObject {
                     if let httpResponse = response as? HTTPURLResponse,
                        (200...299).contains(httpResponse.statusCode) {
                         decoded = Self.decodePreviewImage(data: data)
+                        if let thumbnail = decoded?.thumbnail { diskCache?.store(thumbnail, for: url) }
                     } else {
                         decoded = nil
                     }
@@ -221,7 +237,7 @@ final class CatalogPreviewImageLoader: ObservableObject {
             if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions) {
                 let image = NSImage(cgImage: cgImage, size: .zero)
                 let cost = max(cgImage.width * cgImage.height * 4, 1)
-                return DecodedPreview(image: image, cost: cost)
+                return DecodedPreview(image: image, cost: cost, thumbnail: cgImage)
             }
         }
 

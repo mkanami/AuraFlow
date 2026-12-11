@@ -123,7 +123,7 @@ struct CatalogPreviewPipelineTests {
     #expect(await resolver.enrichmentCancelled)
 }
 
-@Test func foregroundDownloadBlocksPreviewBodiesUntilLeaseEnds() async throws {
+@Test(.timeLimit(.minutes(1))) func previewBodiesStillLoadWhileAWallpaperDownloads() async throws {
     CatalogPreviewURLProtocol.configure(statusCode: 206, byteCount: 4_096)
     let session = previewTestSession()
     defer { session.invalidateAndCancel() }
@@ -135,16 +135,65 @@ struct CatalogPreviewPipelineTests {
         session: session,
         mediaPreparer: CatalogPreviewMediaPreparerStub()
     )
-    let wallpaper = previewPipelineWallpaper(id: "foreground-priority")
+    let wallpaper = previewPipelineWallpaper(id: "preview-during-download")
 
     let lease = await pipeline.beginForegroundDownload(for: wallpaper.id)
-    await pipeline.prefetch(wallpaper, priority: .selected)
-    try await Task.sleep(nanoseconds: 250_000_000)
-    #expect(CatalogPreviewURLProtocol.fullRequestCount == 0)
-
-    await pipeline.endForegroundDownload(lease)
-    _ = try await prepareAndAwaitReady(pipeline, wallpaper: wallpaper)
+    let readyURL = try await prepareAndAwaitReady(pipeline, wallpaper: wallpaper)
+    #expect(readyURL != nil, "The preview on screen must not wait for the download")
     #expect(CatalogPreviewURLProtocol.fullRequestCount == 1)
+    await pipeline.endForegroundDownload(lease)
+}
+
+@Test(.timeLimit(.minutes(1))) func moeWallsQuickSampleStillPlaysWhileTheWallpaperDownloads() async throws {
+    CatalogPreviewURLProtocol.configure(statusCode: 206, byteCount: 4_096)
+    let session = previewTestSession()
+    defer { session.invalidateAndCancel() }
+    let directory = previewTestDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let pipeline = CatalogPreviewPipeline(
+        resolver: nil,
+        mediaResolver: MoeWallsSampleMediaResolver(),
+        catalogDirectoryURL: directory,
+        session: session,
+        mediaPreparer: CatalogPreviewMediaPreparerStub()
+    )
+    let wallpaper = CatalogWallpaper(
+        id: "moewalls-downloading", title: "Downloading", category: "Anime", attribution: "MoeWalls",
+        previewImageURL: nil, sourcePageURL: URL(string: "https://moewalls.com/anime/downloading/"), sources: []
+    )
+
+    let lease = await pipeline.beginForegroundDownload(for: wallpaper.id)
+    let readyURL = try await awaitReadyURL(await pipeline.events(for: wallpaper))
+    #expect(readyURL != nil)
+    #expect(CatalogPreviewURLProtocol.requestedRanges == ["bytes=0-2097151"], "Only a small sample shares the network")
+    await pipeline.endForegroundDownload(lease)
+}
+
+@Test(.timeLimit(.minutes(1))) func startingADownloadKeepsTheSelectedPreviewAndDropsCardLookups() async throws {
+    let directory = previewTestDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let resolver = CatalogDownloadOverlapResolver()
+    let pipeline = CatalogPreviewPipeline(
+        resolver: nil,
+        mediaResolver: resolver,
+        catalogDirectoryURL: directory,
+        mediaPreparer: CatalogPreviewMediaPreparerStub()
+    )
+    for index in 0..<3 {
+        await pipeline.prefetchMetadata(previewPipelineWallpaper(id: "background-\(index)"), priority: .visible)
+    }
+    let selected = previewPipelineWallpaper(id: "selected-preview")
+    let stream = await pipeline.events(for: selected)
+    try await waitUntil { await resolver.activeBackgroundCount == 3 }
+    try await waitUntil { await resolver.selectedIsResolving }
+
+    let lease = await pipeline.beginForegroundDownload(for: "downloading-wallpaper")
+    try await waitUntil { await resolver.cancelledBackgroundCount == 3 }
+    await resolver.releaseSelected()
+    let directURL = try await firstDirectURL(stream)
+    #expect(directURL == selected.sources.first?.url)
+    #expect(await resolver.selectedWasCancelled == false)
+    await pipeline.endForegroundDownload(lease)
 }
 
 @Test func selectedPreviewPreemptsActiveViewportMetadata() async throws {
@@ -600,6 +649,35 @@ private actor CatalogPreemptibleMediaResolver: WallpaperCatalogMediaResolving {
             didResolveSelected = true
         }
         return resolvedTestMedia(for: wallpaper)
+    }
+}
+
+private actor CatalogDownloadOverlapResolver: WallpaperCatalogMediaResolving {
+    private(set) var activeBackgroundCount = 0
+    private(set) var cancelledBackgroundCount = 0
+    private(set) var selectedIsResolving = false
+    private(set) var selectedWasCancelled = false
+    private var gate: CheckedContinuation<Void, Never>?
+
+    func resolveMedia(for wallpaper: CatalogWallpaper) async throws -> CatalogResolvedMedia {
+        if wallpaper.id.hasPrefix("background-") {
+            activeBackgroundCount += 1
+            do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch {
+                activeBackgroundCount -= 1
+                cancelledBackgroundCount += 1
+                throw error
+            }
+        } else {
+            selectedIsResolving = true
+            await withCheckedContinuation { gate = $0 }
+            if Task.isCancelled { selectedWasCancelled = true; throw CancellationError() }
+        }
+        return resolvedTestMedia(for: wallpaper)
+    }
+
+    func releaseSelected() {
+        gate?.resume()
+        gate = nil
     }
 }
 

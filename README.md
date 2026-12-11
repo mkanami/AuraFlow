@@ -260,9 +260,12 @@ only after you select **Download**. Saved files appear under **Downloaded
 Wallpapers** and are reused on the next launch. Downloads show progress and can
 be cancelled without changing the current wallpaper.
 
-Foreground downloads take priority over preview traffic. The active card pauses
-its preview while the original file is transferred, then resumes without
-affecting a wallpaper already running on the Desktop.
+The preview keeps playing while a wallpaper downloads, and a preview opened
+during a download still starts. Previews are small files or a 2 MB sample, so
+the download keeps nearly its full speed; lookups for other cards wait until it
+finishes. Card posters load six at a time and are kept on disk as small
+thumbnails, so the catalog shows them at once the next time. **Clear Cache & Downloads**
+removes them.
 
 ## Compatibility
 

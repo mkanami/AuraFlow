@@ -289,10 +289,11 @@ actor CatalogPreviewPipeline {
         await mediaResolver?.invalidateResolvedMedia(for: wallpaper)
     }
 
+    /// The preview on screen keeps loading and playing: it is a small file
+    /// next to the wallpaper. Lookups for other cards wait for the download.
     func beginForegroundDownload(for wallpaperID: String) async -> CatalogForegroundDownloadLease {
         let lease = await transferCoordinator.beginForegroundDownload()
-        let cancelledCount = jobs.count
-        cancelPreviewJobs(preservingMetadataFor: wallpaperID)
+        let cancelledCount = cancelBackgroundJobs(preservingMetadataFor: wallpaperID)
         metadataEnrichmentTasks.values.forEach { $0.task.cancel() }
         metadataEnrichmentTasks.removeAll()
         transferLogger.info("stage=foreground-priority cancelled_background_tasks=\(cancelledCount)")
@@ -470,17 +471,11 @@ actor CatalogPreviewPipeline {
                 return
             }
 
-            guard await transferCoordinator.permitsBackgroundMedia() else {
-                jobs[wallpaper.id] = nil
-                return
-            }
-
             guard let candidate = media.previewSources.first else {
                 throw URLError(.resourceUnavailable)
             }
 
-            if Self.shouldPrepareQuickSample(candidate, wallpaper: wallpaper),
-               let selectedLease = await transferCoordinator.beginSelectedPreview() {
+            if Self.shouldPrepareQuickSample(candidate, wallpaper: wallpaper) {
                 do {
                     let cachedURL = try await prepareQuickSample(
                         candidate,
@@ -488,7 +483,6 @@ actor CatalogPreviewPipeline {
                         referer: wallpaper.sourcePageURL,
                         token: token
                     )
-                    await transferCoordinator.endSelectedPreview(selectedLease)
                     try finishReady(cachedURL, wallpaperID: wallpaper.id, token: token)
                     let milliseconds = Int(Date().timeIntervalSince(startedAt) * 1_000)
                     logger.info(
@@ -496,10 +490,8 @@ actor CatalogPreviewPipeline {
                     )
                     return
                 } catch is CancellationError {
-                    await transferCoordinator.endSelectedPreview(selectedLease)
                     throw CancellationError()
                 } catch {
-                    await transferCoordinator.endSelectedPreview(selectedLease)
                     try ensureCurrentJob(wallpaper.id, token: token)
                     logger.notice(
                         "provider=\(wallpaper.attribution, privacy: .public) stage=sample-fallback reason=\(Self.errorCategory(error), privacy: .public)"
@@ -529,14 +521,7 @@ actor CatalogPreviewPipeline {
         token: UUID
     ) async {
         let startedAt = Date()
-        guard let selectedLease = await transferCoordinator.beginSelectedPreview() else {
-            if jobs[wallpaper.id]?.token == token { jobs[wallpaper.id] = nil }
-            return
-        }
         do {
-            guard await transferCoordinator.permitsBackgroundMedia() else {
-                throw CancellationError()
-            }
             let media = try await resolvedMedia(for: wallpaper, priority: .selected)
             var seen = Set<String>()
             var lastError: Error?
@@ -551,7 +536,6 @@ actor CatalogPreviewPipeline {
                         token: token
                     )
                     try finishReady(cachedURL, wallpaperID: wallpaper.id, token: token)
-                    await transferCoordinator.endSelectedPreview(selectedLease)
                     let elapsed = Int(Date().timeIntervalSince(startedAt) * 1_000)
                     logger.info("provider=\(wallpaper.attribution, privacy: .public) stage=ready elapsed_ms=\(elapsed)")
                     return
@@ -563,10 +547,8 @@ actor CatalogPreviewPipeline {
             }
             throw lastError ?? URLError(.resourceUnavailable)
         } catch is CancellationError {
-            await transferCoordinator.endSelectedPreview(selectedLease)
             if jobs[wallpaper.id]?.token == token { jobs[wallpaper.id] = nil }
         } catch {
-            await transferCoordinator.endSelectedPreview(selectedLease)
             guard jobs[wallpaper.id]?.token == token else { return }
             jobs[wallpaper.id] = nil
             failures[wallpaper.id] = Date()
@@ -657,9 +639,6 @@ actor CatalogPreviewPipeline {
         token: UUID
     ) async throws -> URL {
         try ensureCurrentJob(wallpaperID, token: token)
-        guard await transferCoordinator.permitsBackgroundMedia() else {
-            throw CancellationError()
-        }
         setState(.downloading, wallpaperID: wallpaperID, token: token)
         try await downloadPermits.acquire(priority: priority, key: wallpaperID)
         let downloadedURL: URL
@@ -680,9 +659,6 @@ actor CatalogPreviewPipeline {
         var preparedURL = downloadedURL
         let sourceExtension = candidate.url.pathExtension.lowercased()
         if sourceExtension == "webm" || sourceExtension == "mkv" {
-            guard await transferCoordinator.permitsBackgroundMedia() else {
-                throw CancellationError()
-            }
             setState(.preparing, wallpaperID: wallpaperID, token: token)
             try await conversionPermits.acquire(
                 priority: currentPriority(for: wallpaperID, fallback: priority),
@@ -737,14 +713,18 @@ actor CatalogPreviewPipeline {
         logger.info("stage=selected-preempt cancelled_metadata=\(backgroundIDs.count)")
     }
 
-    private func cancelPreviewJobs(preservingMetadataFor wallpaperID: String) {
-        for job in jobs.values { job.task?.cancel() }
-        jobs.removeAll()
-        let staleMetadataIDs = metadataResolutionTasks.keys.filter { $0 != wallpaperID }
+    private func cancelBackgroundJobs(preservingMetadataFor wallpaperID: String) -> Int {
+        let backgroundIDs = jobs.compactMap { id, job in job.priority < .selected ? id : nil }
+        for id in backgroundIDs {
+            jobs[id]?.task?.cancel()
+            jobs[id] = nil
+        }
+        let staleMetadataIDs = metadataResolutionTasks.keys.filter { $0 != wallpaperID && jobs[$0] == nil }
         for id in staleMetadataIDs {
             metadataResolutionTasks[id]?.cancel()
             metadataResolutionTasks[id] = nil
         }
+        return backgroundIDs.count
     }
 
     private func publishDirectURL(_ url: URL, wallpaperID: String, token: UUID) {
@@ -776,9 +756,6 @@ actor CatalogPreviewPipeline {
         token: UUID
     ) async throws -> URL {
         try ensureCurrentJob(wallpaperID, token: token)
-        guard await transferCoordinator.permitsBackgroundMedia() else {
-            throw CancellationError()
-        }
         setState(.downloading, wallpaperID: wallpaperID, token: token)
         try await downloadPermits.acquire(priority: .selected, key: wallpaperID)
         let sampleURL: URL
@@ -792,9 +769,6 @@ actor CatalogPreviewPipeline {
         defer { try? FileManager.default.removeItem(at: sampleURL) }
 
         try ensureCurrentJob(wallpaperID, token: token)
-        guard await transferCoordinator.permitsBackgroundMedia() else {
-            throw CancellationError()
-        }
         setState(.preparing, wallpaperID: wallpaperID, token: token)
         try await conversionPermits.acquire(priority: .selected, key: wallpaperID)
         let preparedURL: URL
