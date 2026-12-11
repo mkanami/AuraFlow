@@ -41,8 +41,8 @@ struct WallpaperEffectsPreview<Content: View>: NSViewRepresentable {
         func attach(_ view: WallpaperEffectsView, activity: PreviewRenderingActivity) {
             guard self.activity !== activity else { return }
             self.activity = activity
-            view.setPreviewInteractionActive(activity.isSuspended)
-            subscription = activity.changes.sink { [weak view] active in
+            view.setPreviewInteractionActive(activity.freezesEffects)
+            subscription = activity.effectsChanges.sink { [weak view] active in
                 view?.setPreviewInteractionActive(active)
             }
         }

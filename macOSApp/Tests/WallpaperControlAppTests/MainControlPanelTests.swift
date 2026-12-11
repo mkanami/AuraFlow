@@ -10,7 +10,7 @@ struct MainControlPanelTests {
         let activity = WindowInteractionActivity()
         var starts = 0
         var ends = 0
-        activity.onStart = { starts += 1 }
+        activity.onStart = { _ in starts += 1 }
         activity.onEnd = { ends += 1 }
         activity.begin()
         for _ in 0..<500 {

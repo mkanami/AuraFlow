@@ -5945,8 +5945,15 @@ final class AppViewModel: ObservableObject {
         previewRenderingActivity.set(.windowDrag, active: true)
     }
 
+    /// Resizing or zooming pauses the video like a drag, but the effects keep
+    /// following the window's size instead of holding the old size's frame.
+    func suspendPreviewRenderingForWindowInteraction(resizing: Bool) {
+        previewRenderingActivity.set(resizing ? .windowResize : .windowDrag, active: true)
+    }
+
     func resumePreviewRenderingAfterWindowDrag() {
         previewRenderingActivity.set(.windowDrag, active: false)
+        previewRenderingActivity.set(.windowResize, active: false)
     }
 
     private func startFromAutostartIfNeeded(using status: ControlStatus) async {

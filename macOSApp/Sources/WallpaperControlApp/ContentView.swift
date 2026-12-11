@@ -335,7 +335,7 @@ struct ContentView: View {
         .overlay(
             WindowAccessor(
                 window: $window,
-                onInteractionStart: beginWindowDrag,
+                onInteractionStart: beginWindowInteraction(resizing:),
                 onInteractionEnd: endWindowDrag
             )
             .allowsHitTesting(false)
@@ -412,7 +412,7 @@ struct ContentView: View {
                 window: window,
                 onDragStateChange: { dragging in
                     if dragging {
-                        beginWindowDrag()
+                        beginWindowInteraction(resizing: false)
                     } else {
                         endWindowDrag()
                     }
@@ -2901,7 +2901,7 @@ private struct AuraNotificationBanner: View {
 @MainActor
 struct WindowAccessor: NSViewRepresentable {
     @Binding var window: NSWindow?
-    var onInteractionStart: () -> Void = {}
+    var onInteractionStart: (_ resizing: Bool) -> Void = { _ in }
     var onInteractionEnd: () -> Void = {}
 
     func makeCoordinator() -> Coordinator {
@@ -2961,7 +2961,7 @@ struct WindowAccessor: NSViewRepresentable {
         @MainActor
         func attachIfNeeded(
             _ window: NSWindow,
-            onInteractionStart: @escaping () -> Void,
+            onInteractionStart: @escaping (_ resizing: Bool) -> Void,
             onInteractionEnd: @escaping () -> Void
         ) {
             interaction.onStart = onInteractionStart
@@ -3057,8 +3057,8 @@ private extension ContentView {
         return 24
     }
 
-    func beginWindowDrag() {
-        viewModel.suspendPreviewRenderingForWindowDrag()
+    func beginWindowInteraction(resizing: Bool) {
+        viewModel.suspendPreviewRenderingForWindowInteraction(resizing: resizing)
     }
 
     func endWindowDrag() {

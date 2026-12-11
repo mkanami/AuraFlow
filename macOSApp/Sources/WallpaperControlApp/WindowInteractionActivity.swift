@@ -8,7 +8,8 @@ final class WindowInteractionActivity {
     private var isResizing = false
     private var lastMovement: TimeInterval = 0
     private var timer: WindowInteractionTimerLifetime?
-    var onStart: () -> Void = {}
+    /// Whether the window changes size, which the effects preview must follow.
+    var onStart: (_ resizing: Bool) -> Void = { _ in }
     var onEnd: () -> Void = {}
 
     func begin(resizing: Bool = false) {
@@ -16,7 +17,7 @@ final class WindowInteractionActivity {
         lastMovement = ProcessInfo.processInfo.systemUptime
         guard !isActive else { return }
         isActive = true
-        onStart()
+        onStart(isResizing)
     }
 
     func moved() {
