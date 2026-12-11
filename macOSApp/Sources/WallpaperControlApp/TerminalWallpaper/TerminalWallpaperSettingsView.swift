@@ -199,7 +199,7 @@ struct TerminalWallpaperSettingsView: View {
                 .allowsHitTesting(false)
         )
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .shadow(color: Color.black.opacity(0.30), radius: 14, x: 0, y: 8)
+        .background(AuraPanelShadow(cornerRadius: 18, opacity: 0.30, radius: 14, y: 8))
         .environment(\.colorScheme, .dark)
         .disclosureGroupStyle(TerminalWallpaperDisclosureStyle())
         .onAppear { searchText = viewModel.catalogSearch }

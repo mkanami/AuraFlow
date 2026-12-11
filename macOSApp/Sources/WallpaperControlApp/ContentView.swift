@@ -778,7 +778,7 @@ struct SettingsPopupCard: View {
                 .stroke(Color.white.opacity(0.14), lineWidth: 1.0)
         )
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .shadow(color: Color.black.opacity(0.30), radius: 14, x: 0, y: 8)
+        .background(AuraPanelShadow(cornerRadius: 18, opacity: 0.30, radius: 14, y: 8))
         .environment(\.colorScheme, adaptiveGlassAppearance.centerTextTone.glassColorScheme)
     }
 
@@ -1229,7 +1229,7 @@ struct MonitoringPopupCard: View {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .stroke(Color.white.opacity(0.14), lineWidth: 1.0)
         )
-        .shadow(color: Color.black.opacity(0.30), radius: 14, x: 0, y: 8)
+        .background(AuraPanelShadow(cornerRadius: 18, opacity: 0.30, radius: 14, y: 8))
         .environment(\.colorScheme, adaptiveGlassAppearance.centerTextTone.glassColorScheme)
     }
 }
@@ -1334,7 +1334,7 @@ struct DownloadedWallpapersCard: View {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .stroke(Color.white.opacity(0.14), lineWidth: 1.0)
         )
-        .shadow(color: Color.black.opacity(0.30), radius: 14, x: 0, y: 8)
+        .background(AuraPanelShadow(cornerRadius: 18, opacity: 0.30, radius: 14, y: 8))
         .environment(\.colorScheme, adaptiveGlassAppearance.centerTextTone.glassColorScheme)
     }
 }
@@ -1510,7 +1510,7 @@ struct WallpaperCatalogView: View {
                 .stroke(Color.white.opacity(0.14), lineWidth: 1.0)
         }
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .shadow(color: Color.black.opacity(0.26), radius: 12, x: 0, y: 7)
+        .background(AuraPanelShadow(cornerRadius: 14, opacity: 0.26, radius: 12, y: 7))
         .environment(\.colorScheme, adaptiveGlassAppearance.bottomTextTone.glassColorScheme)
     }
 

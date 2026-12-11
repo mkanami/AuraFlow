@@ -168,10 +168,7 @@ struct AuraLegacySpeedSlider: View {
             ZStack(alignment: .leading) {
                 AuraLegacySliderDashes(tone: textTone ?? adaptiveGlassAppearance.topTextTone,
                     isEmphasized: isEmphasized)
-                    .mask(
-                        Capsule()
-                            .frame(height: trackHeight)
-                    )
+                    .equatable()
                     .frame(height: trackHeight)
 
                 Group {
@@ -190,7 +187,8 @@ struct AuraLegacySpeedSlider: View {
                     #endif
                 }
                 .frame(width: knobSize.width, height: knobSize.height)
-                .shadow(color: Color.black.opacity(isEmphasized ? 0.34 : 0.20), radius: isEmphasized ? 3 : 2, x: 0, y: 1)
+                .background(AuraPanelShadow(cornerRadius: knobSize.width * 0.5, opacity: isEmphasized ? 0.34 : 0.20,
+                    radius: isEmphasized ? 3 : 2, y: 1, fixedSize: knobSize))
                 .overlay {
                     if isEmphasized {
                         knobShape.strokeBorder(Color.white.opacity(0.55), lineWidth: 0.6).padding(1)
@@ -242,31 +240,42 @@ struct AuraLegacySpeedSlider: View {
     }
 }
 
-private struct AuraLegacySliderDashes: View {
+/// All dashes in one drawing. A view per dash gave every slider 130 layers with
+/// a blurred shadow each, which the display had to blur again while scrolling.
+struct AuraLegacySliderDashes: View, Equatable {
     let tone: AdaptiveTextTone
     var isEmphasized = false
 
-    var body: some View {
-        GeometryReader { proxy in
-            let dashWidth: CGFloat = isEmphasized ? 1.4 : 1
-            let dashCount = max(38, Int(proxy.size.width / 4.2))
-            let dashHeight = max(proxy.size.height + 4, 8)
-            let spacing = max(
-                (proxy.size.width - (CGFloat(dashCount) * dashWidth)) / CGFloat(max(dashCount - 1, 1)),
-                1
-            )
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.tone == rhs.tone && lhs.isEmphasized == rhs.isEmphasized
+    }
 
-            HStack(spacing: spacing) {
-                ForEach(0..<dashCount, id: \.self) { _ in
-                    Capsule()
-                        .fill(tone.primaryTextColor.opacity(isEmphasized ? 0.64 : 0.28))
-                        .frame(width: dashWidth, height: dashHeight)
-                }
+    var body: some View {
+        Canvas { context, size in
+            context.clip(to: Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2))
+            if isEmphasized {
+                context.addFilter(.shadow(color: tone.contrastSurfaceColor.opacity(0.75), radius: 0.8))
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-            .shadow(color: tone.contrastSurfaceColor.opacity(isEmphasized ? 0.75 : 0),
-                radius: isEmphasized ? 0.8 : 0, x: 0, y: 0)
+            context.fill(Self.path(in: size, isEmphasized: isEmphasized),
+                with: .color(tone.primaryTextColor.opacity(isEmphasized ? 0.64 : 0.28)))
         }
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    static func path(in size: CGSize, isEmphasized: Bool) -> Path {
+        let width: CGFloat = isEmphasized ? 1.5 : 1
+        let count = max(38, Int(size.width / 4.2))
+        let height = max(size.height + 4, 8)
+        let spacing = max((size.width - CGFloat(count) * width) / CGFloat(max(count - 1, 1)), 1)
+        let start = (size.width - CGFloat(count) * width - CGFloat(count - 1) * spacing) / 2
+        return Path { path in
+            for index in 0..<count {
+                // On half points every dash is crisp on a Retina display.
+                let x = ((start + CGFloat(index) * (width + spacing)) * 2).rounded() / 2
+                path.addRoundedRect(in: CGRect(x: x, y: (size.height - height) / 2, width: width, height: height),
+                    cornerSize: CGSize(width: width / 2, height: width / 2))
+            }
+        }
     }
 }

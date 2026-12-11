@@ -73,7 +73,7 @@ struct ControlPanel: View {
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
             .stroke(Color.white.opacity(0.14), lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .shadow(color: Color.black.opacity(0.18), radius: 4, x: 0, y: 2)
+        .background(AuraPanelShadow(cornerRadius: 14, opacity: 0.18, radius: 4, y: 2))
         .environment(\.colorScheme, .dark)
         .environment(\.mainControlButtonHeight, buttonHeight)
     }
