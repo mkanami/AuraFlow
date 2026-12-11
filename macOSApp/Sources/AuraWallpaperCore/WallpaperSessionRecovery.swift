@@ -60,7 +60,7 @@ public final class WallpaperSessionRecovery {
             // The store is observed by WallpaperAgent. Keep a live owner in
             // place: restarting it can race an automatic lock and turn the
             // secure surface black. Only launch it when it is absent.
-            try AerialProviderController.prewarmLockScreenProvider(
+            try AerialProviderController.live.prewarmLockScreenProvider(
                 shouldProceed: { sessionIsLocked() == false && !live() }
             )
         }

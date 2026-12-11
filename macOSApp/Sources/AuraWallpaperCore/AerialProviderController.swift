@@ -6,20 +6,52 @@ internal enum AerialLockScreenOperationAbort: Error {
     case storeChanged
 }
 
-internal final class AerialProviderController {
-    internal typealias ConditionalSystemAction =
-        (_ shouldProceed: () -> Bool) throws -> Void
+/// Restarts or warms Apple's wallpaper runtime: WallpaperAgent, which owns
+/// Index.plist, and the WallpaperAerialsExtension provider it hosts.
+///
+/// launchd, not WallpaperAgent, is the provider's parent. Stopping the owner
+/// therefore does not stop the provider, and an orphaned provider can keep
+/// the previous Aerial asset in memory.
+internal struct AerialProviderController {
+    /// Every system call the controller makes; tests replace all of them.
+    struct System {
+        var processes: ProcessTable
+        /// True while the process exists, including another user's process.
+        var isRunning: (pid_t) -> Bool
+        var run: (_ executable: String, _ arguments: [String]) -> Void
+        var now: () -> Date
+        var sleep: (TimeInterval) -> Void
 
-    internal static func refreshWallpaperProcesses(
-        shouldProceed: () -> Bool
-    ) throws {
-        try refreshWallpaperProcesses(shouldProceed: shouldProceed, run: runProcess)
+        static var live: Self {
+            Self(
+                processes: .live,
+                isRunning: { Darwin.kill($0, 0) == 0 || errno == EPERM },
+                run: AerialProviderController.runProcess,
+                now: Date.init,
+                sleep: Thread.sleep(forTimeInterval:)
+            )
+        }
     }
 
-    internal static func refreshWallpaperProcesses(
-        shouldProceed: () -> Bool,
-        run: (String, [String]) -> Void
-    ) throws {
+    var system: System
+
+    static var live: Self { Self(system: .live) }
+
+    /// Running WallpaperAgent processes.
+    func ownerIDs() -> Set<pid_t> {
+        system.processes.processIDs(
+            named: WallpaperPlatformConstants.wallpaperAgentProcessName
+        )
+    }
+
+    /// Running WallpaperAerialsExtension processes.
+    func providerIDs() -> Set<pid_t> {
+        system.processes.processIDs(
+            named: WallpaperPlatformConstants.aerialExtensionProcessName
+        )
+    }
+
+    func refreshWallpaperProcesses(shouldProceed: () -> Bool) throws {
         for (executable, arguments) in [
             (
                 "/usr/bin/pkill",
@@ -34,7 +66,7 @@ internal final class AerialProviderController {
             guard shouldProceed() else {
                 throw AerialLockScreenOperationAbort.sessionChanged
             }
-            run(executable, arguments)
+            system.run(executable, arguments)
         }
     }
 
@@ -44,48 +76,21 @@ internal final class AerialProviderController {
     /// before asking NSWorkspace to select the user's latest image. Restarting
     /// Dock here produces a grey Desktop flash, while restarting every Aerial
     /// helper is unnecessary once the original asset is already back on disk.
-    internal static func refreshDesktopWallpaperProvider(
+    func refreshDesktopWallpaperProvider(
         prepareForLaunch: () throws -> Void,
         shouldProceed: () -> Bool
     ) throws {
-        guard shouldProceed() else {
-            throw AerialLockScreenOperationAbort.sessionChanged
-        }
-        let previousProviderPIDs = processIdentifiers(
-            named: WallpaperPlatformConstants.aerialExtensionProcessName
-        )
-        let previousOwnerPIDs = processIdentifiers(
-            named: WallpaperPlatformConstants.wallpaperAgentProcessName
-        )
-
-        runProcess(
-            "/usr/bin/killall",
-            [WallpaperPlatformConstants.wallpaperAgentProcessName]
-        )
-        guard shouldProceed() else {
-            throw AerialLockScreenOperationAbort.sessionChanged
-        }
-        guard waitForProcessesToExit(
-            previousProviderPIDs.union(previousOwnerPIDs),
-            timeout: 2.0
-        ) else {
-            throw AerialLockScreenInstallerError
-                .aerialProviderRestartFailed
-        }
+        try stopRuntime(shouldProceed: shouldProceed)
         // The old WallpaperAgent can rewrite Index.plist while exiting. The
         // caller therefore commits the complete Files-backed image route only
-        // after every old owner/provider process is gone and before the new
-        // owner is launched.
+        // after the old owner is gone and before the new owner is launched.
         try prepareForLaunch()
         guard shouldProceed() else {
             throw AerialLockScreenOperationAbort.sessionChanged
         }
-        runProcess(
+        system.run(
             "/usr/bin/open",
-            [
-                "-gja",
-                WallpaperPlatformConstants.wallpaperAgentApplicationPath,
-            ]
+            ["-gja", WallpaperPlatformConstants.wallpaperAgentApplicationPath]
         )
         // `open` is the handoff point. WallpaperAgent and its ExtensionKit
         // provider continue registering asynchronously; waiting here for a
@@ -94,81 +99,21 @@ internal final class AerialProviderController {
         // bounded repair if macOS is still draining the old process.
     }
 
-    private static func waitForProcessesToExit(
-        _ processIDs: Set<Int32>,
-        timeout: TimeInterval
-    ) -> Bool {
-        guard !processIDs.isEmpty else { return true }
-        let deadline = Date().addingTimeInterval(timeout)
-        repeat {
-            let liveProcessIDs = processIDs.filter { processID in
-                Darwin.kill(processID, 0) == 0 || errno == EPERM
-            }
-            if liveProcessIDs.isEmpty {
-                return true
-            }
-            Thread.sleep(forTimeInterval: 0.05)
-        } while Date() < deadline
-        return false
-    }
-
-    internal static func refreshLockScreenProvider(
-        shouldProceed: () -> Bool
-    ) throws {
-        guard shouldProceed() else {
-            throw AerialLockScreenOperationAbort.sessionChanged
-        }
-        let previousProviderPIDs = processIdentifiers(
-            named: WallpaperPlatformConstants.aerialExtensionProcessName
-        )
-        let previousOwnerPIDs = processIdentifiers(
-            named: WallpaperPlatformConstants.wallpaperAgentProcessName
-        )
-        guard shouldProceed() else {
-            throw AerialLockScreenOperationAbort.sessionChanged
-        }
-
+    func refreshLockScreenProvider(shouldProceed: () -> Bool) throws {
         // Restart the owner, not the extension by itself. ExtensionKit does
         // not reliably relaunch an orphaned provider on the next lock, which
         // produces a black screen. WallpaperAgent immediately creates a fresh
         // provider with a new state machine.
-        runProcess(
-            "/usr/bin/killall",
-            [WallpaperPlatformConstants.wallpaperAgentProcessName]
-        )
-        // Stop the owner first, then drain the old process before touching the
-        // provider. Waiting for a *new* owner here was the slow path: it could
-        // consume five seconds while the stale provider was still alive.
-        guard waitForProcessesToExit(
-            previousOwnerPIDs,
-            timeout: 2.0
-        ) else {
-            throw AerialLockScreenInstallerError
-                .aerialProviderRestartFailed
-        }
-
-        guard shouldProceed() else {
-            throw AerialLockScreenOperationAbort.sessionChanged
-        }
-        runProcess(
-            "/usr/bin/pkill",
-            ["-x", WallpaperPlatformConstants.aerialExtensionProcessName]
-        )
-        _ = waitForProcessesToExit(previousProviderPIDs, timeout: 1.0)
-
-        runProcess(
+        let (owners, providers) = try stopRuntime(shouldProceed: shouldProceed)
+        system.run(
             "/usr/bin/open",
-            [
-                "-gja",
-                WallpaperPlatformConstants.wallpaperAgentApplicationPath,
-            ]
+            ["-gja", WallpaperPlatformConstants.wallpaperAgentApplicationPath]
         )
-        guard waitForFreshWallpaperRuntime(
-            excludingProviders: previousProviderPIDs,
-            excludingOwners: previousOwnerPIDs
+        guard waitForFreshRuntime(
+            excludingOwners: owners,
+            excludingProviders: providers
         ) else {
-            throw AerialLockScreenInstallerError
-                .aerialProviderRestartFailed
+            throw AerialLockScreenInstallerError.aerialProviderRestartFailed
         }
     }
 
@@ -177,75 +122,98 @@ internal final class AerialProviderController {
     /// untouched. The lock handoff also keeps the existing provider alive;
     /// the route promotion is written directly to the store before loginwindow
     /// resolves the secure Lock Screen.
-    internal static func prewarmLockScreenProvider(
-        shouldProceed: () -> Bool
-    ) throws {
+    func prewarmLockScreenProvider(shouldProceed: () -> Bool) throws {
         guard shouldProceed() else {
             throw AerialLockScreenOperationAbort.sessionChanged
         }
+        guard !isRuntimeRunning() else { return }
 
-        let currentProviderPIDs = processIdentifiers(
-            named: WallpaperPlatformConstants.aerialExtensionProcessName
-        )
-        if !currentProviderPIDs.isEmpty
-            || !processIdentifiers(
-                named: WallpaperPlatformConstants.wallpaperAgentProcessName
-            ).isEmpty {
-            return
-        }
-
-        runProcess(
+        system.run(
             "/usr/bin/open",
-            [
-                "-gja",
-                WallpaperPlatformConstants.wallpaperAgentApplicationPath,
-            ]
+            ["-gja", WallpaperPlatformConstants.wallpaperAgentApplicationPath]
         )
-        guard waitForWallpaperRuntime() else {
-            throw AerialLockScreenInstallerError
-                .aerialProviderRestartFailed
+        guard poll(timeout: 5, interval: 0.1, until: isRuntimeRunning) else {
+            throw AerialLockScreenInstallerError.aerialProviderRestartFailed
         }
     }
 
-    internal static func waitForFreshWallpaperRuntime(
-        excludingProviders previousProviderPIDs: Set<Int32>,
-        excludingOwners previousOwnerPIDs: Set<Int32>
+    /// Stops WallpaperAgent, then the provider it hosted, and returns the
+    /// stopped processes.
+    ///
+    /// The owner writes its cached Index.plist on the way out, so its exit is
+    /// required. The provider does not write the store, but it can outlive
+    /// the owner and keep the previous asset. It is stopped explicitly and
+    /// gets a bounded drain that never fails the caller.
+    @discardableResult
+    private func stopRuntime(
+        shouldProceed: () -> Bool
+    ) throws -> (owners: Set<pid_t>, providers: Set<pid_t>) {
+        guard shouldProceed() else {
+            throw AerialLockScreenOperationAbort.sessionChanged
+        }
+        let providers = providerIDs()
+        let owners = ownerIDs()
+        guard shouldProceed() else {
+            throw AerialLockScreenOperationAbort.sessionChanged
+        }
+        system.run(
+            "/usr/bin/killall",
+            [WallpaperPlatformConstants.wallpaperAgentProcessName]
+        )
+        // Drain the old owner before touching the provider. Waiting for a
+        // *new* owner here was the slow path: it could consume five seconds
+        // while the stale provider was still alive.
+        guard waitForExit(owners, timeout: 2) else {
+            throw AerialLockScreenInstallerError.aerialProviderRestartFailed
+        }
+        guard shouldProceed() else {
+            throw AerialLockScreenOperationAbort.sessionChanged
+        }
+        system.run(
+            "/usr/bin/pkill",
+            ["-x", WallpaperPlatformConstants.aerialExtensionProcessName]
+        )
+        _ = waitForExit(providers, timeout: 1)
+        return (owners, providers)
+    }
+
+    private func isRuntimeRunning() -> Bool {
+        !providerIDs().isEmpty || !ownerIDs().isEmpty
+    }
+
+    private func waitForFreshRuntime(
+        excludingOwners owners: Set<pid_t>,
+        excludingProviders providers: Set<pid_t>
     ) -> Bool {
-        let deadline = Date().addingTimeInterval(5.0)
-        while Date() < deadline {
-            let currentProviderPIDs = processIdentifiers(
-                named: WallpaperPlatformConstants.aerialExtensionProcessName
-            )
-            if !currentProviderPIDs.isEmpty,
-               currentProviderPIDs.isDisjoint(with: previousProviderPIDs) {
+        poll(timeout: 5, interval: 0.1) {
+            let currentProviders = providerIDs()
+            if !currentProviders.isEmpty,
+               currentProviders.isDisjoint(with: providers) {
                 return true
             }
-            let currentOwnerPIDs = processIdentifiers(
-                named: WallpaperPlatformConstants.wallpaperAgentProcessName
-            )
-            if !currentOwnerPIDs.isEmpty,
-               currentOwnerPIDs.isDisjoint(with: previousOwnerPIDs) {
-                return true
-            }
-            Thread.sleep(forTimeInterval: 0.1)
+            let currentOwners = ownerIDs()
+            return !currentOwners.isEmpty && currentOwners.isDisjoint(with: owners)
         }
-        return false
     }
 
-    internal static func waitForWallpaperRuntime() -> Bool {
-        let deadline = Date().addingTimeInterval(5.0)
-        while Date() < deadline {
-            if !processIdentifiers(
-                named: WallpaperPlatformConstants.aerialExtensionProcessName
-            ).isEmpty
-                || !processIdentifiers(
-                    named: WallpaperPlatformConstants.wallpaperAgentProcessName
-                ).isEmpty {
-                return true
-            }
-            Thread.sleep(forTimeInterval: 0.1)
+    private func waitForExit(_ processIDs: Set<pid_t>, timeout: TimeInterval) -> Bool {
+        poll(timeout: timeout, interval: 0.05) {
+            !processIDs.contains(where: system.isRunning)
         }
-        return false
+    }
+
+    /// Checks `condition` until it holds, with one last check at the deadline.
+    private func poll(
+        timeout: TimeInterval,
+        interval: TimeInterval,
+        until condition: () -> Bool
+    ) -> Bool {
+        let deadline = system.now().addingTimeInterval(timeout)
+        while !condition() {
+            guard system.now() < deadline else { return false }
+            system.sleep(interval)
+        }
+        return true
     }
 
     internal static func waitForProcessExit(
@@ -259,46 +227,6 @@ internal final class AerialProviderController {
         guard process.isRunning else { return true }
         process.terminate()
         return false
-    }
-
-    internal static func processIdentifiers(named name: String) -> Set<Int32> {
-        // This method is called by the agent's main-thread health timer. A
-        // child `pgrep` plus a timeout can stall that run loop while
-        // WallpaperAgent is starting, exactly when loginwindow needs the
-        // prepared Lock Screen route. Enumerate process paths directly so a
-        // health sample is bounded by the kernel query rather than another
-        // process launch and wait.
-        let bufferSize = proc_listallpids(nil, 0)
-        guard bufferSize > 0 else { return [] }
-        var pids = [pid_t](
-            repeating: 0,
-            count: Int(bufferSize) / MemoryLayout<pid_t>.stride
-        )
-        let bytesUsed = proc_listallpids(
-            &pids,
-            bufferSize
-        )
-        guard bytesUsed > 0 else { return [] }
-
-        var matches = Set<Int32>()
-        let pidCount = min(
-            Int(bytesUsed) / MemoryLayout<pid_t>.stride,
-            pids.count
-        )
-        for pid in pids.prefix(pidCount) where pid > 0 {
-            var path = [Int8](repeating: 0, count: 4_096)
-            guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else {
-                continue
-            }
-            let pathBytes = path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
-            guard URL(fileURLWithPath: String(decoding: pathBytes, as: UTF8.self))
-                .lastPathComponent == name
-            else {
-                continue
-            }
-            matches.insert(Int32(pid))
-        }
-        return matches
     }
 
     internal static func runProcess(

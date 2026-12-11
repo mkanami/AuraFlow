@@ -74,6 +74,11 @@ public final class AerialLockScreenInstaller: ModernLockScreenInstalling {
     private let rearmSystem: ConditionalSystemAction
     private let desktopRestoreSystem: ConditionalSystemAction
     private let lockSessionHandoffSystem: ConditionalSystemAction
+    private let provider: AerialProviderController
+    /// True when WallpaperAgent serves this store: the user's own store, or
+    /// a test store with a simulated provider. Only then do process checks
+    /// and provider warm-ups apply.
+    private let observesProvider: Bool
     private let journal: LockScreenJournal
     private let assetStore: AerialAssetStore
     private let mediaPreparer: AerialMediaPreparer
@@ -112,7 +117,7 @@ public final class AerialLockScreenInstaller: ModernLockScreenInstalling {
         journal.thumbnailBackupURL
     }
 
-    public init(
+    public convenience init(
         fileManager: FileManager = .default,
         wallpaperStoreURL: URL? = nil,
         spacesPreferencesURL: URL? = nil,
@@ -124,6 +129,38 @@ public final class AerialLockScreenInstaller: ModernLockScreenInstalling {
         refreshSystem: (() -> Void)? = nil,
         rearmSystem: (() -> Void)? = nil,
         lockSessionHandoffSystem: (() -> Void)? = nil
+    ) {
+        self.init(
+            fileManager: fileManager,
+            wallpaperStoreURL: wallpaperStoreURL,
+            spacesPreferencesURL: spacesPreferencesURL,
+            aerialVideosURL: aerialVideosURL,
+            aerialThumbnailsURL: aerialThumbnailsURL,
+            aerialProviderURL: aerialProviderURL,
+            stateDirectoryURL: stateDirectoryURL,
+            assetID: assetID,
+            refreshSystem: refreshSystem,
+            rearmSystem: rearmSystem,
+            lockSessionHandoffSystem: lockSessionHandoffSystem,
+            provider: nil
+        )
+    }
+
+    /// `provider` replaces Apple's wallpaper runtime, for tests. Without one
+    /// the live runtime is used, and observed only for the user's own store.
+    init(
+        fileManager: FileManager = .default,
+        wallpaperStoreURL: URL? = nil,
+        spacesPreferencesURL: URL? = nil,
+        aerialVideosURL: URL? = nil,
+        aerialThumbnailsURL: URL? = nil,
+        aerialProviderURL: URL? = nil,
+        stateDirectoryURL: URL? = nil,
+        assetID: String? = nil,
+        refreshSystem: (() -> Void)? = nil,
+        rearmSystem: (() -> Void)? = nil,
+        lockSessionHandoffSystem: (() -> Void)? = nil,
+        provider: AerialProviderController?
     ) {
         self.fileManager = fileManager
         let home = fileManager.homeDirectoryForCurrentUser
@@ -194,6 +231,11 @@ public final class AerialLockScreenInstaller: ModernLockScreenInstalling {
                 .appendingPathComponent("Index.latest-user.plist")
         )
         self.configuredAssetID = assetID
+        let resolvedProvider = provider ?? .live
+        self.provider = resolvedProvider
+        self.observesProvider = provider != nil
+            || resolvedWallpaperStoreURL.standardizedFileURL
+                == Self.defaultWallpaperStoreURL().standardizedFileURL
         if let refreshSystem {
             self.refreshSystem = { _ in refreshSystem() }
             self.sharedDesktopRestoreSystem = { prepareForLaunch, _ in
@@ -201,9 +243,8 @@ public final class AerialLockScreenInstaller: ModernLockScreenInstalling {
                 refreshSystem()
             }
         } else {
-            self.refreshSystem = AerialProviderController
-                .refreshWallpaperProcesses
-            self.sharedDesktopRestoreSystem = AerialProviderController
+            self.refreshSystem = resolvedProvider.refreshWallpaperProcesses
+            self.sharedDesktopRestoreSystem = resolvedProvider
                 .refreshDesktopWallpaperProvider
         }
         if let rearmSystem {
@@ -217,12 +258,11 @@ public final class AerialLockScreenInstaller: ModernLockScreenInstalling {
                 }
             }
         } else {
-            self.rearmSystem = AerialProviderController
-                .refreshLockScreenProvider
+            self.rearmSystem = resolvedProvider.refreshLockScreenProvider
             // Unlock only needs the provider to remain available while
             // WallpaperAgent rereads the restored Desktop route. Restarting
             // the owner here causes a visible black Desktop during unlock.
-            self.desktopRestoreSystem = AerialProviderController
+            self.desktopRestoreSystem = resolvedProvider
                 .prewarmLockScreenProvider
             // The provider is already warmed on the dedicated Idle route while
             // the user is unlocked. Do not kill WallpaperAgent after the
@@ -234,7 +274,7 @@ public final class AerialLockScreenInstaller: ModernLockScreenInstalling {
                     lockSessionHandoffSystem()
                 }
             } else {
-                self.lockSessionHandoffSystem = AerialProviderController
+                self.lockSessionHandoffSystem = resolvedProvider
                     .prewarmLockScreenProvider
             }
         }
@@ -360,22 +400,12 @@ public final class AerialLockScreenInstaller: ModernLockScreenInstalling {
             && assetSignatureMatches
             && ownershipStampMatches
         let providerAvailable = assetStore.providerSupportsAsset(marker.assetID)
-        let providerRunning: Bool
-        if usesCanonicalWallpaperStore {
-            let extensionRunning = !AerialProviderController.processIdentifiers(
-                named: WallpaperPlatformConstants.aerialExtensionProcessName
-            ).isEmpty
-            let ownerRunning = !AerialProviderController.processIdentifiers(
-                named: WallpaperPlatformConstants.wallpaperAgentProcessName
-            ).isEmpty
-            // WallpaperAgent owns the ExtensionKit provider and can be alive
-            // while the extension is still lazy. Treat the owner as a valid
-            // warm provider runtime; requiring the extension process itself
-            // makes a freshly installed generation fail its readiness window.
-            providerRunning = extensionRunning || ownerRunning
-        } else {
-            providerRunning = false
-        }
+        // WallpaperAgent owns the ExtensionKit provider and can be alive while
+        // the extension is still lazy. Treat the owner as a valid warm
+        // provider runtime; requiring the extension process itself makes a
+        // freshly installed generation fail its readiness window.
+        let providerRunning = observesProvider
+            && (!provider.providerIDs().isEmpty || !provider.ownerIDs().isEmpty)
         let storeData = try? Data(contentsOf: wallpaperStoreURL)
         let storeHash = storeData.map(signature(of:))
         let storeValid = storeData.map { data in
@@ -560,7 +590,7 @@ public final class AerialLockScreenInstaller: ModernLockScreenInstalling {
                     // A failed Lock-only attempt must not restart Dock. Doing so
                     // can bring existing Finder and Wallpaper Settings windows
                     // forward even though AuraFlow never asked to open them.
-                    rollbackAction: AerialProviderController.prewarmLockScreenProvider,
+                    rollbackAction: prewarmObservedProvider,
                     shouldProceed: { true }
                 )
             }
@@ -796,11 +826,8 @@ public final class AerialLockScreenInstaller: ModernLockScreenInstalling {
             && marker.assetSignature != nil
             && marker.assetSignature == currentAssetSignature
         let storeChanged = updatedStoreData != currentStoreData
-        let providerWasRunning = usesCanonicalWallpaperStore
-            && !AerialProviderController.processIdentifiers(
-                named: WallpaperPlatformConstants.aerialExtensionProcessName
-            )
-                .isEmpty
+        let providerWasRunning = observesProvider
+            && !provider.providerIDs().isEmpty
         var assetChanged = false
         var providerRefreshed = false
         let repairAssetSnapshotURL = !assetWasValid
@@ -889,7 +916,7 @@ public final class AerialLockScreenInstaller: ModernLockScreenInstalling {
                 try rearmSystem({ shouldProceed() })
                 providerRefreshed = true
                 updatedMarker.lastProviderRefreshGeneration = marker.generation
-            } else if usesCanonicalWallpaperStore, !providerWasRunning {
+            } else if observesProvider, !providerWasRunning {
                 try desktopRestoreSystem({ shouldProceed() })
             }
 
@@ -1014,11 +1041,7 @@ public final class AerialLockScreenInstaller: ModernLockScreenInstalling {
                    URL(fileURLWithPath: marker.videoPath).standardizedFileURL
                         == videoURL.standardizedFileURL {
                     guard shouldProceed() else { return false }
-                    if usesCanonicalWallpaperStore {
-                        try AerialProviderController.prewarmLockScreenProvider(
-                            shouldProceed: shouldProceed
-                        )
-                    }
+                    try prewarmObservedProvider(shouldProceed: shouldProceed)
                     return false
                 }
                 let dedicatedLockOnly = loadMarker().map {
@@ -1032,8 +1055,8 @@ public final class AerialLockScreenInstaller: ModernLockScreenInstalling {
                     forceRefresh: true,
                     refreshAction: rearmSystem,
                     scope: dedicatedLockOnly ? .lockScreenOnly : .sharedWallpaper,
-                    currentInstallationRefreshAction: usesCanonicalWallpaperStore
-                        ? AerialProviderController.prewarmLockScreenProvider
+                    currentInstallationRefreshAction: observesProvider
+                        ? provider.prewarmLockScreenProvider
                         : rearmSystem,
                     lockScreenOnlyRoute: dedicatedLockOnly,
                     avoidProviderRestartOnExistingLockOnlySourceChange:
@@ -1562,11 +1585,7 @@ public final class AerialLockScreenInstaller: ModernLockScreenInstalling {
                 // Keep the owner alive; the updated Idle asset is consumed by
                 // the next lock transition. If the provider is absent,
                 // prewarm it without replacing the current owner.
-                if usesCanonicalWallpaperStore {
-                    try AerialProviderController.prewarmLockScreenProvider(
-                        shouldProceed: { shouldProceed() }
-                    )
-                }
+                try prewarmObservedProvider(shouldProceed: { shouldProceed() })
                 didRefresh = false
             } else if shouldProceed() {
                 try refreshAction({ shouldProceed() })
@@ -2554,7 +2573,7 @@ public final class AerialLockScreenInstaller: ModernLockScreenInstalling {
                             .wallpaperStoreUpdateFailed
                     }
                 }
-                if storeChanged, usesCanonicalWallpaperStore {
+                if storeChanged, observesProvider {
                     // WallpaperAgent can keep the temporary Aerial route in
                     // memory across unlock. Keep its provider warm only after
                     // the user's Desktop/Idle data is written so it rereads the
@@ -2648,7 +2667,7 @@ public final class AerialLockScreenInstaller: ModernLockScreenInstalling {
                 throw AerialLockScreenInstallerError.wallpaperStoreUpdateFailed
             }
         }
-        if storeChanged, usesCanonicalWallpaperStore {
+        if storeChanged, observesProvider {
             try desktopRestoreSystem { true }
         }
         if markerStoreIncludesDesktop(marker) {
@@ -2660,6 +2679,13 @@ public final class AerialLockScreenInstaller: ModernLockScreenInstalling {
             try? fileManager.removeItem(at: lockSessionStoreBackupURL)
         }
         return storeChanged
+    }
+
+    /// Launches WallpaperAgent only when no wallpaper runtime is running.
+    /// A store that WallpaperAgent does not serve has nothing to warm.
+    private func prewarmObservedProvider(shouldProceed: () -> Bool) throws {
+        guard observesProvider else { return }
+        try provider.prewarmLockScreenProvider(shouldProceed: shouldProceed)
     }
 
     private func currentSystemWallpaperURL() -> String? {

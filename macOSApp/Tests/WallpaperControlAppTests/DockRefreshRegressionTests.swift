@@ -6,9 +6,9 @@ import Testing
 struct DockRefreshRegressionTests {
     @Test func wallpaperRefreshNeverTerminatesDock() throws {
         var calls: [(String, [String])] = []
-        try AerialProviderController.refreshWallpaperProcesses(shouldProceed: { true }) {
-            calls.append(($0, $1))
-        }
+        var system = AerialProviderController.System.live
+        system.run = { calls.append(($0, $1)) }
+        try AerialProviderController(system: system).refreshWallpaperProcesses(shouldProceed: { true })
         #expect(!calls.isEmpty)
         #expect(calls.allSatisfy { !$0.1.contains("Dock") })
         #expect(calls.contains { $0.1.contains(WallpaperPlatformConstants.wallpaperAgentProcessName) })

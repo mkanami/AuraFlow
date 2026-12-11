@@ -171,7 +171,8 @@ private struct AerialLockScreenFixture {
         providerAssetIDs: [String]? = nil,
         downloadedAssetIDs: [String] = [],
         configuredAssetID: String? = Self.assetID,
-        onRefresh: ((URL) -> Void)? = nil
+        onRefresh: ((URL) -> Void)? = nil,
+        provider: AerialProviderController? = nil
     ) throws {
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent(
@@ -363,6 +364,19 @@ private struct AerialLockScreenFixture {
         let lockSessionHandoffCounter = AerialRefreshCounter()
         self.lockSessionHandoffCounter = lockSessionHandoffCounter
         let refreshStoreURL = storeURL
+        if let provider {
+            installer = AerialLockScreenInstaller(
+                wallpaperStoreURL: storeURL,
+                spacesPreferencesURL: spacesURL,
+                aerialVideosURL: videosURL,
+                aerialThumbnailsURL: thumbnailsURL,
+                aerialProviderURL: providerURL,
+                stateDirectoryURL: stateURL,
+                assetID: configuredAssetID,
+                provider: provider
+            )
+            return
+        }
         installer = AerialLockScreenInstaller(
             fileManager: .default,
             wallpaperStoreURL: storeURL,
@@ -1781,6 +1795,61 @@ func sharedStartPrewarmsTheNativeChoiceBeforeAnyLockNotification(transition: Str
     #expect(fixture.installer.installationConfirmed)
     try fixture.installer.uninstallLockScreenOnlyPreservingCurrentDesktop()
     #expect(testDesktopRouteData(in: try readWallpaperStore(fixture.storeURL)) == userRoutes)
+}
+
+// WallpaperAgent and its Aerial provider have run since login, so the kernel
+// lists them behind every newer process. The old lookup scanned only the
+// newest sixteenth and found neither. The readiness gate then reported no
+// provider, which blocks the early handoff that a delayed or missing lock
+// notification depends on. Every warm-up reopened the running agent and
+// waited five seconds before failing the lock or unlock step. Manual and
+// OS-initiated locks share one promotion and one unlock path.
+@Test(arguments: ["manual", "idle-before-password", "delayed-notification", "missing-notification", "sleep-wake"])
+func lockOnlyLockCyclesKeepTheWallpaperRuntimeThatHasRunSinceLogin(transition: String) async throws {
+    let runtime = SimulatedWallpaperRuntime()
+    let fixture = try AerialLockScreenFixture(provider: runtime.controller)
+    defer { fixture.cleanup() }
+    let userRoot = replaceTestDesktopModesDistinctly(in: try readWallpaperStore(fixture.storeURL))
+    try writeWallpaperStore(userRoot, to: fixture.storeURL)
+    let userDesktop = testDesktopRouteData(in: userRoot)
+    try await fixture.installer.installLockScreenOnly(videoURL: fixture.videoURL)
+    #expect(testDesktopRouteData(in: try readWallpaperStore(fixture.storeURL)) == userDesktop)
+    #expect(runtime.actions == SimulatedWallpaperRuntime.restart, "A new generation restarts the runtime once")
+    #expect(runtime.runningAtLaunch == [])
+    let (owner, provider) = (runtime.owner, runtime.provider)
+
+    for _ in 1...2 {
+        runtime.age()
+        runtime.clearLog()
+        // Lock preparation, the idle saver before the password lock and wake
+        // all run this health check while the session is still unlocked.
+        let status = fixture.installer.lockScreenOnlyStatus(videoURL: fixture.videoURL)
+        #expect(status.isReady && status.providerRunning, "The running runtime is the warm provider")
+        _ = try await fixture.installer.repairLockScreenOnlyGeneration(videoURL: fixture.videoURL)
+        #expect(testDesktopRouteData(in: try readWallpaperStore(fixture.storeURL)) == userDesktop,
+            "Nothing is promoted before the secure lock")
+
+        // The notification of a manual lock and the early handoff used when
+        // it is delayed or missing promote through the same call. A late
+        // notification, or a wake in the same session, repeats it.
+        let promotions = transition == "delayed-notification" || transition == "sleep-wake" ? 2 : 1
+        for promotion in 1...promotions {
+            let promoted = try fixture.installer.activateLockScreenForCurrentSession()
+            #expect(promoted || promotion > 1)
+            let desktop = (try readWallpaperStore(fixture.storeURL)["AllSpacesAndDisplays"] as? [String: Any])?["Desktop"]
+            #expect(wallpaperStoreContains(try #require(desktop), provider: WallpaperPlatformConstants.aerialProviderID,
+                assetID: AerialLockScreenFixture.assetID))
+        }
+
+        // Unlock restores the user's Desktop, then rearms for the next lock.
+        #expect(try await fixture.installer.restoreDesktopAfterLockScreenSessionAsync())
+        #expect(testDesktopRouteData(in: try readWallpaperStore(fixture.storeURL)) == userDesktop)
+        #expect(try await fixture.installer.rearmForNextLock(videoURL: fixture.videoURL))
+
+        #expect(runtime.actions.isEmpty, "A lock cycle never relaunches or restarts a running runtime")
+        #expect(runtime.elapsed == 0, "No lock step waits for the runtime")
+        #expect(runtime.owner == owner && runtime.provider == provider)
+    }
 }
 
 @Test func desktopAgentNativeStartPreparesBothSurfacesAndRestoresCompleteUserDescriptors() async throws {
