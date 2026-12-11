@@ -91,24 +91,17 @@ final class CatalogDownloadObserver: @unchecked Sendable {
     }
 }
 
-/// Bounds UI updates while also serializing parallel chunk progress.
+/// Bounds UI updates to ten a second and serializes them across threads.
 final class CatalogDownloadProgressRelay: @unchecked Sendable {
     private let lock = NSLock()
     private let handler: CatalogDownloadProgress.Handler?
     private var lastUpdate: TimeInterval = 0
-    private var parts: [Int64: Int64] = [:]
 
     init(handler: CatalogDownloadProgress.Handler?) { self.handler = handler }
 
     func report(received: Int64, total: Int64?, force: Bool = false) {
         lock.lock(); defer { lock.unlock() }
         emit(received: received, total: total, force: force)
-    }
-
-    func reportPart(key: Int64, received: Int64, total: Int64, force: Bool = false) {
-        lock.lock(); defer { lock.unlock() }
-        parts[key] = max(0, received)
-        emit(received: parts.values.reduce(0, +), total: total, force: force)
     }
 
     private func emit(received: Int64, total: Int64?, force: Bool) {

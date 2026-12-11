@@ -43,6 +43,8 @@ final class CatalogDownloadService: @unchecked Sendable {
         }
         self.standardSession = standardSession ?? Self.makeSession(browserStyle: false)
         self.browserSession = browserSession ?? Self.makeSession(browserStyle: true)
+        // Per-host range strategies from the old split downloader.
+        UserDefaults.standard.removeObject(forKey: "CatalogHostTransferProfiles.v1")
     }
 
     /// Uses already-resolved original routes and never tries preview or
@@ -502,6 +504,9 @@ final class CatalogDownloadService: @unchecked Sendable {
         configuration.httpMaximumConnectionsPerHost = 4
         configuration.waitsForConnectivity = false
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        // Wallpapers are streamed into their own files; a URL cache would
+        // only copy them a second time.
+        configuration.urlCache = nil
         if browserStyle {
             configuration.httpCookieAcceptPolicy = .always
             configuration.httpShouldSetCookies = true

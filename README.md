@@ -258,7 +258,9 @@ operations and local verification commands are documented in
 The catalog uses lightweight media for previews and downloads the original file
 only after you select **Download**. Saved files appear under **Downloaded
 Wallpapers** and are reused on the next launch. Downloads show progress and can
-be cancelled without changing the current wallpaper.
+be cancelled without changing the current wallpaper. The file arrives as one
+stream that starts with the first byte, and a dropped connection continues
+from where it stopped instead of starting over.
 
 The preview keeps playing while a wallpaper downloads, and a preview opened
 during a download still starts. Previews are small files or a 2 MB sample, so
