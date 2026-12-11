@@ -278,7 +278,7 @@ public enum WallpaperEffectsPreset: String, CaseIterable, Identifiable {
         switch self {
         case .frost: return WallpaperEdgeMaterial.frost.detail
         case .drizzle: return "Fine, lightly windblown rain with a clear view of the wallpaper."
-        case .lights: return "A garland of lights along any edge of the screen. Combine it with Frost for a winter window."
+        case .lights: return "A garland of lights along any edge of the screen. Combine it with Frost, Water or Bubbles."
         case .bubbles: return "Soap bubbles drift upward. Nudge them with the cursor, or flick through one to pop it."
         case .water: return "Water fills from below to the level you choose. Drop the cursor in like a stone: a faster plunge makes a bigger splash and stronger rings."
         default: return settings.atmosphere.detail
@@ -306,25 +306,28 @@ public extension WallpaperEffectsSettings {
             || blurEnabled || sparkleEnabled || rainEnabled || glassRainEnabled)
     }
 
-    /// Turns a one-click effect on or off. Frost and Garland share the screen;
-    /// every other effect replaces what was there. Sliders keep their values,
-    /// so returning to an effect never loses its tuning.
+    /// Turns a one-click effect on or off. Garland hangs in front of Frost,
+    /// Water or Bubbles; those three replace each other and leave it hanging.
+    /// Sliders keep their values, so returning to an effect never loses its tuning.
     func toggling(_ preset: WallpaperEffectsPreset) -> Self {
         var result = self
         guard !isActive(preset) else {
             result.set(preset, false)
             return result
         }
-        let pair: [WallpaperEffectsPreset] = [.frost, .lights]
-        let joins = pair.contains(preset) && pair.contains(where: isActive)
+        let scenes: [WallpaperEffectsPreset] = [.frost, .water, .bubbles]
+        let hasScene = scenes.contains(where: isActive)
+        let hasGarland = isActive(.lights)
+        let joins = preset == .lights ? hasScene : scenes.contains(preset) && hasGarland && !hasScene
         if !joins {
             result.parallaxEnabled = false; result.glowEnabled = false
             result.flareEnabled = false; result.reflectionEnabled = false
             result.bloomEnabled = false; result.blurEnabled = false
             result.sparkleEnabled = false; result.rainEnabled = false; result.glassRainEnabled = false
-            result.edgeEffectEnabled = false; result.lightsEnabled = false; result.atmosphere = .none
+            result.edgeEffectEnabled = false; result.waterEnabled = false; result.bubblesEnabled = false
+            result.lightsEnabled = scenes.contains(preset) && hasGarland
+            result.atmosphere = .none
         }
-        result.waterEnabled = false; result.bubblesEnabled = false
         result.enabled = true
         result.set(preset, true)
         return result

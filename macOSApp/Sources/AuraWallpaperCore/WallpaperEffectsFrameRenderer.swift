@@ -153,7 +153,7 @@ import QuartzCore
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else {
             throw AerialLockScreenInstallerError.aerialVideoPreparationFailed("Could not draw the lights onto the encoder frame.")
         }
-        lights.render(in: bitmap)
+        lights.drawGarland(in: bitmap)
     }
 
     static func fit(_ image: CIImage, to size: CGSize, mode: WallpaperScaleMode) -> CIImage {

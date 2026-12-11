@@ -110,8 +110,8 @@ Lock Screen playback is enabled by default. Scale is unavailable for web project
 Expand **Wallpaper Effects** in Playback Settings to enable effects for the
 Desktop, Lock Screen and main preview. Effects work with images, videos, terminal wallpapers,
 and web projects. Choose **Frost**, **Garland**, **Water** or **Bubbles**. Each tile turns its
-effect on or off and keeps its settings. Frost and Garland can be on together;
-any other choice replaces the current effect. Everything else is under
+effect on or off and keeps its settings. Garland can be on together with Frost, Water or
+Bubbles; those three replace each other. Everything else is under
 **More Effects**, where each effect is adjusted separately. Controls include depth, smoothing, light color, glow size,
 blur, bloom, particle density, rain color, speed, and wind. **Falling Rain** is blue by
 default, with red, cyan, purple, green, gold, pink, and white alternatives. Its

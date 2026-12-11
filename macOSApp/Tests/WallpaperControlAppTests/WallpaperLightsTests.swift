@@ -46,7 +46,7 @@ struct WallpaperLightsTests {
         #expect(damaged.lightsColor == .init(red: 1, green: 0, blue: 0.5))
     }
 
-    @Test func frostAndGarlandJoinWhileOtherEffectsReplaceEachOther() {
+    @Test func garlandJoinsEveryEffectWhileTheOthersReplaceEachOther() {
         var settings = WallpaperEffectsSettings()
         settings.lightsColor = .init(red: 0, green: 1, blue: 0); settings.lightsSize = 0.9
         func active() -> [WallpaperEffectsPreset] { WallpaperEffectsPreset.allCases.filter(settings.isActive) }
@@ -55,12 +55,43 @@ struct WallpaperLightsTests {
         settings = settings.toggling(.lights); #expect(active() == [.frost, .lights])
         settings = settings.toggling(.frost); #expect(active() == [.lights])
         settings = settings.toggling(.frost); #expect(active() == [.frost, .lights])
-        settings = settings.toggling(.water); #expect(active() == [.water])
-        settings = settings.toggling(.lights); #expect(active() == [.lights])
-        settings = settings.toggling(.bubbles); #expect(active() == [.bubbles])
+        settings = settings.toggling(.water); #expect(active() == [.lights, .water], "The garland stays when the effect behind it changes")
+        settings = settings.toggling(.bubbles); #expect(active() == [.lights, .bubbles])
+        settings = settings.toggling(.lights); #expect(active() == [.bubbles])
         settings = settings.toggling(.frost); #expect(active() == [.frost], "The garland must not come back uninvited")
         settings = settings.toggling(.frost); #expect(active().isEmpty && settings.enabled && !settings.hasVisibleEffects)
+        settings = settings.toggling(.lights); #expect(active() == [.lights])
+        settings = settings.toggling(.water); #expect(active() == [.lights, .water])
+        settings = settings.toggling(.water); #expect(active() == [.lights], "Turning Water off leaves the lights on")
         #expect(settings.lightsSize == 0.9 && settings.lightsColor == .init(red: 0, green: 1, blue: 0))
+    }
+
+    @Test(arguments: [WallpaperEffectsPreset.frost, .water, .bubbles])
+    func garlandAndAnEffectCombineInEitherOrderAndAlone(scene: WallpaperEffectsPreset) {
+        func active(_ settings: WallpaperEffectsSettings) -> Set<WallpaperEffectsPreset> {
+            Set(WallpaperEffectsPreset.allCases.filter(settings.isActive))
+        }
+        let sceneFirst = WallpaperEffectsSettings().toggling(scene).toggling(.lights)
+        let garlandFirst = WallpaperEffectsSettings().toggling(.lights).toggling(scene)
+        #expect(active(sceneFirst) == [scene, .lights] && active(garlandFirst) == [scene, .lights])
+        #expect(sceneFirst.normalized() == garlandFirst.normalized(), "The click order must not matter")
+        #expect(active(sceneFirst.toggling(scene)) == [.lights])
+        #expect(active(sceneFirst.toggling(.lights)) == [scene])
+
+        // Extras the user added by hand survive the garland, and leave with the effect they came with.
+        var extras = sceneFirst
+        extras.glassRainEnabled = true
+        #expect(extras.toggling(.lights).toggling(.lights).glassRainEnabled)
+        for other in [WallpaperEffectsPreset.frost, .water, .bubbles] where other != scene {
+            let next = extras.toggling(other)
+            #expect(active(next) == [other, .lights] && !next.glassRainEnabled)
+        }
+
+        // Effects switched off as a whole start clean, without a hidden leftover.
+        var off = sceneFirst
+        off.enabled = false
+        #expect(active(off.toggling(.lights)) == [.lights])
+        #expect(active(off.toggling(scene)) == [scene])
     }
 
     @Test(arguments: [false, true], [false, true]) @MainActor
@@ -231,7 +262,7 @@ struct WallpaperLightsTests {
         #expect(lights.maximumSwing == 0)
     }
 
-    @Test @MainActor func lockScreenMoviesShowTheGarlandTogetherWithFrostAndAboveWater() throws {
+    @Test @MainActor func lockScreenMoviesShowTheGarlandTogetherWithFrostWaterAndBubbles() throws {
         let plain = try movieFrame(WallpaperEffectsSettings())
         var settings = garland([.top])
         settings.lightsPattern = .steady; settings.lightsBrightness = 1
@@ -253,13 +284,60 @@ struct WallpaperLightsTests {
         water.waterLevel = 1; water.lightsEnabled = true; water.lightsPattern = .steady; water.lightsBrightness = 1
         water.lightsPalette = .custom; water.lightsColor = settings.lightsColor; water.lightsEdges = [.bottom]
         #expect(reds(try movieFrame(water), rows: 160..<200) > 60, "Water must not wash over the bulbs")
+        water.waterLevel = 0.5; water.lightsEdges = [.top]
+        let waterOnly = { var only = water; only.lightsEnabled = false; return only }()
+        let pool = try movieFrame(waterOnly), litPool = try movieFrame(water)
+        #expect(changed(plain, pool, rows: 150..<200) > 100 && changed(plain, litPool, rows: 150..<200) > 100,
+            "The water must stay under the garland")
+        #expect(reds(litPool, rows: 0..<40) > 60 && reds(pool, rows: 0..<200) == 0)
+
+        var bubbles = WallpaperEffectsPreset.bubbles.settings
+        bubbles.bubblesAmount = 1; bubbles.bubblesSize = 1
+        // Bubbles arrive one by one over the first moments.
+        let soap = try movieFrame(bubbles, after: 20)
+        bubbles.lightsEnabled = true; bubbles.lightsPattern = .steady; bubbles.lightsBrightness = 1
+        bubbles.lightsPalette = .custom; bubbles.lightsColor = settings.lightsColor; bubbles.lightsEdges = [.top]
+        let litSoap = try movieFrame(bubbles, after: 20)
+        #expect(changed(plain, soap, rows: 60..<200) > 100 && changed(plain, litSoap, rows: 60..<200) > 100,
+            "The bubbles must keep rising behind the garland")
+        #expect(reds(litSoap, rows: 0..<40) > 60)
+    }
+
+    @Test @MainActor func garlandDrawnIntoAMovieLooksLikeTheLayersOnTheDesktop() throws {
+        func bitmap(_ draw: (CGContext) -> Void) throws -> [UInt8] {
+            var pixels = [UInt8](repeating: 0, count: 640 * 400 * 4)
+            try pixels.withUnsafeMutableBytes { bytes in
+                let context = try #require(CGContext(data: bytes.baseAddress, width: 640, height: 400, bitsPerComponent: 8,
+                    bytesPerRow: 640 * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.setFillColor(CGColor(srgbRed: 0.1, green: 0.15, blue: 0.25, alpha: 1))
+                context.fill(CGRect(x: 0, y: 0, width: 640, height: 400))
+                draw(context)
+            }
+            return pixels
+        }
+        for frost in [false, true] {
+            let lights = WallpaperLightsLayer()
+            var settings = garland(WallpaperLightsEdge.allCases)
+            settings.lightsPattern = .twinkle; settings.lightsSize = 1; settings.edgeEffectEnabled = frost
+            lights.render(settings: settings, size: CGSize(width: 640, height: 400), time: 1.3, cursor: nil)
+            let empty = try bitmap { _ in }
+            let layers = try bitmap(lights.render(in:)), drawn = try bitmap(lights.drawGarland(in:))
+            let differences = zip(layers, drawn).map { abs(Int($0) - Int($1)) }
+            #expect(zip(empty, layers).filter { abs(Int($0) - Int($1)) > 8 }.count > 4_000)
+            #expect(differences.max() ?? 0 <= 16, "Only edge smoothing may differ")
+        }
+        let hidden = WallpaperLightsLayer()
+        hidden.render(settings: WallpaperEffectsSettings(), size: CGSize(width: 640, height: 400), time: 0, cursor: nil)
+        #expect(try bitmap(hidden.drawGarland(in:)) == bitmap { _ in })
     }
 
     /// Manual locks, idle savers, missing notifications, sleep and unlock share one policy.
-    @Test(arguments: [false, true], [false, true]) @MainActor
-    func frostWithGarlandFollowsTheSharedLockPolicy(automatic: Bool, saver: Bool) {
-        var settings = WallpaperEffectsPreset.frost.settings
-        settings.lightsEnabled = true
+    @Test(arguments: [WallpaperEffectsPreset.frost, .water, .bubbles],
+        [(false, false), (false, true), (true, false), (true, true)]) @MainActor
+    func effectsWithGarlandFollowTheSharedLockPolicy(scene: WallpaperEffectsPreset, policy: (automatic: Bool, saver: Bool)) {
+        let (automatic, saver) = policy
+        let settings = scene.settings.toggling(.lights)
         let view = WallpaperEffectsView(content: NSView(frame: CGRect(origin: .zero, size: size)), store: nil, isScreenSaver: saver)
         view.update(settings: settings)
         func lightsVisible() -> Bool {
@@ -289,7 +367,7 @@ struct WallpaperLightsTests {
         #expect(view.window == nil)
     }
 
-    @MainActor private func movieFrame(_ settings: WallpaperEffectsSettings) throws -> [UInt8] {
+    @MainActor private func movieFrame(_ settings: WallpaperEffectsSettings, after frames: Int = 3) throws -> [UInt8] {
         let frame = CGSize(width: 320, height: 200)
         let input = CIImage(color: CIColor(red: 0.08, green: 0.12, blue: 0.20)).cropped(to: CGRect(origin: .zero, size: frame))
         var pixel: CVPixelBuffer?
@@ -297,7 +375,7 @@ struct WallpaperLightsTests {
         try #require(CVPixelBufferCreate(nil, 320, 200, kCVPixelFormatType_32BGRA, attributes as CFDictionary, &pixel) == kCVReturnSuccess)
         let buffer = try #require(pixel)
         let renderer = try WallpaperEffectsFrameRenderer(size: frame, settings: settings)
-        for _ in 0..<3 { try renderer.render(image: input, into: buffer, deltaTime: 1.0 / 30, scaleMode: .fill) }
+        for _ in 0..<frames { try renderer.render(image: input, into: buffer, deltaTime: 1.0 / 30, scaleMode: .fill) }
         CVPixelBufferLockBaseAddress(buffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
         let base = CVPixelBufferGetBaseAddress(buffer)!.assumingMemoryBound(to: UInt8.self)

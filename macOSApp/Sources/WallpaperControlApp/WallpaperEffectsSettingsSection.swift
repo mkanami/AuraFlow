@@ -94,13 +94,14 @@ struct WallpaperEffectsSettingsSection: View {
 
     private var pickerHint: String {
         let effects = viewModel.wallpaperEffects
-        switch (effects.isActive(.frost), effects.isActive(.lights)) {
-        case (true, true): return "Frost and Garland are on together: the lights glow through the ice."
-        case (true, false): return "Add Garland to hang lights over the ice."
-        case (false, true): return "Add Frost to hang the lights on a frozen window."
-        case (false, false):
-            let active = WallpaperEffectsPreset.allCases.first(where: effects.isActive)
-            return active?.detail ?? "Choose an effect. Frost and Garland can be on together."
+        let scene = [WallpaperEffectsPreset.frost, .water, .bubbles].first(where: effects.isActive)
+        switch (scene, effects.isActive(.lights)) {
+        case (.frost?, true): return "Frost and Garland are on together: the lights glow through the ice."
+        case (let scene?, true): return "\(scene.title) and Garland are on together."
+        case (.frost?, false): return "Add Garland to hang lights over the ice."
+        case (let scene?, false): return "\(scene.detail) Add Garland to hang lights in front."
+        case (nil, true): return "Add Frost, Water or Bubbles behind the lights."
+        case (nil, false): return "Choose an effect. Garland can be on together with any other."
         }
     }
 

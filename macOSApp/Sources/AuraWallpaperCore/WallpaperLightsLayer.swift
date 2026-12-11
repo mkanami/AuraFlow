@@ -92,6 +92,47 @@ final class WallpaperLightsLayer: CALayer {
         }
     }
 
+    /// Draws the garland into a movie frame. `render(in:)` composes every faded
+    /// bulb through an offscreen buffer of its own, which takes many times longer
+    /// than the rest of the frame.
+    func drawGarland(in context: CGContext) {
+        guard !isHidden, let layout else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.clip(to: bounds)
+        let visible = slots.prefix(layout.bulbs.count)
+        for slot in visible where slot.halo.opacity > 0 {
+            draw(slot.halo, in: slot.halo.frame, alpha: CGFloat(slot.halo.opacity), context: context)
+        }
+        context.setAlpha(1)
+        context.setLineCap(.round); context.setLineJoin(.miter)
+        for wire in wires {
+            for shape in [wire.line, wire.shine] {
+                guard let path = shape.path, let color = shape.strokeColor else { continue }
+                context.addPath(path)
+                context.setLineWidth(shape.lineWidth); context.setStrokeColor(color)
+                context.strokePath()
+            }
+        }
+        for slot in visible {
+            let size = slot.body.bounds.size
+            let rect = CGRect(x: -size.width * slot.body.anchorPoint.x, y: -size.height * slot.body.anchorPoint.y,
+                width: size.width, height: size.height)
+            context.saveGState()
+            context.translateBy(x: slot.body.position.x, y: slot.body.position.y)
+            context.concatenate(slot.body.affineTransform())
+            draw(slot.body, in: rect, alpha: 1, context: context)
+            draw(slot.glow, in: rect, alpha: CGFloat(slot.glow.opacity), context: context)
+            context.restoreGState()
+        }
+    }
+
+    private func draw(_ layer: CALayer, in rect: CGRect, alpha: CGFloat, context: CGContext) {
+        guard let contents = layer.contents else { return }
+        context.setAlpha(alpha)
+        context.draw(contents as! CGImage, in: rect)
+    }
+
     /// A passing cursor nudges the bulbs it brushes; they swing back on their own.
     private func advanceSwings(layout: WallpaperLightsLayout, size: CGSize, dt: Double, cursor: CGPoint?) {
         let point = cursor.map { CGPoint(x: ($0.x + 1) * 0.5 * size.width, y: ($0.y + 1) * 0.5 * size.height) }
