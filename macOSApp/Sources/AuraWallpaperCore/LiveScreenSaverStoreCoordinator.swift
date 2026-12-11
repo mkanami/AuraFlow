@@ -515,7 +515,7 @@ public final class LiveScreenSaverStoreCoordinator {
         var waitForFreshAgent: (Set<pid_t>) -> Bool
 
         static var system: Self {
-            Self(processes: processIdentifiers, run: runProcess,
+            Self(processes: { ProcessTable.live.processIDs(named: $0) }, run: runProcess,
                 waitForExit: { waitForProcessesToExit($0, timeout: $1) },
                 waitForFreshAgent: { waitForFreshWallpaperAgent(excluding: $0) })
         }
@@ -599,29 +599,6 @@ public final class LiveScreenSaverStoreCoordinator {
     }
 
     @usableFromInline internal static func wallpaperAgentPIDs() -> Set<pid_t> {
-        processIdentifiers(named: WallpaperPlatformConstants.wallpaperAgentProcessName)
-    }
-
-    private static func processIdentifiers(named name: String) -> Set<pid_t> {
-        // Match the working Lock Screen re-arm: enumerate process paths
-        // directly instead of launching pgrep during a system handoff.
-        let bufferSize = proc_listallpids(nil, 0)
-        guard bufferSize > 0 else { return [] }
-        var pids = [pid_t](repeating: 0, count: Int(bufferSize) / MemoryLayout<pid_t>.stride)
-        let bytesUsed = proc_listallpids(&pids, bufferSize)
-        guard bytesUsed > 0 else { return [] }
-
-        var matches = Set<pid_t>()
-        let count = min(Int(bytesUsed) / MemoryLayout<pid_t>.stride, pids.count)
-        for pid in pids.prefix(count) where pid > 0 {
-            var path = [Int8](repeating: 0, count: 4_096)
-            guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { continue }
-            let bytes = path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
-            if URL(fileURLWithPath: String(decoding: bytes, as: UTF8.self)).lastPathComponent
-                == name {
-                matches.insert(pid)
-            }
-        }
-        return matches
+        ProcessTable.live.processIDs(named: WallpaperPlatformConstants.wallpaperAgentProcessName)
     }
 }

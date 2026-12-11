@@ -97,8 +97,30 @@ private final class ScriptedSystem {
     @Test func processListUsesExactFamilyNames() {
         let running = SystemWallpaperHandoff.runningProcesses()
         #expect(running.agents == Set(LiveScreenSaverStoreCoordinator.wallpaperAgentPIDs()))
+        #expect(running.agents == LiveScreenSaverStoreCoordinator.RestartActions.system.processes("WallpaperAgent"))
         #expect(running.agents.isDisjoint(with: running.renderers))
         #expect(!running.renderers.contains(getpid()) && !running.agents.contains(getpid()))
+        // launchd starts first, so the kernel lists it after every other process.
+        #expect(ProcessTable.live.processIDs().contains(1))
+    }
+
+    // An agent that has run for a while sits behind every process launched
+    // since. Reading the PID count from proc_listallpids as a byte count
+    // scanned only the newest sixteenth and reported no WallpaperAgent.
+    @Test func processLookupScansTheWholeTable() {
+        let system = SimulatedProcessTable()
+        let agent = system.launch(SimulatedProcessTable.wallpaperAgentPath)
+        system.launchUnrelated(800)
+        #expect(system.table.processIDs(named: "WallpaperAgent") == [agent])
+        #expect(Set(system.resolvedPaths) == Set(system.newestFirst), "Every process must be examined")
+    }
+
+    @Test func processLookupKeepsTheOldestProcessWhenTheTableGrowsDuringTheScan() {
+        let system = SimulatedProcessTable()
+        let agent = system.launch(SimulatedProcessTable.wallpaperAgentPath)
+        system.launchUnrelated(800)
+        system.launchesDuringNextListing = 300
+        #expect(system.table.processIDs(named: "WallpaperAgent") == [agent])
     }
 
     @Test(arguments: [false, true])

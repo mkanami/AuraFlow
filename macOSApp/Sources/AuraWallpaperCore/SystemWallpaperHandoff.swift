@@ -113,24 +113,12 @@ public struct SystemWallpaperHandoff {
     /// `Wallpaper…Extension`; matching the family avoids listing providers
     /// that differ between macOS releases.
     @Sendable public static func runningProcesses() -> Processes {
-        let capacity = proc_listallpids(nil, 0)
-        guard capacity > 0 else { return Processes(agents: []) }
-        // Leave room for processes launched between the two calls.
-        var pids = [pid_t](repeating: 0, count: Int(capacity) + 64)
-        let count = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
-        guard count > 0 else { return Processes(agents: []) }
-
         var result = Processes(agents: [])
-        var path = [Int8](repeating: 0, count: 4_096)
-        for pid in pids.prefix(Int(count)) where pid > 0 {
-            let length = proc_pidpath(pid, &path, UInt32(path.count))
-            guard length > 0 else { continue }
-            let bytes = path.prefix(Int(length)).map { UInt8(bitPattern: $0) }
-            let name = (String(decoding: bytes, as: UTF8.self) as NSString).lastPathComponent
-            if name == WallpaperPlatformConstants.wallpaperAgentProcessName {
-                result.agents.insert(pid)
-            } else if name.hasPrefix("Wallpaper"), name.hasSuffix("Extension") {
-                result.renderers.insert(pid)
+        for process in ProcessTable.live.executables() {
+            if process.name == WallpaperPlatformConstants.wallpaperAgentProcessName {
+                result.agents.insert(process.pid)
+            } else if process.name.hasPrefix("Wallpaper"), process.name.hasSuffix("Extension") {
+                result.renderers.insert(process.pid)
             }
         }
         return result

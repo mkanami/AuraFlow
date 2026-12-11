@@ -47,6 +47,7 @@ private final class EffectsRouteFixture {
     var locked: Bool? = false
     var restarts = 0
     var onStop: (() throws -> Void)?
+    var onStart: (() throws -> Void)?
     var original: NSDictionary!
     init() throws {
         try FileManager.default.createDirectory(at: saverURL.appendingPathComponent("Contents/Frameworks"), withIntermediateDirectories: true)
@@ -66,7 +67,8 @@ private final class EffectsRouteFixture {
     func cleanup() { try? FileManager.default.removeItem(at: root) }
     func installer() -> LiveEffectsLockScreenInstaller {
         LiveEffectsLockScreenInstaller(native: native, appSupportURL: root, saverURL: saverURL, storeURL: storeURL,
-            stopWallpaperAgent: { self.restarts += 1; try self.onStop?() }, startWallpaperAgent: {}, sessionIsLocked: { self.locked })
+            stopWallpaperAgent: { self.restarts += 1; try self.onStop?() }, startWallpaperAgent: { try self.onStart?() },
+            sessionIsLocked: { self.locked })
     }
     func load() throws -> NSDictionary {
         try #require(try PropertyListSerialization.propertyList(from: Data(contentsOf: storeURL), format: nil) as? NSDictionary)
@@ -258,6 +260,132 @@ func lockEffectsProviderReloadRetainsTheWarmSaverOnlyForSessionRebinds(stopOnly:
     #expect(commands.contains(["/usr/bin/pkill", "-x", "legacyScreenSaver"]) == resetScreenSaver)
     #expect(waited == (resetScreenSaver ? [[41], [82]] : [[41]]))
     #expect(freshWaits == (stopOnly ? 0 : 1))
+}
+
+/// The system side of a WallpaperAgent restart; no real process is touched.
+/// The agent and saver host have run for a while, so the kernel lists them
+/// behind hundreds of newer processes. `killall` returns before the agent
+/// exits, and on its way out the agent writes its cached store back.
+private final class SimulatedWallpaperAgent {
+    let processes = SimulatedProcessTable()
+    let saverHost: pid_t
+    private(set) var pid: pid_t
+    private(set) var awaitedExits: [Set<pid_t>] = []
+    private let storeURL: URL
+    private var cachedStore: Data
+    private var exiting: pid_t?
+
+    init(storeURL: URL) throws {
+        self.storeURL = storeURL
+        cachedStore = try Data(contentsOf: storeURL)
+        saverHost = processes.launch(SimulatedProcessTable.saverHostPath)
+        pid = processes.launch(SimulatedProcessTable.wallpaperAgentPath)
+        processes.launchUnrelated(800)
+    }
+
+    /// After unlock the agent may already hold the restored Desktop.
+    func rereadStore() throws { cachedStore = try Data(contentsOf: storeURL) }
+
+    var actions: LiveScreenSaverStoreCoordinator.RestartActions {
+        let table = processes.table
+        return .init(
+            processes: { table.processIDs(named: $0) },
+            run: { [self] executable, arguments in
+                switch [executable] + arguments {
+                case ["/usr/bin/killall", "WallpaperAgent"]: exiting = pid
+                case ["/usr/bin/pkill", "-x", "legacyScreenSaver"]: processes.terminate(saverHost)
+                case ["/usr/bin/open", "-gja", WallpaperPlatformConstants.wallpaperAgentApplicationPath]:
+                    // Nothing waited for the old agent, so its flush lands now.
+                    finishExit()
+                    pid = processes.launch(SimulatedProcessTable.wallpaperAgentPath)
+                    cachedStore = (try? Data(contentsOf: storeURL)) ?? Data()
+                default: Issue.record("Unexpected system action: \(executable) \(arguments)")
+                }
+            },
+            waitForExit: { [self] pids, _ in
+                awaitedExits.append(pids)
+                if let exiting, pids.contains(exiting) { finishExit() }
+                return true
+            },
+            waitForFreshAgent: { old in
+                LiveScreenSaverStoreCoordinator.waitForFreshWallpaperAgent(excluding: old, timeout: 0,
+                    processIDs: { table.processIDs(named: "WallpaperAgent") }, sleep: { _ in })
+            })
+    }
+
+    private func finishExit() {
+        guard let exiting else { return }
+        self.exiting = nil
+        processes.terminate(exiting)
+        try? cachedStore.write(to: storeURL, options: .atomic)
+    }
+}
+
+// Each secure lock restarts WallpaperAgent and rebases after its final write.
+// A lookup that missed the long-running agent skipped the exit wait, and its
+// late shutdown flush put the cached Desktop back over the promotion. Manual
+// and OS-initiated locks share this path.
+@Test(arguments: [false, true])
+func lockEffectsWaitForTheRunningSystemAgentBeforeRebasingTheSecurePromotion(automatic: Bool) async throws {
+    let f = try EffectsRouteFixture(); defer { f.cleanup() }
+    let installer = f.installer()
+    try await installer.installLockScreenOnly(videoURL: f.source)
+    let idle = try f.load()
+    let agent = try SimulatedWallpaperAgent(storeURL: f.storeURL)
+    f.onStop = {
+        try LiveScreenSaverStoreCoordinator.restartWallpaperAgent(stopOnly: true, resetScreenSaver: false, actions: agent.actions)
+    }
+    f.onStart = {
+        try LiveScreenSaverStoreCoordinator.restartWallpaperAgent(stopOnly: false, resetScreenSaver: false, actions: agent.actions)
+    }
+    var waited: [Set<pid_t>] = []
+    for _ in 1...2 {
+        f.locked = false
+        if automatic {
+            #expect(try installer.activateLockScreenForCurrentSession() == false,
+                "An idle saver before the password lock cannot promote Desktop")
+        }
+        f.locked = nil // Delayed or missing notification with unavailable CGSession.
+        #expect(try installer.activateLockScreenForCurrentSession() == false)
+        #expect(agent.awaitedExits == waited, "Only a confirmed secure lock restarts the agent")
+        let oldAgent = agent.pid
+        f.locked = true
+        #expect(try installer.activateLockScreenForCurrentSession())
+        waited.append([oldAgent])
+        #expect(agent.awaitedExits == waited, "The stop waits for the agent that is really running")
+        #expect(agent.pid != oldAgent && agent.processes.isRunning(agent.saverHost))
+        let secure = try f.load()
+        let live = secure["AllSpacesAndDisplays"] as! [String: Any]
+        #expect(live["Desktop"] as? NSDictionary == live["Idle"] as? NSDictionary,
+            "The old agent's shutdown flush cannot undo the secure promotion")
+        // Sleep/wake or a duplicate callback in the same session keeps the fresh agent.
+        #expect(try installer.activateLockScreenForCurrentSession() == false)
+        #expect(try await installer.repair(videoURL: f.source, shouldProceed: { true }) == false)
+        #expect(agent.awaitedExits == waited)
+        #expect(try f.load() == secure)
+        f.locked = false // Unlock.
+        #expect(try await installer.restoreDesktopAfterLockScreenSessionAsync())
+        #expect(try f.load() == idle)
+        try agent.rereadStore()
+        agent.processes.launchUnrelated(800)
+    }
+    f.onStop = nil
+    f.onStart = nil
+    try await installer.uninstallAsync()
+    #expect(try f.load() == f.original)
+}
+
+// Install and Remove drain the saver host so it loads the current module; a
+// secure-session rebind keeps it warm.
+@Test(arguments: [false, true])
+func lockEffectsRestartDrainsTheRunningSaverHostOnlyForInstallAndRemove(resetScreenSaver: Bool) throws {
+    let f = try EffectsRouteFixture(); defer { f.cleanup() }
+    let agent = try SimulatedWallpaperAgent(storeURL: f.storeURL)
+    let (oldAgent, saverHost) = (agent.pid, agent.saverHost)
+    try LiveScreenSaverStoreCoordinator.restartWallpaperAgent(stopOnly: true, resetScreenSaver: resetScreenSaver,
+        actions: agent.actions)
+    #expect(agent.awaitedExits == (resetScreenSaver ? [[oldAgent], [saverHost]] : [[oldAgent]]))
+    #expect(agent.processes.isRunning(saverHost) == !resetScreenSaver)
 }
 
 @Test(arguments: [false, true], [false, true])
