@@ -156,6 +156,38 @@ func performTitlebarDoubleClick(_ window: NSWindow, action: TitlebarDoubleClickA
     }
 }
 
+/// How far a window has grown into the usable part of its screen: 0 while any
+/// edge is more than `ramp` points away from the screen's, 1 once it fills it.
+///
+/// The layout eases its margins along this value, so while the window zooms
+/// the controls travel with it instead of jumping on the animation's last frame.
+func windowZoomProgress(_ frame: NSRect, visibleFrame: NSRect, ramp: CGFloat = 160) -> CGFloat {
+    let gap = max(abs(frame.minX - visibleFrame.minX), abs(frame.minY - visibleFrame.minY),
+                  abs(frame.maxX - visibleFrame.maxX), abs(frame.maxY - visibleFrame.maxY))
+    if windowFrameFillsScreen(frame, visibleFrame: visibleFrame) { return 1 }
+    let linear = min(1, max(0, 1 - gap / ramp))
+    return linear * linear * (3 - 2 * linear)
+}
+
+/// The margins between the window edges and the floating panels.
+struct WindowOverlayPadding: Equatable {
+    var top: CGFloat
+    var bottom: CGFloat
+
+    static let windowed = WindowOverlayPadding(top: 18, bottom: 24)
+    /// A window that fills the screen leaves more room under the menu bar and above the Dock.
+    static let zoomed = WindowOverlayPadding(top: 38, bottom: 54)
+    static let fullScreen = WindowOverlayPadding(top: 38, bottom: 68)
+
+    /// Whole points, so text and glass edges stay sharp at every step.
+    static func eased(zoomProgress: CGFloat) -> WindowOverlayPadding {
+        let t = min(1, max(0, zoomProgress))
+        return WindowOverlayPadding(
+            top: (windowed.top + (zoomed.top - windowed.top) * t).rounded(),
+            bottom: (windowed.bottom + (zoomed.bottom - windowed.bottom) * t).rounded())
+    }
+}
+
 /// Whether a window covers the usable part of its screen, however it got there.
 func windowFrameFillsScreen(_ frame: NSRect, visibleFrame: NSRect) -> Bool {
     let tolerance: CGFloat = 2

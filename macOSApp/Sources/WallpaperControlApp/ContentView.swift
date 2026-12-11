@@ -216,9 +216,6 @@ struct ContentView: View {
         !viewModel.isCatalogOpen && !viewModel.isSettingsOpen && !viewModel.isMonitoringOpen
             && !viewModel.isDownloadedWallpapersOpen && !viewModel.isTerminalWallpaperOpen
     }
-    private let topOverlayTopPadding: CGFloat = 18
-    private let zoomedTopOverlayPadding: CGFloat = 38
-    private let fullScreenTopOverlayPadding: CGFloat = 38
     private let dragTitlebarTopOffset: CGFloat = -40
 
     /// The custom title bar reaches from the window's top edge down to the
@@ -3022,39 +3019,22 @@ private final class WindowAccessorView: NSView {
 
 private extension ContentView {
     func resolvedTopOverlayPadding() -> CGFloat {
-        guard let window else { return topOverlayTopPadding }
-        if window.styleMask.contains(.fullScreen) {
-            return fullScreenTopOverlayPadding
-        }
-        if usesZoomedWindowLayout(window) {
-            return zoomedTopOverlayPadding
-        }
-        return topOverlayTopPadding
-    }
-
-    func usesZoomedWindowLayout(_ window: NSWindow) -> Bool {
-        guard !window.styleMask.contains(.fullScreen) else {
-            return false
-        }
-        if window.isZoomed {
-            return true
-        }
-        guard let visibleFrame = window.screen?.visibleFrame else {
-            return false
-        }
-
-        return windowFrameFillsScreen(window.frame, visibleFrame: visibleFrame)
+        resolvedOverlayPadding().top
     }
 
     func resolvedBottomOverlayPadding() -> CGFloat {
-        guard let window else { return 24 }
-        if window.styleMask.contains(.fullScreen) {
-            return 68
+        resolvedOverlayPadding().bottom
+    }
+
+    /// Eased by how close the window is to filling its screen, so the panels
+    /// move with every step of a zoom rather than snapping into place at its end.
+    func resolvedOverlayPadding() -> WindowOverlayPadding {
+        guard let window else { return .windowed }
+        if window.styleMask.contains(.fullScreen) { return .fullScreen }
+        guard let visibleFrame = window.screen?.visibleFrame else {
+            return window.isZoomed ? .zoomed : .windowed
         }
-        if window.isZoomed {
-            return 54
-        }
-        return 24
+        return .eased(zoomProgress: windowZoomProgress(window.frame, visibleFrame: visibleFrame))
     }
 
     func beginWindowInteraction(resizing: Bool) {

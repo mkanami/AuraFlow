@@ -34,6 +34,8 @@ struct TitlebarInteractionTests {
             NSRect(origin: origin, size: NSSize(width: 760, height: 480)),
             NSRect(origin: origin, size: NSSize(width: 1000, height: 640)),
             NSRect(origin: origin, size: NSSize(width: min(1400, visible.width - 40), height: min(900, visible.height - 40))),
+            // Part way through a zoom, the panels sit between their two places.
+            visible.insetBy(dx: 60, dy: 40),
             visible,
         ]
         for requested in frames {
@@ -49,8 +51,8 @@ struct TitlebarInteractionTests {
             }
             let frame = window.frame
             let titlebarHeight = window.frame.height - window.contentLayoutRect.maxY
-            // Panels start lower when the window fills the screen.
-            let panelTop: CGFloat = windowFrameFillsScreen(frame, visibleFrame: visible) ? 38 : 18
+            // Panels start lower as the window grows to fill the screen.
+            let panelTop = WindowOverlayPadding.eased(zoomProgress: windowZoomProgress(frame, visibleFrame: visible)).top
             let panelWidth = WallpaperPlaybackOverlayLayout.width(available: frame.width - 48,
                 includesVolume: model.showsWallpaperVolumeControl)
             let panel = NSRect(x: (frame.width - panelWidth) / 2, y: panelTop, width: panelWidth, height: 40)
@@ -84,6 +86,39 @@ struct TitlebarInteractionTests {
                 #expect(themeFrame.hitTest(center) === button, "\(frame.size): \(type) must keep its click")
             }
         }
+    }
+
+    /// The panels used to keep their small-window margins until the zoom's last
+    /// frame and then jump 20 pt at the top and 30 pt at the bottom.
+    @Test func panelMarginsTravelWithTheWindowThroughAZoom() {
+        let visible = NSRect(x: 0, y: 70, width: 1710, height: 1038)
+        let start = NSRect(x: 355, y: 270, width: 1000, height: 640)
+        var previous = WindowOverlayPadding.eased(zoomProgress: windowZoomProgress(start, visibleFrame: visible))
+        #expect(previous == .windowed)
+        var movingSteps = 0
+        for step in 1...30 {
+            let t = CGFloat(step) / 30
+            let frame = NSRect(x: start.minX + (visible.minX - start.minX) * t,
+                               y: start.minY + (visible.minY - start.minY) * t,
+                               width: start.width + (visible.width - start.width) * t,
+                               height: start.height + (visible.height - start.height) * t)
+            let padding = WindowOverlayPadding.eased(zoomProgress: windowZoomProgress(frame, visibleFrame: visible))
+            #expect(padding.top >= previous.top && padding.bottom >= previous.bottom, "Margins only grow while zooming in")
+            #expect(padding.top - previous.top <= 4 && padding.bottom - previous.bottom <= 5,
+                "Step \(step) moves the panels by \(padding.top - previous.top) and \(padding.bottom - previous.bottom) pt")
+            if padding != previous { movingSteps += 1 }
+            previous = padding
+        }
+        #expect(previous == .zoomed)
+        #expect(movingSteps >= 8, "The panels must move across many frames of the zoom, not only its last")
+    }
+
+    @Test func aWindowFarFromTheScreenEdgesKeepsItsWindowedMargins() {
+        let visible = NSRect(x: 0, y: 70, width: 1710, height: 1038)
+        #expect(windowZoomProgress(NSRect(x: 0, y: 70, width: 1000, height: 1038), visibleFrame: visible) == 0)
+        #expect(windowZoomProgress(NSRect(x: 20, y: 90, width: 1400, height: 900), visibleFrame: visible) == 0)
+        #expect(windowZoomProgress(visible.insetBy(dx: 1, dy: 1), visibleFrame: visible) == 1)
+        #expect(WindowOverlayPadding.eased(zoomProgress: 0.5) == WindowOverlayPadding(top: 28, bottom: 39))
     }
 
     @Test func doubleClickZoomsAndReturnsToTheEarlierSize() throws {
