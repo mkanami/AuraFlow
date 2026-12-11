@@ -1,5 +1,6 @@
 import AppKit
 import AuraTerminalWallpaperCore
+import Combine
 import SwiftUI
 
 @MainActor
@@ -12,6 +13,7 @@ final class AuraFlowApplication {
     let viewModel: AppViewModel
     private var mainWindow: NSWindow?
     private var previewVisibilityMonitor: WallpaperPreviewVisibilityMonitor?
+    private var statusMenu: AuraFlowStatusMenu?
 
     private init() {
         let previewStore = WallpaperPreviewSelectionStore()
@@ -70,6 +72,72 @@ final class AuraFlowApplication {
         window.orderFrontRegardless()
     }
 
+    func installStatusMenu() {
+        guard statusMenu == nil else { return }
+        let menu = AuraFlowStatusMenu(
+            state: { [unowned self] in statusMenuState() },
+            perform: { [weak self] in self?.performStatusMenuAction($0) },
+            willOpen: { [weak terminalWallpaperViewModel] in terminalWallpaperViewModel?.refresh() },
+            changes: Publishers.Merge3(
+                viewModel.objectWillChange.map { _ in () },
+                terminalWallpaperViewModel.objectWillChange.map { _ in () },
+                previewSelectionStore.objectWillChange.map { _ in () }
+            ).eraseToAnyPublisher()
+        )
+        menu.install()
+        statusMenu = menu
+    }
+
+    func statusMenuState() -> AuraFlowStatusMenuState {
+        Self.statusMenuState(viewModel: viewModel, terminal: terminalWallpaperViewModel)
+    }
+
+    static func statusMenuState(viewModel: AppViewModel, terminal: TerminalWallpaperViewModel) -> AuraFlowStatusMenuState {
+        let removeTarget = WallpaperMenuActionPolicy.removeTarget(
+            terminalRuntimeActive: terminal.status.running,
+            videoRuntimeActive: viewModel.hasInstalledWallpaperSessionForControls,
+            webRuntimeActive: viewModel.wallpaperEngine.runtimeActive
+        )
+        let removeDisabled = removeTarget == .none
+            || viewModel.wallpaperEngine.isBusy
+            || (removeTarget == .video && (!viewModel.canClearWallpaper || viewModel.isBusy || viewModel.isLifecycleBusy))
+            || (removeTarget == .terminal && terminal.isBusy)
+        return AuraFlowStatusMenuState(
+            canStart: viewModel.canStart && !terminal.isBusy,
+            canLock: viewModel.canApplyLockScreenOnly,
+            playbackTitle: viewModel.playbackButtonTitle,
+            canTogglePlayback: viewModel.canTogglePlayback,
+            canRemove: !removeDisabled,
+            canChangeWallpaper: viewModel.canClearWallpaper
+        )
+    }
+
+    private func performStatusMenuAction(_ action: AuraFlowStatusMenuAction) {
+        let viewModel = viewModel
+        // Wallpaper commands run once the menu has closed; window commands
+        // first bring the window up.
+        func afterMenuCloses(_ work: @escaping @MainActor () -> Void) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { MainActor.assumeIsolated { work() } }
+        }
+        func inWindow(_ work: @escaping @MainActor () -> Void) {
+            showMainWindow()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { MainActor.assumeIsolated { work() } }
+        }
+        switch action {
+        case .openWindow: showMainWindow()
+        case .start: afterMenuCloses { viewModel.start() }
+        case .lock: afterMenuCloses { viewModel.applyLockScreenOnly() }
+        case .togglePlayback: afterMenuCloses { viewModel.togglePlayback() }
+        case .remove: afterMenuCloses { viewModel.clearWallpaper() }
+        case .chooseVideo: inWindow { viewModel.chooseVideoFromMenuBar() }
+        case .catalog: inWindow { viewModel.openCatalogFromMenuBar() }
+        case .terminal:
+            inWindow { viewModel.openTerminalWallpaper() }
+            NSApp.activate(ignoringOtherApps: true)
+        case .quit: NSApp.terminate(nil)
+        }
+    }
+
     private func makeMainWindow() -> NSWindow {
         let size = preferredWindowSize()
         let visibleFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
@@ -100,6 +168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSWindow.allowsAutomaticWindowTabbing = false
+        AuraFlowApplication.shared.installStatusMenu()
         scheduleMainWindowReveal()
     }
 
@@ -110,6 +179,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
+    }
+
+    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
+        true
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -132,12 +205,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+/// AppKit runs AuraFlow: its window and its menu bar item are AppKit objects.
+/// A SwiftUI App needs at least one scene, and each kind brought something of
+/// its own: MenuBarExtra a menu bar item that redrew itself in a loop, Settings
+/// an empty window that macOS could open and then restore at every launch.
 @main
-struct WallpaperControlApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var viewModel: AppViewModel
-
-    init() {
+enum WallpaperControlApp {
+    static func main() {
         let verifyResources = CommandLine.arguments.contains("--verify-resources")
         do {
             let bundle = try AppResources.validate()
@@ -161,213 +235,22 @@ struct WallpaperControlApp: App {
             if verifyResources {
                 FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
             } else {
-                let alert = NSAlert()
-                alert.messageText = "AuraFlow could not open"
-                alert.informativeText = error.localizedDescription
-                alert.runModal()
+                MainActor.assumeIsolated {
+                    _ = NSApplication.shared
+                    let alert = NSAlert()
+                    alert.messageText = "AuraFlow could not open"
+                    alert.informativeText = error.localizedDescription
+                    alert.runModal()
+                }
             }
             exit(EXIT_FAILURE)
         }
-        _viewModel = StateObject(wrappedValue: AuraFlowApplication.shared.viewModel)
-    }
-
-    var body: some Scene {
-        MenuBarExtra {
-            MenuBarControls(
-                viewModel: viewModel,
-                terminalWallpaperViewModel: AuraFlowApplication.shared.terminalWallpaperViewModel,
-                previewSelectionStore: AuraFlowApplication.shared.previewSelectionStore
-            )
-        } label: {
-            MenuBarIcon()
-        }
-        .commands {
-            CommandGroup(replacing: .newItem) {}
-        }
-
-    }
-}
-
-private struct MenuBarControls: View {
-    @ObservedObject var viewModel: AppViewModel
-    @ObservedObject var terminalWallpaperViewModel: TerminalWallpaperViewModel
-    @ObservedObject var previewSelectionStore: WallpaperPreviewSelectionStore
-    @State private var menuOpenedAt: Date = .distantPast
-
-    private var terminalRuntimeActive: Bool { terminalWallpaperViewModel.status.running }
-    private var videoRuntimeActive: Bool { viewModel.hasInstalledWallpaperSessionForControls }
-    private var removeTarget: WallpaperMenuRuntimeTarget {
-        WallpaperMenuActionPolicy.removeTarget(
-            terminalRuntimeActive: terminalRuntimeActive,
-            videoRuntimeActive: videoRuntimeActive,
-            webRuntimeActive: viewModel.wallpaperEngine.runtimeActive
-        )
-    }
-    private var canStartSelectedPreview: Bool {
-        viewModel.canStart && !terminalWallpaperViewModel.isBusy
-    }
-
-    var body: some View {
-        Button("Open AuraFlow") {
-            openMainWindow()
-        }
-
-        Divider()
-
-        Button("Start") {
-            guard allowActionAfterMenuOpen else { return }
-            performMenuBarActionAfterDismiss {
-                viewModel.start()
-            }
-        }
-        .disabled(!canStartSelectedPreview)
-
-        Button("Lock") {
-            guard allowActionAfterMenuOpen else { return }
-            performMenuBarActionAfterDismiss {
-                viewModel.applyLockScreenOnly()
-            }
-        }
-        .disabled(!viewModel.canApplyLockScreenOnly)
-
-        Button(viewModel.playbackButtonTitle) {
-            guard allowActionAfterMenuOpen else { return }
-            performMenuBarActionAfterDismiss {
-                viewModel.togglePlayback()
-            }
-        }
-        .disabled(!viewModel.canTogglePlayback)
-
-        Button("Remove Wallpaper") {
-            guard allowActionAfterMenuOpen else { return }
-            performMenuBarActionAfterDismiss {
-                viewModel.clearWallpaper()
-            }
-        }
-        .disabled(
-            removeTarget == .none
-                || viewModel.wallpaperEngine.isBusy
-                || (removeTarget == .video && (!viewModel.canClearWallpaper || viewModel.isBusy || viewModel.isLifecycleBusy))
-                || (removeTarget == .terminal && terminalWallpaperViewModel.isBusy)
-        )
-
-        Menu("Change Wallpaper…") {
-            Button("Choose video or image…") {
-                guard allowActionAfterMenuOpen else { return }
-                changeWallpaperFromMenuBar()
-            }
-        }
-        .disabled(!viewModel.canClearWallpaper)
-
-        Button("Wallpaper Catalog") {
-            guard allowActionAfterMenuOpen else { return }
-            openCatalogFromMenuBar()
-        }
-
-        Button("Terminal Wallpaper…") {
-            guard allowActionAfterMenuOpen else { return }
-            openTerminalWallpaper()
-        }
-
-        Divider()
-
-        Button("Quit AuraFlow") {
-            NSApp.terminate(nil)
-        }
-        .onAppear {
-            menuOpenedAt = Date()
-            terminalWallpaperViewModel.refresh()
+        MainActor.assumeIsolated {
+            let application = NSApplication.shared
+            let delegate = AppDelegate()
+            application.delegate = delegate
+            AuraFlowMainMenu().install(in: application)
+            withExtendedLifetime(delegate) { application.run() }
         }
     }
-
-    private var allowActionAfterMenuOpen: Bool {
-        Date().timeIntervalSince(menuOpenedAt) > 0.35
-    }
-
-    private func openMainWindow() {
-        AuraFlowApplication.shared.showMainWindow()
-    }
-
-    private func changeWallpaperFromMenuBar() {
-        openMainWindow()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            viewModel.chooseVideoFromMenuBar()
-        }
-    }
-
-    private func openCatalogFromMenuBar() {
-        openMainWindow()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            viewModel.openCatalogFromMenuBar()
-        }
-    }
-
-    private func openTerminalWallpaper() {
-        openMainWindow()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            viewModel.openTerminalWallpaper()
-        }
-        NSApp.activate(ignoringOtherApps: true)
-    }
-
-    private func performMenuBarActionAfterDismiss(_ action: @escaping () -> Void) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-            action()
-        }
-    }
-}
-
-private struct MenuBarIcon: View {
-    var body: some View {
-        Image(nsImage: Self.menuBarTemplateIcon)
-            .renderingMode(.template)
-            .accessibilityLabel("AuraFlow")
-    }
-
-    private static let menuBarTemplateIcon: NSImage = {
-        let size = NSSize(width: 18, height: 18)
-        let image = NSImage(size: size)
-
-        image.lockFocus()
-        NSColor.black.setStroke()
-
-        let framePath = NSBezierPath(roundedRect: NSRect(x: 2.4, y: 7.3, width: 13.2, height: 8.1), xRadius: 2.4, yRadius: 2.4)
-        framePath.lineWidth = 1.75
-        framePath.lineCapStyle = .round
-        framePath.lineJoinStyle = .round
-        framePath.stroke()
-
-        let wave = NSBezierPath()
-        wave.move(to: NSPoint(x: 3.6, y: 11.2))
-        wave.curve(
-            to: NSPoint(x: 14.4, y: 11.2),
-            controlPoint1: NSPoint(x: 5.5, y: 12.9),
-            controlPoint2: NSPoint(x: 8.8, y: 9.4)
-        )
-        wave.lineWidth = 1.65
-        wave.lineCapStyle = .round
-        wave.lineJoinStyle = .round
-        wave.stroke()
-
-        let loop = NSBezierPath()
-        loop.appendArc(withCenter: NSPoint(x: 9.0, y: 5.4), radius: 2.7, startAngle: 208, endAngle: 18, clockwise: false)
-        loop.lineWidth = 1.65
-        loop.lineCapStyle = .round
-        loop.lineJoinStyle = .round
-        loop.stroke()
-
-        let arrow = NSBezierPath()
-        arrow.move(to: NSPoint(x: 7.2, y: 2.95))
-        arrow.line(to: NSPoint(x: 6.25, y: 3.95))
-        arrow.move(to: NSPoint(x: 7.2, y: 2.95))
-        arrow.line(to: NSPoint(x: 8.45, y: 3.15))
-        arrow.lineWidth = 1.65
-        arrow.lineCapStyle = .round
-        arrow.lineJoinStyle = .round
-        arrow.stroke()
-
-        image.unlockFocus()
-        image.isTemplate = true
-        return image
-    }()
 }
