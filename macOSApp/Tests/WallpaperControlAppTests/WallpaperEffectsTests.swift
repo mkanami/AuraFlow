@@ -27,7 +27,8 @@ struct WallpaperEffectsTests {
         var activity = WallpaperEffectsActivity()
         view.applyActivity(activity)
         view.renderFrame(deltaTime: 1.0 / 60, cursor: CGPoint(x: 1, y: 1))
-        #expect(motionLayer.affineTransform() != .identity)
+        let composed = motionLayer.affineTransform()
+        #expect(composed != .identity)
         if disabled {
             settings.enabled = false
             view.update(settings: settings)
@@ -38,7 +39,8 @@ struct WallpaperEffectsTests {
         let writes = motionLayer.transformWrites
         for _ in 0..<1_000 { view.applyActivity(activity) }
         #expect(motionLayer.transformWrites == writes)
-        #expect(motionLayer.affineTransform() == .identity && !view.isAnimating)
+        // Disabling resets; a hidden window keeps its geometry for when it shows again.
+        #expect(motionLayer.affineTransform() == (disabled ? .identity : composed) && !view.isAnimating)
         settings.enabled = true
         view.update(settings: settings)
         activity.windowVisible = true
@@ -176,8 +178,8 @@ struct WallpaperEffectsTests {
         #expect(!hints.systemSuspended(at: 30) && !hints.saverSuspended(at: 30))
     }
 
-    @Test(arguments: [0, 1, 2, 3, 4]) @MainActor
-    func hiddenPausedInactiveAndAccessibilityStatesStopRendering(reason: Int) {
+    @Test(arguments: [1, 2, 3, 4]) @MainActor
+    func pausedInactiveAndAccessibilityStatesStopRenderingAndReset(reason: Int) {
         let view = WallpaperEffectsView(content: NSView(frame: CGRect(x: 0, y: 0, width: 800, height: 500)), store: nil)
         view.update(settings: WallpaperEffectsPreset.aurora.settings)
         var activity = WallpaperEffectsActivity()
@@ -185,7 +187,6 @@ struct WallpaperEffectsTests {
         for _ in 0..<30 { view.renderFrame(deltaTime: 1.0 / 30, cursor: CGPoint(x: 1, y: 1)) }
         #expect(view.isAnimating)
         switch reason {
-        case 0: activity.windowVisible = false
         case 1: activity.playbackPaused = true
         case 2: activity.sessionActive = false
         case 3: activity.reduceMotion = true
@@ -195,6 +196,45 @@ struct WallpaperEffectsTests {
         #expect(!view.isAnimating)
         #expect(view.subviews.first?.layer?.affineTransform() == .identity)
         #expect(view.subviews.first?.layer?.filters == nil)
+    }
+
+    /// Switching Spaces reports the Desktop window as hidden for a moment.
+    /// The parallax zoom, offset, blur crop and smoothed cursor must survive,
+    /// so the wallpaper shows again exactly where it was, without a jump.
+    @Test(arguments: [false, true]) @MainActor
+    func aSpaceSwitchKeepsTheParallaxFrameWhereItWas(blur: Bool) throws {
+        let view = WallpaperEffectsView(content: NSView(frame: CGRect(x: 0, y: 0, width: 1200, height: 800)), store: nil)
+        var settings = WallpaperEffectsPreset.sunlight.settings
+        settings.parallaxEnabled = true; settings.parallaxAmount = 0.6
+        settings.blurEnabled = blur; settings.blurAmount = 0.4
+        view.update(settings: settings)
+        var activity = WallpaperEffectsActivity()
+        view.applyActivity(activity)
+        for _ in 0..<60 { view.renderFrame(deltaTime: 1.0 / 60, cursor: CGPoint(x: 0.8, y: -0.5)) }
+        let motionLayer = try #require(view.subviews.first?.layer)
+        let before = motionLayer.affineTransform()
+        let filters = motionLayer.filters?.count ?? 0
+        let cursor = view.status.cursorX
+        #expect(before.a > 1 && abs(before.tx) > 1)
+
+        activity.windowVisible = false
+        for _ in 0..<5 { view.applyActivity(activity) } // Polls during the swipe.
+        view.layout() // A layout pass while hidden must not reset it either.
+        #expect(!view.isAnimating && view.status.pauseReason == "hidden" && !view.status.active)
+        #expect(motionLayer.affineTransform() == before && (motionLayer.filters?.count ?? 0) == filters)
+
+        activity.windowVisible = true
+        view.applyActivity(activity)
+        #expect(view.isAnimating && view.status.active)
+        #expect(motionLayer.affineTransform() == before, "The wallpaper must reappear where it was")
+        #expect(view.status.cursorX == cursor && (motionLayer.filters?.count ?? 0) == filters)
+        view.renderFrame(deltaTime: 1.0 / 60, cursor: CGPoint(x: 0.8, y: -0.5))
+        #expect(abs(motionLayer.affineTransform().tx - before.tx) < 1, "The first frame back continues smoothly")
+
+        // Other pauses, such as Stop on the visible Desktop, still reset as before.
+        activity.playbackPaused = true; view.applyActivity(activity)
+        #expect(motionLayer.affineTransform() == .identity && motionLayer.filters == nil)
+        #expect(view.window == nil)
     }
 
     @Test(arguments: [false, true]) @MainActor

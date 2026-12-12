@@ -47,6 +47,9 @@ public final class WallpaperEffectsView: NSView {
     private var presentationActive = false
     private var pauseReason: String? = "hidden"
     private var renderedFrames: UInt64 = 0
+    /// The Desktop or preview window stopped being visible while effects ran;
+    /// its parallax geometry is held, see `holdGeometryWhileHidden()`.
+    private var holdingHiddenGeometry = false
     private var loggedActivity: String?
     var isAnimating: Bool { frameClock != nil }
     var animationFramesPerSecond: Double { frameClock?.framesPerSecond ?? 0 }
@@ -255,14 +258,16 @@ public final class WallpaperEffectsView: NSView {
         }
         guard pauseReason == nil else {
             rainLightingSampler.stop()
-            stopGlass()
             stopAnimation()
+            stopGlass()
+            if holdGeometryWhileHidden() { return }
             // Polling an already dormant surface must not dirty its layers
             // and trigger another Core Animation/AppKit display cycle.
             if presentationActive || filtersApplied { resetPresentation() }
             return
         }
         if !presentationActive { updateFilters(active: true) }
+        holdingHiddenGeometry = false
         presentationActive = true
         if settings.rainEnabled, settings.rainAmount > 0 {
             rainLightingSampler.sample(content: wallpaperContent, surfaceID: rainLightingSurfaceID,
@@ -288,8 +293,26 @@ public final class WallpaperEffectsView: NSView {
         }
     }
 
+    /// Switching Spaces, or another window briefly covering the Desktop,
+    /// reports the window as hidden. Resetting then dropped the parallax zoom
+    /// and offset (and the blur crop), so the wallpaper jumped when it showed
+    /// again. While only hidden, keep that geometry, the filters and the
+    /// smoothed cursor; the clock and the glass pass still stop. The Lock
+    /// Screen surface keeps its own stop/start lifecycle.
+    private func holdGeometryWhileHidden() -> Bool {
+        guard !isScreenSaver, pauseReason == "hidden", presentationActive || holdingHiddenGeometry else {
+            holdingHiddenGeometry = false
+            return false
+        }
+        holdingHiddenGeometry = true
+        presentationActive = false
+        return true
+    }
+
     func renderFrame(deltaTime: Double, cursor: CGPoint?, at frameTime: CFTimeInterval? = nil) {
         guard !isPreview || !previewInteractionActive else { return }
+        // Held geometry stays as it is until the window is visible again.
+        guard !holdingHiddenGeometry else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if settings.hasVisibleEffects && presentationActive {
@@ -351,6 +374,7 @@ public final class WallpaperEffectsView: NSView {
 
     private func resetPresentation() {
         presentationActive = false
+        holdingHiddenGeometry = false
         stopGlass()
         motion = WallpaperEffectsMotion()
         overlay.resetInteraction()
