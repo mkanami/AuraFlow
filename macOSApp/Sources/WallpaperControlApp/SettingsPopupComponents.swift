@@ -106,10 +106,10 @@ struct SettingsRow<Accessory: View>: View {
 struct SettingsSwitch: View {
     let title: String
     let isOn: Bool
-    let onChange: (Bool) -> Void
+    let onChange: @MainActor @Sendable (Bool) -> Void
 
     var body: some View {
-        Toggle(title, isOn: Binding(get: { isOn }, set: onChange))
+        Toggle(title, isOn: Binding(get: { isOn }, set: { value in onChange(value) }))
             .labelsHidden()
             .toggleStyle(.switch)
             .tint(.accentColor)

@@ -224,7 +224,7 @@ public struct WallpaperEffectsSettings: Codable, Equatable, Sendable {
     }
 }
 
-public enum WallpaperEffectsPreset: String, CaseIterable, Identifiable {
+public enum WallpaperEffectsPreset: String, CaseIterable, Identifiable, Sendable {
     case aurora, sunlight, fireflies, frost, mist, drizzle
     case lights, water, bubbles
     public static let allCases: [Self] = [.frost, .lights, .water, .bubbles]
