@@ -38,6 +38,18 @@ private final class EffectsNativeInstaller: ModernLockScreenInstalling {
     #expect(try f.load() == f.original)
 }
 
+@Test func effectsRendererAloneDoesNotAdvertiseNativeRouteWithoutAerialSlot() async throws {
+    let f = try EffectsRouteFixture(); defer { f.cleanup() }
+    // The renderer ships inside the compatibility saver. Without live
+    // effects every install goes through Aerial, which has no free slot.
+    f.native.isAvailable = false
+    try WallpaperEffectsStore(appSupportURL: f.root).save(WallpaperEffectsSettings())
+    #expect(f.installer().isAvailable == false)
+
+    try WallpaperEffectsStore(appSupportURL: f.root).save(WallpaperEffectsPreset.sunlight.settings)
+    #expect(f.installer().isAvailable)
+}
+
 private final class EffectsRouteFixture {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("AuraLockEffects-\(UUID())")
     var storeURL: URL { root.appendingPathComponent("Index.plist") }

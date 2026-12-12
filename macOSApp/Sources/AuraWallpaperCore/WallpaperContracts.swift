@@ -94,6 +94,11 @@ public struct ControlStatus: Codable, Equatable, Sendable {
     public var autostart_plist_exists: Bool?
     public var autostart_service_loaded: Bool?
     public var autostart_service_running: Bool?
+    /// Non-fatal Lock Screen outcome of the last Start or Lock action, such
+    /// as a downgrade to the compatibility screen saver. Desktop playback is
+    /// already running when this is set; the UI shows it as a notice, not as
+    /// a failed operation.
+    public var lock_screen_notice: String?
 
     public init(
         contract_version: Int? = AuraWallpaperContract.statusVersion,
@@ -109,7 +114,8 @@ public struct ControlStatus: Codable, Equatable, Sendable {
         lock_screen_only: Bool? = nil,
         autostart_plist_exists: Bool? = nil,
         autostart_service_loaded: Bool? = nil,
-        autostart_service_running: Bool? = nil
+        autostart_service_running: Bool? = nil,
+        lock_screen_notice: String? = nil
     ) {
         self.contract_version = contract_version
         self.running = running
@@ -125,6 +131,7 @@ public struct ControlStatus: Codable, Equatable, Sendable {
         self.autostart_plist_exists = autostart_plist_exists
         self.autostart_service_loaded = autostart_service_loaded
         self.autostart_service_running = autostart_service_running
+        self.lock_screen_notice = lock_screen_notice
     }
 }
 

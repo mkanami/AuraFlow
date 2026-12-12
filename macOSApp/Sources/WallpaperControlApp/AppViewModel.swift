@@ -310,6 +310,29 @@ enum NativeWallpaperControllerError: LocalizedError {
     }
 }
 
+/// What the Lock Screen half of Start or Lock actually installed. The
+/// Desktop and the Lock Screen are separate surfaces: a Lock Screen route
+/// that macOS cannot provide on this Mac downgrades to the compatibility
+/// screen saver instead of failing the whole operation.
+enum LockScreenInstallOutcome: Equatable {
+    case requestedRoute
+    case compatibilityFallback(notice: String)
+
+    var notice: String? {
+        switch self {
+        case .requestedRoute: return nil
+        case .compatibilityFallback(let notice): return notice
+        }
+    }
+}
+
+/// Result of the bounded wait for the running agent to bind the shared
+/// native Lock Screen after Start.
+enum SharedLockScreenReadiness: Equatable {
+    case ready
+    case pending(agentReason: String?)
+}
+
 /// Foundation notification tokens are not annotated Sendable in the current
 /// SDK, although NotificationCenter explicitly permits removing them from a
 /// teardown path. Keep the SDK token behind a tiny immutable ownership box so
@@ -916,10 +939,27 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
     }
 
     private func waitForSharedLockScreenReady(operationID: UInt64) async throws {
+        let readiness = try await awaitSharedLockScreenReadiness(
+            operationID: operationID
+        )
+        guard readiness != .ready else { return }
+        throw NativeWallpaperControllerError.unavailable(
+            "The running wallpaper did not finish preparing for Lock Screen."
+        )
+    }
+
+    /// Waits a bounded time for the agent to bind the shared native Lock
+    /// Screen. Only a stopped agent is an error: the Desktop route is then
+    /// gone. A slow provider restart or bridge handshake leaves the agent
+    /// preparing in the background, and its lock transition path prepares
+    /// the bridge on demand, so the caller decides how to report it.
+    private func awaitSharedLockScreenReadiness(
+        operationID: UInt64
+    ) async throws -> SharedLockScreenReadiness {
         guard nativeBridgeRequired,
               store.appSupportURL.standardizedFileURL
                 == WallpaperRuntimeStore.defaultAppSupportURL().standardizedFileURL
-        else { return }
+        else { return .ready }
         let deadline = Date().addingTimeInterval(8.0)
         while Date() < deadline {
             guard daemonProcessManager.isRunning else {
@@ -927,13 +967,18 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
                     "The wallpaper agent stopped before Lock Screen was ready."
                 )
             }
-            if store.isLockScreenAgentReady(operationID: operationID) { return }
+            if store.isLockScreenAgentReady(operationID: operationID) { return .ready }
             try await Task.sleep(nanoseconds: 50_000_000)
         }
-        throw NativeWallpaperControllerError.unavailable(
-            "The running wallpaper did not finish preparing for Lock Screen."
+        let agentReason = store.loadHealth()?.reason
+        lockScreenLifecycleLogger.warning(
+            "Shared Lock Screen was not ready after Start operation=\(operationID, privacy: .public) agentReason=\(agentReason ?? "none", privacy: .public)"
         )
+        return .pending(agentReason: agentReason)
     }
+
+    static let sharedLockScreenPendingNotice =
+        "The Desktop wallpaper is running. macOS is still preparing the animated Lock Screen in the background; if the next lock shows a still image, press Start again."
 
     func status() throws -> ControlStatus {
         store.status()
@@ -1039,23 +1084,37 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
             // wallpaper is applied to the Desktop and Lock Screen together.
             // The separate Lock button uses installLockScreenOnly() and is the
             // only path that leaves the user's Desktop untouched.
-            try await installLockScreenSaver(using: nextConfig)
+            let lockScreenOutcome = try await installLockScreenSaver(
+                using: nextConfig
+            )
             guard lockScreenPlatform.installationConfirmed else {
                 throw NativeWallpaperControllerError.unavailable(
                     "macOS did not confirm the Desktop and Lock Screen wallpaper configuration."
                 )
             }
-            if nextConfig.show_on_lock_screen == true,
+            var lockScreenNotice = lockScreenOutcome.notice
+            if lockScreenOutcome == .requestedRoute,
+               nextConfig.show_on_lock_screen == true,
                lockScreenCapabilities.supportsSecureLockScreen {
                 // Desktop starts first, so its bridge may still refer to the
                 // provider that existed before installation. Bind the committed
                 // source before reporting Start as ready for a direct lock.
+                // macOS already confirmed the installation above; a slow
+                // handshake is reported, never rolled back over a running
+                // Desktop.
                 store.markLockScreenAgentReady(false)
                 try send(.rearmLockScreen, config: nextConfig)
-                try await waitForSharedLockScreenReady(operationID: nextRuntimeOperationID)
+                let readiness = try await awaitSharedLockScreenReadiness(
+                    operationID: nextRuntimeOperationID
+                )
+                if readiness != .ready {
+                    lockScreenNotice = Self.sharedLockScreenPendingNotice
+                }
             }
             try autostartManager.selectRuntime(.video)
-            return store.status()
+            var status = store.status()
+            status.lock_screen_notice = lockScreenNotice
+            return status
         } catch {
             let rollbackFailures = await rollbackStart(
                 previousConfig: previousConfig,
@@ -1340,7 +1399,7 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
                 "Video file not found: \(normalizedURL.path)"
             )
         }
-        let requiresDedicatedLockScreenAgent =
+        var requiresDedicatedLockScreenAgent =
             lockScreenPlatform.capabilities.supportsSecureLockScreen
         let platformName = lockScreenPlatform.capabilities.platformName
         let requiresNativeBridge = nativeBridgeRequired
@@ -1358,6 +1417,7 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         let playbackURL = blendCache.playbackURL(for: normalizedURL, enabled: blendEnabled)
         let previousSource = store.loadLockScreenOnlySource()
         let systemWallpaperDrawn = systemWallpaperHandoff()
+        let lockScreenOutcome: LockScreenInstallOutcome
         do {
             // The legacy screen-saver host can be relaunched while the
             // installer is selecting the bundle. Persist the new source
@@ -1365,7 +1425,7 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
             // runtime configuration and keeps showing a blank frame until a
             // later manual refresh.
             try store.saveLockScreenOnlySource(normalizedURL)
-            try await installLockScreenSaver(
+            lockScreenOutcome = try await installLockScreenSaver(
                 videoURL: playbackURL,
                 ensureStillFrame: true,
                 lockScreenOnly: true
@@ -1379,6 +1439,11 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         } catch {
             store.restoreLockScreenOnlySource(previousSource)
             throw error
+        }
+        if lockScreenOutcome != .requestedRoute {
+            // The compatibility saver is the complete Lock Screen-only
+            // runtime, exactly as on macOS 13–25.
+            requiresDedicatedLockScreenAgent = false
         }
         let config = try updateConfig { config in
             config.show_on_lock_screen = true
@@ -1430,7 +1495,9 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         // look frozen for 6–8 seconds and duplicated the provider's own
         // bounded health check.
         try autostartManager.selectRuntime(.video)
-        return store.status()
+        var status = store.status()
+        status.lock_screen_notice = lockScreenOutcome.notice
+        return status
     }
 
     func prepareLockScreenMedia(videoURL: URL) async throws {
@@ -1938,11 +2005,13 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         store.metrics()
     }
 
-    private func installLockScreenSaver(using config: ControlConfig) async throws {
+    private func installLockScreenSaver(
+        using config: ControlConfig
+    ) async throws -> LockScreenInstallOutcome {
         let source = URL(fileURLWithPath: config.video_path)
         let videoURL = VideoFrameBlendCache(appSupportURL: store.appSupportURL)
             .playbackURL(for: source, enabled: config.blend_interpolation == true)
-        try await installLockScreenSaver(
+        return try await installLockScreenSaver(
             videoURL: videoURL,
             ensureStillFrame: true,
             lockScreenOnly: false
@@ -2085,7 +2154,7 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
                !previousConfig.video_path.isEmpty,
                FileManager.default.fileExists(atPath: previousConfig.video_path) {
                 do {
-                    try await installLockScreenSaver(using: previousConfig)
+                    _ = try await installLockScreenSaver(using: previousConfig)
                     guard lockScreenPlatform.installationConfirmed else {
                         throw NativeWallpaperControllerError.unavailable(
                             "macOS did not confirm the previous wallpaper configuration."
@@ -2139,11 +2208,12 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         )
     }
 
+    @discardableResult
     private func installLockScreenSaver(
         videoURL: URL,
         ensureStillFrame: Bool,
         lockScreenOnly: Bool
-    ) async throws {
+    ) async throws -> LockScreenInstallOutcome {
         let useLegacyFallback = shouldUseLegacyNativeFallback
         // Keep a cached frame for the app's desktop recovery path, but do not
         // replace macOS's live Lock Screen descriptor with an image wallpaper.
@@ -2177,27 +2247,56 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
                     ? videoURL
                     : nil
             )
+            return .requestedRoute
+        }
+        try requireNativeBridgeIfNeeded()
+        do {
+            try await installNativeLockScreenRoute(
+                videoURL: videoURL,
+                lockScreenOnly: lockScreenOnly
+            )
+            return .requestedRoute
+        } catch let error as AerialLockScreenInstallerError
+            where error.allowsLegacyLockScreenFallback {
+            // macOS has no Aerial slot AuraFlow may reserve (none downloaded,
+            // all in use, or the reserved one was replaced). The installer
+            // rolled its own transaction back, so the compatibility saver can
+            // take the Lock Screen without touching the user's descriptors.
+            lockScreenLifecycleLogger.notice(
+                "Native Lock Screen route unavailable, installing compatibility screen saver: \(error.localizedDescription, privacy: .public)"
+            )
+            try await lockScreenPlatform.installLegacyLockScreenFallback(
+                videoURL: videoURL,
+                restoringLockScreenOnlyVideoURL: nil
+            )
+            return .compatibilityFallback(
+                notice: error.legacyFallbackNotice
+                    ?? error.localizedDescription
+            )
+        }
+    }
+
+    private func installNativeLockScreenRoute(
+        videoURL: URL,
+        lockScreenOnly: Bool
+    ) async throws {
+        let config = store.loadConfig()
+        let scaleMode = WallpaperScaleMode(
+            rawValue: config.scale_mode ?? ""
+        ) ?? .fill
+        if lockScreenOnly {
+            try await lockScreenPlatform.installLockScreenOnly(
+                videoURL: videoURL,
+                playbackSpeed: config.playback_speed,
+                scaleMode: scaleMode
+            )
         } else {
-            try requireNativeBridgeIfNeeded()
-            let config = store.loadConfig()
-            if lockScreenOnly {
-                try await lockScreenPlatform.installLockScreenOnly(
-                    videoURL: videoURL,
-                    playbackSpeed: config.playback_speed,
-                    scaleMode: WallpaperScaleMode(
-                        rawValue: config.scale_mode ?? ""
-                    ) ?? .fill
-                )
-            } else {
-                try await waitForDesktopSurface()
-                try await lockScreenPlatform.installForDesktopAgent(
-                    videoURL: videoURL,
-                    playbackSpeed: config.playback_speed,
-                    scaleMode: WallpaperScaleMode(
-                        rawValue: config.scale_mode ?? ""
-                    ) ?? .fill
-                )
-            }
+            try await waitForDesktopSurface()
+            try await lockScreenPlatform.installForDesktopAgent(
+                videoURL: videoURL,
+                playbackSpeed: config.playback_speed,
+                scaleMode: scaleMode
+            )
         }
     }
 
@@ -2286,6 +2385,9 @@ final class AppViewModel: ObservableObject {
     @Published var statusMessage: String?
     @Published var alertMessage: String?
     @Published var successBannerMessage: String?
+    /// Lock Screen downgrade or pending notice from the last Start/Lock. It
+    /// stays visible until the next route change or until dismissed.
+    @Published var lockScreenNoticeMessage: String?
     @Published private(set) var controllerAvailable: Bool = false
     @Published private(set) var lockScreenCapabilities: PlatformCapabilities = .legacyMacOS
     @Published private(set) var adaptiveGlassAppearance: AdaptiveGlassAppearance = .default
@@ -3046,6 +3148,9 @@ final class AppViewModel: ObservableObject {
                 },
                 showSuccessBanner: { [weak self] message in
                     self?.showSuccessBanner(message)
+                },
+                setLockScreenNotice: { [weak self] message in
+                    self?.lockScreenNoticeMessage = message
                 },
                 scheduleFallbackRetry: { [weak self] in
                     self?.scheduleLockScreenProviderFallbackRetry()

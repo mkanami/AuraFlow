@@ -499,6 +499,13 @@ struct ContentView: View {
                     SuccessBanner(text: success)
                 }
 
+                if let notice = viewModel.lockScreenNoticeMessage,
+                   viewModel.alertMessage == nil {
+                    NoticeBanner(text: notice) {
+                        viewModel.lockScreenNoticeMessage = nil
+                    }
+                }
+
                 if let alert = viewModel.alertMessage {
                     ErrorBanner(text: alert)
                 }
@@ -2751,10 +2758,29 @@ struct SuccessBanner: View {
     }
 }
 
+/// Non-fatal outcome that the user may act on, such as the Lock Screen
+/// running on the compatibility screen saver while the Desktop plays.
+struct NoticeBanner: View {
+    let text: String
+    let dismiss: () -> Void
+
+    var body: some View {
+        AuraNotificationBanner(
+            text: text,
+            systemImage: "info.circle.fill",
+            iconColor: .cyan,
+            lineLimit: 4,
+            dismiss: dismiss
+        )
+    }
+}
+
 private struct AuraNotificationBanner: View {
     let text: String
     let systemImage: String
     let iconColor: Color
+    var lineLimit: Int = 2
+    var dismiss: (() -> Void)? = nil
     @Environment(\.adaptiveGlassAppearance) private var adaptiveGlassAppearance
 
     var body: some View {
@@ -2764,7 +2790,17 @@ private struct AuraNotificationBanner: View {
             Text(UserFacingMessageFormatter.format(text))
                 .font(.callout)
                 .foregroundStyle(adaptiveGlassAppearance.bottomTextTone.primaryTextColor)
-                .lineLimit(2)
+                .lineLimit(lineLimit)
+            if let dismiss {
+                Spacer(minLength: 0)
+                Button(action: dismiss) {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(adaptiveGlassAppearance.bottomTextTone.primaryTextColor)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss")
+            }
         }
         .padding(.vertical, 10)
         .padding(.horizontal, 14)

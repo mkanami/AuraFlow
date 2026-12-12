@@ -58,7 +58,14 @@ public final class LiveEffectsLockScreenInstaller: ModernLockScreenInstalling {
         }
     }
 
-    public var isAvailable: Bool { native.isAvailable || rendererAvailable }
+    /// The bundled renderer is installed together with the compatibility
+    /// screen saver, so its presence alone says nothing about the route that
+    /// the next install will take. Without live effects every install goes
+    /// through the native Aerial installer, which needs a free Aerial slot.
+    public var isAvailable: Bool {
+        if wantsLiveEffects || usesLiveEffects { return rendererAvailable }
+        return native.isAvailable
+    }
     public var isInstalled: Bool { usesLiveEffects || native.isInstalled }
     public var installationConfirmed: Bool { usesLiveEffects ? lockScreenOnlyStatus(videoURL: nil).isReady : native.installationConfirmed }
     public var requiresLockScreenSessionPromotion: Bool {

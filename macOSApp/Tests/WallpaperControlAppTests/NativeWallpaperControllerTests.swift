@@ -374,6 +374,9 @@ private final class RecordingLockScreenSaverInstaller: LockScreenSaverInstalling
     private(set) var playbackSpeedUpdates: [(URL, Double)] = []
     private(set) var scaleModeUpdates: [(URL, WallpaperScaleMode)] = []
     var installError: TestInstallerError?
+    /// Simulates the native Aerial installer finding no usable slot.
+    var nativeAerialError: AerialLockScreenInstallerError?
+    private(set) var legacyFallbackVideoURL: URL?
     var failNextDesktopInstall = false
     var uninstallError: TestInstallerError?
     var scaleModeUpdateError: TestInstallerError?
@@ -403,12 +406,22 @@ private final class RecordingLockScreenSaverInstaller: LockScreenSaverInstalling
     func installForDesktopAgent(videoURL: URL) throws {
         desktopAgentInstallCallCount += 1
         onInstallForDesktopAgent?()
+        if let nativeAerialError { throw nativeAerialError }
         try install(videoURL: videoURL)
+    }
+
+    func installLegacyLockScreenFallback(
+        videoURL: URL,
+        restoringLockScreenOnlyVideoURL: URL?
+    ) throws {
+        legacyFallbackVideoURL = videoURL
+        installedVideoURL = videoURL
     }
 
     func installLockScreenOnly(videoURL: URL) throws {
         sourceAtInstall = sourceProviderAtInstall?()
         onInstallLockScreenOnly?()
+        if let nativeAerialError { throw nativeAerialError }
         if let installError {
             throw installError
         }
@@ -755,6 +768,83 @@ func runtimeNativeBridgeCancellationKeepsSecureRoute(reason: String) throws {
     #expect(command?.config?.video_path == fixture.videoURL.path)
     #expect(installer.installedVideoURL == fixture.videoURL)
     #expect(installer.installedLockScreenOnlyVideoURL == nil)
+}
+
+@Test func startWithoutAerialSlotKeepsDesktopAndFallsBackToCompatibilitySaver() async throws {
+    let fixture = try NativeRuntimeFixture("start-no-aerial-slot")
+    defer { fixture.cleanup() }
+
+    let installer = RecordingLockScreenSaverInstaller()
+    installer.nativeAerialError = .aerialAssetUnavailable
+    let controller = try NativeWallpaperController(
+        store: fixture.store,
+        helperURL: fixture.helperURL,
+        lockScreenSaverInstaller: installer
+    )
+    let status = try await controller.start(videoURL: fixture.videoURL, speed: 1.0)
+
+    #expect(fixture.store.processIsAlive(pid: status.pid))
+    #expect(fixture.store.loadConfig().video_path == fixture.videoURL.path)
+    #expect(installer.legacyFallbackVideoURL == fixture.videoURL)
+    #expect(status.lock_screen_notice?.contains("System Settings > Wallpaper") == true)
+    // The compatibility saver owns the Lock Screen, so Start must not ask
+    // the agent to bind a native route that was never installed.
+    #expect(fixture.store.loadCommand()?.action == .reload)
+}
+
+@Test func startWithReplacedAerialSlotFallsBackWithItsOwnNotice() async throws {
+    let fixture = try NativeRuntimeFixture("start-replaced-aerial-slot")
+    defer { fixture.cleanup() }
+
+    let installer = RecordingLockScreenSaverInstaller()
+    installer.nativeAerialError = .aerialAssetReplacedBySystem
+    let controller = try NativeWallpaperController(
+        store: fixture.store,
+        helperURL: fixture.helperURL,
+        lockScreenSaverInstaller: installer
+    )
+    let status = try await controller.start(videoURL: fixture.videoURL, speed: 1.0)
+
+    #expect(fixture.store.processIsAlive(pid: status.pid))
+    #expect(installer.legacyFallbackVideoURL == fixture.videoURL)
+    #expect(status.lock_screen_notice?.contains("replaced") == true)
+}
+
+@Test func startStillFailsWhenTheLockScreenTransactionItselfFails() async throws {
+    let fixture = try NativeRuntimeFixture("start-native-store-failure")
+    defer { fixture.cleanup() }
+
+    let installer = RecordingLockScreenSaverInstaller()
+    installer.nativeAerialError = .wallpaperStoreUpdateFailed
+    let controller = try NativeWallpaperController(
+        store: fixture.store,
+        helperURL: fixture.helperURL,
+        lockScreenSaverInstaller: installer
+    )
+    await expectAsyncThrowing(AerialLockScreenInstallerError.self) {
+        _ = try await controller.start(videoURL: fixture.videoURL, speed: 1.0)
+    }
+    #expect(installer.legacyFallbackVideoURL == nil)
+}
+
+@Test func lockScreenOnlyWithoutAerialSlotUsesCompatibilitySaverWithoutAgent() async throws {
+    let fixture = try NativeRuntimeFixture("lock-only-no-aerial-slot")
+    defer { fixture.cleanup() }
+
+    let installer = RecordingLockScreenSaverInstaller()
+    installer.nativeAerialError = .aerialAssetUnavailable
+    let controller = try NativeWallpaperController(
+        store: fixture.store,
+        helperURL: fixture.helperURL,
+        lockScreenSaverInstaller: installer
+    )
+    let status = try await controller.installLockScreenOnly(videoURL: fixture.videoURL)
+
+    #expect(installer.legacyFallbackVideoURL == fixture.videoURL)
+    #expect(status.lock_screen_notice != nil)
+    #expect(fixture.store.isLockScreenOnlyAgent() == false)
+    #expect(fixture.store.processIsAlive(pid: fixture.store.loadPID()) == false)
+    #expect(fixture.store.loadLockScreenOnlySource() == fixture.videoURL.standardizedFileURL)
 }
 
 @Test func nativeStartPreservesExplicitLockScreenPreference() async throws {

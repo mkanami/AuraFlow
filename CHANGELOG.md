@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Start no longer fails when macOS has no downloaded Aerial wallpaper to reserve for the animated Lock Screen. The Desktop wallpaper keeps playing, the Lock Screen uses the compatibility screen saver, and a notice explains how to switch to the native route. Lock-only applies the same fallback without launching the native Lock Screen agent.
+- Start no longer rolls back a running Desktop wallpaper when the native Lock Screen handshake takes longer than 8 seconds after macOS confirmed the installation; the agent keeps preparing it in the background and the app shows a notice.
+- The bundled effects renderer no longer makes the native Lock Screen look available when effects are off and no Aerial slot exists.
+
 ## 1.3.6 — 2026-11-19
 
 - Refresh the existing 1.3.6 downloads on 2026-12-12 as **1.3.6 hotfix**, retaining version 1.3.6 and build 17:

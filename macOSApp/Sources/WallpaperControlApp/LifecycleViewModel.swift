@@ -64,6 +64,8 @@ struct LifecycleViewModelCallbacks {
     var recordBridgeSuccess: () -> Void = {}
     var recordBridgeFailure: (Error, String) -> Void = { _, _ in }
     var showSuccessBanner: (String) -> Void = { _ in }
+    /// Non-fatal Lock Screen outcome of Start/Lock; nil clears it.
+    var setLockScreenNotice: (String?) -> Void = { _ in }
     var scheduleFallbackRetry: () -> Void = {}
 }
 
@@ -300,6 +302,16 @@ final class LifecycleViewModel: ObservableObject {
                 if let successMessage = result.successMessage {
                     callbacks.showSuccessBanner(successMessage)
                 }
+                switch request.intent {
+                case .start, .lock, .remove:
+                    // These replace the Lock Screen route, so the previous
+                    // route's notice no longer applies.
+                    callbacks.setLockScreenNotice(
+                        result.status.lock_screen_notice
+                    )
+                case .resume, .stop:
+                    break
+                }
                 let elapsed = startedAt.duration(to: .now)
                 lifecycleViewModelLogger.notice(
                     "Completed operation=\(request.id, privacy: .public) intent=\(request.intent.name, privacy: .public) elapsed=\(String(describing: elapsed), privacy: .public)"
@@ -362,7 +374,9 @@ final class LifecycleViewModel: ObservableObject {
             return LifecycleResult(
                 status: status,
                 state: .ready,
-                statusMessage: prepared.summary ?? "Wallpaper started.",
+                statusMessage: status.lock_screen_notice
+                    ?? prepared.summary
+                    ?? "Wallpaper started.",
                 successMessage: "Wallpaper started.",
                 previewURL: prepared.url,
                 clearPendingPreview: true,
@@ -381,9 +395,11 @@ final class LifecycleViewModel: ObservableObject {
             return LifecycleResult(
                 status: status,
                 state: .ready,
-                statusMessage: prepared.summary.map {
-                    "Lock Screen wallpaper confirmed. \($0)"
-                } ?? "Lock Screen wallpaper confirmed by macOS.",
+                statusMessage: status.lock_screen_notice
+                    ?? prepared.summary.map {
+                        "Lock Screen wallpaper confirmed. \($0)"
+                    }
+                    ?? "Lock Screen wallpaper confirmed by macOS.",
                 successMessage: "Wallpaper started on Lock Screen.",
                 previewURL: nil,
                 clearPendingPreview: false,

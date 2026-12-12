@@ -32,7 +32,7 @@ public enum AerialLockScreenInstallerError: LocalizedError {
         case .wallpaperStoreUnavailable:
             return "The macOS wallpaper store is not available."
         case .aerialAssetUnavailable:
-            return "No downloaded, unused macOS Aerial slot is available. AuraFlow will use the legacy Lock Screen fallback."
+            return "macOS has no downloaded Aerial wallpaper that AuraFlow can reserve for the animated Lock Screen. Download any Aerial in System Settings > Wallpaper, then press Start again."
         case .malformedWallpaperStore:
             return "The macOS wallpaper store could not be read safely."
         case .wallpaperStoreUpdateFailed:
@@ -40,11 +40,37 @@ public enum AerialLockScreenInstallerError: LocalizedError {
         case .aerialProviderRestartFailed:
             return "macOS did not restart the Lock Screen wallpaper provider."
         case .aerialAssetReplacedBySystem:
-            return "macOS replaced the reserved Aerial asset. AuraFlow stopped native repair and will use the legacy Lock Screen fallback."
+            return "macOS replaced the Aerial wallpaper that AuraFlow reserved for the Lock Screen. Press Start again to reserve another one."
         case .aerialVideoPreparationFailed(let detail):
             return "AuraFlow could not prepare the Lock Screen video: \(detail)"
         case .videoMissing(let path):
             return "Lock Screen video was not found: \(path)"
+        }
+    }
+
+    /// The native Aerial route cannot be used on this Mac right now, but the
+    /// compatibility screen saver can still present the Lock Screen. Every
+    /// other case is a real failure of the requested transaction.
+    public var allowsLegacyLockScreenFallback: Bool {
+        switch self {
+        case .aerialAssetUnavailable, .aerialAssetReplacedBySystem:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Shown after Start or Lock fell back to the compatibility screen saver.
+    /// The wallpaper is running at that point, so this is a notice with the
+    /// concrete cause and the step that restores the native route.
+    public var legacyFallbackNotice: String? {
+        switch self {
+        case .aerialAssetUnavailable:
+            return "The animated Lock Screen needs a downloaded macOS Aerial wallpaper, so AuraFlow is using its compatibility screen saver for now. Download any Aerial in System Settings > Wallpaper, then apply the wallpaper again."
+        case .aerialAssetReplacedBySystem:
+            return "macOS replaced the Aerial wallpaper reserved for the Lock Screen, so AuraFlow is using its compatibility screen saver for now. Apply the wallpaper again to reserve another one."
+        default:
+            return nil
         }
     }
 }
@@ -1361,8 +1387,10 @@ public final class AerialLockScreenInstaller: ModernLockScreenInstalling {
             )
 
         let originalStoreData: Data
+        let createdStoreBackupForAttempt: Bool
         if fileManager.fileExists(atPath: wallpaperStoreBackupURL.path) {
             originalStoreData = try Data(contentsOf: wallpaperStoreBackupURL)
+            createdStoreBackupForAttempt = false
         } else {
             let currentStoreData = try Data(contentsOf: wallpaperStoreURL)
             originalStoreData = try wallpaperStoreTransaction
@@ -1371,6 +1399,7 @@ public final class AerialLockScreenInstaller: ModernLockScreenInstalling {
                 to: wallpaperStoreBackupURL,
                 options: .atomic
             )
+            createdStoreBackupForAttempt = true
         }
 
         // Re-read after slot selection. System Settings can select a different
@@ -1388,6 +1417,12 @@ public final class AerialLockScreenInstaller: ModernLockScreenInstalling {
            try wallpaperStoreTransaction.referencedAerialAssetIDs(
                 in: currentStoreDataForAttempt
            ).contains(assetID) {
+            // Nothing was installed. A backup written by this attempt would
+            // otherwise be read as the user's original store by the next
+            // install, after the user may have changed their wallpaper.
+            if createdStoreBackupForAttempt {
+                try? fileManager.removeItem(at: wallpaperStoreBackupURL)
+            }
             throw AerialLockScreenInstallerError.aerialAssetUnavailable
         }
 
