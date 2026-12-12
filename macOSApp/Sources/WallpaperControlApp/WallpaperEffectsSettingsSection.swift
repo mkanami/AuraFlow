@@ -31,8 +31,7 @@ struct WallpaperEffectsSettingsSection: View {
 
     private var effectControls: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Toggle("Enable wallpaper effects", isOn: binding(\.enabled))
-                .toggleStyle(.switch)
+            rightAlignedSwitch("Enable wallpaper effects", isOn: binding(\.enabled))
             note("Applies to the Desktop, Lock Screen and this preview, for photos, videos, terminal and web wallpapers.")
 
             if viewModel.wallpaperEffects.enabled {
@@ -42,7 +41,7 @@ struct WallpaperEffectsSettingsSection: View {
                 if viewModel.wallpaperEffects.isActive(.water) { waterPanel }
                 if viewModel.wallpaperEffects.isActive(.bubbles) { bubblesPanel }
 
-                Toggle("React to cursor", isOn: binding(\.reactsToCursor))
+                rightAlignedSwitch("React to cursor", isOn: binding(\.reactsToCursor))
                     .help("Let effects respond to the cursor on its display. Turn off for gentle automatic motion.")
 
                 DisclosureGroup(isExpanded: $showsMoreEffects) {
@@ -397,6 +396,17 @@ struct WallpaperEffectsSettingsSection: View {
             .accessibilityLabel(title)
             .accessibilityValue(name(selection.wrappedValue))
         }
+    }
+
+    /// Settings switches share one column on the right edge, as in the other sections.
+    private func rightAlignedSwitch(_ title: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            Text(title)
+                .font(.system(size: 15, weight: .semibold))
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .toggleStyle(.switch)
+        .tint(.accentColor)
     }
 
     private func binding<Value>(_ key: WritableKeyPath<WallpaperEffectsSettings, Value>) -> Binding<Value> {

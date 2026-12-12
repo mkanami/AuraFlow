@@ -95,7 +95,7 @@ extension AdaptiveTextTone {
 // only cap the extreme end at the rendering boundary.
 private let maximumAdaptiveSurfaceProtectionOpacity: CGFloat = 0.28
 
-private func boundedAdaptiveSurfaceProtectionOpacity(_ value: CGFloat) -> CGFloat {
+func boundedAdaptiveSurfaceProtectionOpacity(_ value: CGFloat) -> CGFloat {
     min(max(value, 0.0), maximumAdaptiveSurfaceProtectionOpacity)
 }
 
@@ -727,6 +727,8 @@ struct SettingsPopupCard: View {
     @Environment(\.adaptiveGlassAppearance) private var adaptiveGlassAppearance
     @State private var contentHeight: CGFloat = 0
 
+    private var tone: AdaptiveTextTone { adaptiveGlassAppearance.centerTextTone }
+
     var body: some View {
         ScrollView(.vertical) {
             settingsContents
@@ -741,14 +743,14 @@ struct SettingsPopupCard: View {
             if abs(contentHeight - height) > 0.5 { contentHeight = height }
         }
         .font(.system(size: 15, weight: .medium))
-        .foregroundStyle(adaptiveGlassAppearance.centerTextTone.primaryTextColor)
+        .foregroundStyle(tone.primaryTextColor)
         .background(
             AuraGlassRoundedSurface(
                 cornerRadius: 18,
                 material: .clear,
                 alphaMultiplier: adaptiveGlassAppearance.centerGlassAlpha,
                 protectionOverlayOpacity: adaptiveGlassAppearance.centerProtectionOverlayOpacity,
-                protectionOverlayColor: adaptiveGlassAppearance.centerTextTone.contrastSurfaceColor
+                protectionOverlayColor: tone.contrastSurfaceColor
             )
         )
         .overlay(
@@ -757,195 +759,213 @@ struct SettingsPopupCard: View {
         )
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .background(AuraPanelShadow(cornerRadius: 18, opacity: 0.30, radius: 14, y: 8))
-        .environment(\.colorScheme, adaptiveGlassAppearance.centerTextTone.glassColorScheme)
+        .environment(\.colorScheme, tone.glassColorScheme)
     }
 
     private var settingsContents: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label("Playback Settings", systemImage: "gearshape.2.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                Spacer()
-                Button {
-                    viewModel.closeSettings()
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.title3)
+        VStack(alignment: .leading, spacing: 18) {
+            header
+            generalSection
+            playbackSection
+            WallpaperEffectsSettingsSection(viewModel: viewModel)
+                .padding(12)
+                .background(SettingsGlassPane())
+            optimizationSection
+            storageSection
+        }
+        .padding(.vertical, 18)
+        .padding(.horizontal, 20)
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "gearshape.2.fill")
+                .font(.system(size: 20, weight: .semibold))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Settings")
+                    .font(.system(size: 20, weight: .bold))
+                    .accessibilityAddTraits(.isHeader)
+                Text("Startup, playback, effects and storage")
+                    .font(.system(size: 12))
+                    .foregroundStyle(tone.secondaryTextColor)
+            }
+            Spacer()
+            Button {
+                viewModel.closeSettings()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.title2)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(AuraPlainPressButtonStyle())
+            .keyboardShortcut(.cancelAction)
+            .help("Close Settings")
+            .accessibilityLabel("Close Settings")
+        }
+    }
+
+    private var generalSection: some View {
+        SettingsSection(title: "General", systemImage: "switch.2") {
+            SettingsRow(title: "Launch at login",
+                        detail: "Start AuraFlow and your wallpaper when you sign in.",
+                        systemImage: "power") {
+                SettingsSwitch(title: "Launch at login", isOn: viewModel.settingsAutostartEnabled) {
+                    viewModel.toggleAutostart($0)
                 }
-                .buttonStyle(AuraPlainPressButtonStyle())
             }
-
-            Divider()
-
-            Toggle(isOn: Binding(
-                get: { viewModel.settingsAutostartEnabled },
-                set: { viewModel.toggleAutostart($0) }
-            )) {
-                Label("Launch AuraFlow at login", systemImage: "power")
-            }
-            .toggleStyle(.switch)
             .disabled(!viewModel.canToggleAutostart)
             .help("Automatically starts the configured wallpaper when you sign in to your Mac.")
 
-            Toggle(isOn: Binding(
-                get: { viewModel.settingsPauseOnFullscreenEnabled },
-                set: { newValue in viewModel.togglePauseOnFullscreen(newValue) }
-            )) {
-                Label("Auto-Pause on Fullscreen Apps", systemImage: "display")
+            SettingsRow(title: "Pause for full-screen apps",
+                        detail: "Saves power while an app window covers the desktop.",
+                        systemImage: "pause.rectangle.fill") {
+                SettingsSwitch(title: "Pause for full-screen apps", isOn: viewModel.settingsPauseOnFullscreenEnabled) {
+                    viewModel.togglePauseOnFullscreen($0)
+                }
             }
-            .toggleStyle(.switch)
             .disabled(!viewModel.canTogglePauseOnFullscreen)
             .help("Pause wallpaper while any visible app window covers a display's working area, even behind another window. Resume when the desktop is uncovered.")
 
-            Toggle(isOn: Binding(
-                get: { viewModel.showOnLockScreenEnabled },
-                set: { newValue in viewModel.toggleShowOnLockScreen(newValue) }
-            )) {
-                Label(
-                    "Play AuraFlow on Lock Screen",
-                    systemImage: "lock.display"
-                )
+            SettingsRow(title: "Play on Lock Screen",
+                        detail: "Show AuraFlow while your Mac is locked.",
+                        systemImage: "lock.display", showsDivider: false) {
+                SettingsSwitch(title: "Play AuraFlow on Lock Screen", isOn: viewModel.showOnLockScreenEnabled) {
+                    viewModel.toggleShowOnLockScreen($0)
+                }
             }
-            .toggleStyle(.switch)
             .disabled(!viewModel.canToggleShowOnLockScreen)
+        }
+    }
 
-            Toggle(isOn: Binding(
-                get: { viewModel.blendInterpolationEnabled },
-                set: { newValue in viewModel.toggleBlendInterpolation(newValue) }
-            )) {
-                Label("Blend Interpolation", systemImage: "sparkles.tv")
+    private var playbackSection: some View {
+        SettingsSection(title: "Playback", systemImage: "play.rectangle") {
+            SettingsRow(title: "Blend Interpolation",
+                        detail: "Smooths videos below 60 fps by blending frames.",
+                        systemImage: "sparkles.tv") {
+                SettingsSwitch(title: "Blend Interpolation", isOn: viewModel.blendInterpolationEnabled) {
+                    viewModel.toggleBlendInterpolation($0)
+                }
             }
-            .toggleStyle(.switch)
             .disabled(!viewModel.canToggleBlendInterpolation)
             .help(viewModel.blendInterpolationHelp)
 
             if viewModel.isPreparingBlendInterpolation {
-                HStack {
+                HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
-                    Text("Preparing blended video frames…").font(.system(size: 13))
+                    Text("Preparing blended video frames…")
+                        .font(.system(size: 13))
+                        .foregroundStyle(tone.secondaryTextColor)
+                    Spacer()
                     Button("Cancel") { viewModel.cancelBlendInterpolation() }
+                        .buttonStyle(AuraGlassButtonStyle(fillWidth: false))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .padding(.leading, 40)
+            }
+
+            SettingsRow(title: "Scaling",
+                        detail: "How the wallpaper fits each screen.",
+                        systemImage: "aspectratio.fill", showsDivider: false) {
+                SettingsSegmentedControl(options: WallpaperScaleMode.allCases, selection: viewModel.settingsScaleMode,
+                                         title: \.title) { viewModel.setScaleMode($0) }
+                    .disabled(!viewModel.canToggleScaleMode)
+                    .accessibilityLabel("Scale Algorithm")
+            }
+        }
+    }
+
+    private var optimizationSection: some View {
+        let editable = viewModel.canChangeOptimizationSettings
+        let enabled = viewModel.optimizationEnabled
+        return SettingsSection(title: "Video Optimization", systemImage: "wand.and.stars") {
+            SettingsRow(title: "Auto optimization",
+                        detail: "Re-encodes newly imported local videos so they play lighter. Installed and terminal wallpapers stay as they are.",
+                        systemImage: "wand.and.stars", showsDivider: enabled || viewModel.optimizationInProgress) {
+                SettingsSwitch(title: "Enable Auto Optimization", isOn: enabled) {
+                    viewModel.setOptimizationEnabled($0)
                 }
             }
+            .disabled(!editable)
 
-            HStack(spacing: 8) {
-                Text("Scale Algorithm")
-
-                ScaleAlgorithmSegmentedControl(selection: viewModel.settingsScaleMode) { mode in
-                    viewModel.setScaleMode(mode)
+            if enabled {
+                SettingsRow(title: "Convert H.264 to HEVC",
+                            detail: "Smaller files at the same quality.",
+                            systemImage: "arrow.triangle.2.circlepath") {
+                    SettingsSwitch(title: "H.264 → HEVC", isOn: viewModel.optimizationTranscodeH264ToHEVC) {
+                        viewModel.setOptimizationTranscodeH264ToHEVC($0)
+                    }
                 }
-                .disabled(!viewModel.canToggleScaleMode)
-                .scaleAlgorithmGlassControl()
-            }
+                .disabled(!editable)
 
-            Divider().padding(.vertical, 4)
-
-            WallpaperEffectsSettingsSection(viewModel: viewModel)
-
-            Divider().padding(.vertical, 4)
-
-            Text("Video Optimization")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
-
-            Text("Applies to newly imported local videos. Does not change terminal wallpapers or re-encode the currently installed wallpaper.")
-                .font(.system(size: 13))
-                .foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
-
-            Toggle(isOn: Binding(
-                get: { viewModel.optimizationEnabled },
-                set: { viewModel.setOptimizationEnabled($0) }
-            )) {
-                Text("Enable Auto Optimization")
-            }
-            .toggleStyle(.switch)
-            .disabled(!viewModel.canChangeOptimizationSettings)
-
-            HStack(spacing: 12) {
-                Toggle(isOn: Binding(
-                    get: { viewModel.optimizationTranscodeH264ToHEVC },
-                    set: { viewModel.setOptimizationTranscodeH264ToHEVC($0) }
-                )) {
-                    Text("H.264 → HEVC")
+                SettingsRow(title: "Keep AV1 videos",
+                            detail: "Plays AV1 as it is when this Mac decodes it in hardware.",
+                            systemImage: "film") {
+                    SettingsSwitch(title: "Keep AV1 (HW Decode)", isOn: viewModel.optimizationAllowAV1Passthrough) {
+                        viewModel.setOptimizationAllowAV1Passthrough($0)
+                    }
                 }
-                .toggleStyle(.checkbox)
-                .disabled(!viewModel.optimizationEnabled || !viewModel.canChangeOptimizationSettings)
+                .disabled(!editable)
 
-                Toggle(isOn: Binding(
-                    get: { viewModel.optimizationAllowAV1Passthrough },
-                    set: { viewModel.setOptimizationAllowAV1Passthrough($0) }
-                )) {
-                    Text("Keep AV1 (HW Decode)")
+                SettingsRow(title: "Force AV1 encoding",
+                            detail: UserFacingMessageFormatter.format(viewModel.optimizationHardwareAV1DecodeAvailable
+                                ? "Uses software ffmpeg, because Macs have no AV1 hardware encoder. It can keep the CPU busy."
+                                : "Unavailable: this Mac has no hardware AV1 decode, so AV1 videos would not play smoothly."),
+                            systemImage: "cpu") {
+                    SettingsSwitch(title: "Force AV1 Encode (Software)", isOn: viewModel.optimizationForceSoftwareAV1Encode) {
+                        viewModel.setOptimizationForceSoftwareAV1Encode($0)
+                    }
                 }
-                .toggleStyle(.checkbox)
-                .disabled(!viewModel.optimizationEnabled || !viewModel.canChangeOptimizationSettings)
-            }
+                .disabled(!editable || !viewModel.optimizationHardwareAV1DecodeAvailable)
 
-            Toggle(isOn: Binding(
-                get: { viewModel.optimizationForceSoftwareAV1Encode },
-                set: { viewModel.setOptimizationForceSoftwareAV1Encode($0) }
-            )) {
-                Text("Force AV1 Encode (Software)")
-            }
-            .toggleStyle(.checkbox)
-            .disabled(
-                !viewModel.optimizationEnabled
-                    || !viewModel.canChangeOptimizationSettings
-                    || !viewModel.optimizationHardwareAV1DecodeAvailable
-            )
-
-            Picker(
-                "Optimization Profile",
-                selection: Binding(
-                    get: { viewModel.optimizationProfile },
-                    set: { viewModel.setOptimizationProfile($0) }
-                )
-            ) {
-                ForEach(OptimizationProfile.allCases) { profile in
-                    Text(profile.title).tag(profile)
+                SettingsRow(title: "Profile",
+                            detail: "Quality keeps the full resolution; Balanced limits videos to 1080p.",
+                            systemImage: "slider.horizontal.3",
+                            showsDivider: viewModel.optimizationInProgress) {
+                    SettingsSegmentedControl(options: OptimizationProfile.allCases, selection: viewModel.optimizationProfile,
+                                             segmentWidth: 96, title: \.shortTitle) { viewModel.setOptimizationProfile($0) }
+                        .disabled(!editable)
+                        .accessibilityLabel("Optimization Profile")
                 }
             }
-            .pickerStyle(.segmented)
-            .disabled(!viewModel.optimizationEnabled || !viewModel.canChangeOptimizationSettings)
-
-            if viewModel.optimizationHardwareAV1DecodeAvailable {
-                Text(UserFacingMessageFormatter.format(
-                    "AV1 hardware encode is unavailable on Mac. Force AV1 uses software ffmpeg and can be CPU intensive."
-                ))
-                    .font(.system(size: 12))
-                    .foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
-            } else {
-                Text(UserFacingMessageFormatter.format(
-                    "Force AV1 encode is disabled because this Mac has no hardware AV1 decode."
-                ))
-                    .font(.system(size: 12))
-                    .foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
-            }
-
-            Divider().padding(.vertical, 4)
-
-            Button {
-                viewModel.clearCache()
-            } label: {
-                Label("Clear Cache & Downloads", systemImage: "trash")
-            }
-            .buttonStyle(AuraGlassButtonStyle(fillWidth: false))
-            .disabled(!viewModel.canClearCache)
 
             if viewModel.optimizationInProgress {
                 VStack(alignment: .leading, spacing: 6) {
                     if let label = viewModel.optimizationLabel {
                         Text(UserFacingMessageFormatter.format(label))
                             .font(.system(size: 13))
-                            .foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
+                            .foregroundStyle(tone.secondaryTextColor)
                     }
                     ProgressView(value: viewModel.optimizationProgress)
                         .progressViewStyle(.linear)
                 }
-                .padding(.top, 4)
+                .padding(12)
             }
         }
-        .padding(.vertical, 16)
-        .padding(.horizontal, 20)
+    }
+
+    private var storageSection: some View {
+        SettingsSection(title: "Storage", systemImage: "internaldrive") {
+            SettingsRow(title: "Clear cache & downloads",
+                        detail: "Deletes downloaded wallpapers and cached previews. A downloaded wallpaper that is playing stops.",
+                        systemImage: "trash.fill", showsDivider: false) {
+                Button("Clear") { viewModel.clearCache() }
+                    .buttonStyle(AuraGlassButtonStyle(fillWidth: false))
+                    .accessibilityLabel("Clear Cache & Downloads")
+            }
+            .disabled(!viewModel.canClearCache)
+        }
+    }
+}
+
+extension OptimizationProfile {
+    /// Fits the settings segment; `title` keeps the codec for other places.
+    var shortTitle: String {
+        switch self {
+        case .quality: return "Quality"
+        case .balanced: return "Balanced"
+        }
     }
 }
 
@@ -953,133 +973,6 @@ struct SettingsPopupContentHeightKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())
-    }
-}
-
-private struct ScaleAlgorithmSegmentedControl: View {
-    let selection: WallpaperScaleMode
-    let onSelect: (WallpaperScaleMode) -> Void
-
-    @Environment(\.adaptiveGlassAppearance) private var adaptiveGlassAppearance
-    @Environment(\.isEnabled) private var isEnabled
-    @GestureState private var dragTranslation: CGFloat = 0
-    @State private var dragOriginIndex: Int?
-
-    private let segmentWidth: CGFloat = 72
-    private let segmentHeight: CGFloat = 26
-
-    private var modes: [WallpaperScaleMode] {
-        WallpaperScaleMode.allCases
-    }
-
-    private var selectedIndex: Int {
-        modes.firstIndex(of: selection) ?? 0
-    }
-
-    var body: some View {
-        let originIndex = dragOriginIndex ?? selectedIndex
-        let maximumIndicatorOffset = CGFloat(max(modes.count - 1, 0)) * segmentWidth
-        let indicatorOffset = min(
-            max(CGFloat(originIndex) * segmentWidth + dragTranslation, 0),
-            maximumIndicatorOffset
-        )
-        let displayedIndex = dragOriginIndex == nil
-            ? selectedIndex
-            : Int((indicatorOffset / segmentWidth).rounded())
-
-        ZStack(alignment: .leading) {
-            ForEach(1..<modes.count, id: \.self) { dividerIndex in
-                Rectangle()
-                    .fill(adaptiveGlassAppearance.centerTextTone.primaryTextColor.opacity(0.18))
-                    .frame(width: 1, height: 16)
-                    .offset(x: CGFloat(dividerIndex) * segmentWidth - 0.5)
-                    .allowsHitTesting(false)
-            }
-
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(Color.accentColor)
-                .frame(width: segmentWidth - 4, height: segmentHeight - 4)
-                .offset(x: indicatorOffset + 2)
-                .allowsHitTesting(false)
-
-            HStack(spacing: 0) {
-                ForEach(Array(modes.enumerated()), id: \.element.id) { index, mode in
-                    Button {
-                        guard mode != selection else { return }
-                        onSelect(mode)
-                    } label: {
-                        Text(mode.title)
-                            .font(.callout.weight(index == displayedIndex ? .semibold : .medium))
-                            .foregroundStyle(
-                                index == displayedIndex
-                                    ? Color.white
-                                    : adaptiveGlassAppearance.centerTextTone.primaryTextColor
-                            )
-                            .frame(width: segmentWidth, height: segmentHeight)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(AuraPlainPressButtonStyle())
-                    .accessibilityValue(index == displayedIndex ? "Selected" : "")
-                }
-            }
-        }
-        .frame(width: CGFloat(modes.count) * segmentWidth, height: segmentHeight)
-        .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .highPriorityGesture(selectionDragGesture)
-        .opacity(isEnabled ? 1.0 : 0.62)
-        .animation(
-            dragOriginIndex == nil ? .easeInOut(duration: 0.18) : nil,
-            value: selection
-        )
-    }
-
-    private var selectionDragGesture: some Gesture {
-        DragGesture(minimumDistance: 2, coordinateSpace: .local)
-            .updating($dragTranslation) { value, translation, _ in
-                guard dragOriginIndex != nil else { return }
-                translation = value.translation.width
-            }
-            .onChanged { value in
-                guard dragOriginIndex == nil else { return }
-                let pillMinimumX = CGFloat(selectedIndex) * segmentWidth
-                let pillMaximumX = pillMinimumX + segmentWidth
-                guard value.startLocation.x >= pillMinimumX,
-                      value.startLocation.x <= pillMaximumX else {
-                    return
-                }
-                dragOriginIndex = selectedIndex
-            }
-            .onEnded { value in
-                guard let originIndex = dragOriginIndex else { return }
-                let rawIndex = CGFloat(originIndex) + value.translation.width / segmentWidth
-                let targetIndex = min(max(Int(rawIndex.rounded()), 0), modes.count - 1)
-                let targetMode = modes[targetIndex]
-                if targetMode != selection {
-                    onSelect(targetMode)
-                }
-                dragOriginIndex = nil
-            }
-    }
-}
-
-private struct ScaleAlgorithmGlassControlModifier: ViewModifier {
-    @Environment(\.isEnabled) private var isEnabled
-
-    func body(content: Content) -> some View {
-        content
-            .padding(.vertical, 1)
-            .padding(.horizontal, 2)
-            .background(
-                AuraGlassInsetCard(cornerRadius: 12)
-                    .opacity(isEnabled ? 1.0 : 0.62)
-                    .allowsHitTesting(false)
-            )
-    }
-}
-
-private extension View {
-    func scaleAlgorithmGlassControl() -> some View {
-        modifier(ScaleAlgorithmGlassControlModifier())
     }
 }
 
