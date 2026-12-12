@@ -2,10 +2,17 @@
 
 ## Unreleased
 
-- Keep scrolling and live Frost controls responsive by reusing the material artwork, moving generation off the UI thread, coalescing resize requests, and updating only the active melt area. Coverage changes no longer rebuild unrelated lights or force preview layout.
-- Add Frost, Embers and Moss presets with an irregular border. Frost melts beneath the cursor and freezes back after it leaves; ember fragments rekindle and luminous moss regrows. Add coverage from a fine rim to the full screen, an independent cursor melt radius, intensity and recovery controls, cached material textures, and native Lock Screen movie rendering.
-
 ## 1.3.6 — 2026-11-19
+
+- Refresh the existing 1.3.6 downloads on 2026-12-12 as **1.3.6 hotfix**, retaining version 1.3.6 and build 17:
+  - Wallpaper effects: Frost, Embers and Moss borders that melt under the cursor; interactive bottom water with refraction, soft rolling waves and splashes; a garland and bubbles that work together with water; one-click effect tiles. Effects start together with the wallpaper and keep their frames across video loops.
+  - No grey desktop while a wallpaper starts, or on removal before macOS has drawn its own wallpaper.
+  - Parallax no longer jumps when switching Spaces.
+  - Smoother scrolling: panels and sliders are no longer re-blurred every frame, animated effects and the menu bar item no longer stall scrolling, and Frost controls stay responsive.
+  - Catalog previews keep playing while a wallpaper downloads; downloads use one resumable stream.
+  - Lock Screen: WallpaperAgent and the Aerial runtime are found anywhere in the process list.
+  - Window: double-clicking anywhere in the strip above the playback panels zooms the window; panels and preview effects move with the window while it zooms.
+  - Settings are grouped into clear Liquid Glass sections with explanations and right-aligned controls.
 
 - Refresh the existing 1.3.6 downloads on 2026-11-28 as **1.3.6-UI fix**, retaining version 1.3.6 and build 17.
 - Keep macOS window buttons at their native size and position; make the Speed and Volume panels smaller so they remain clear of the window controls when resizing.
