@@ -698,3 +698,41 @@ func terminalDeferredUpgradeWaitsForOwnedStartupHealth(invalid: String) throws {
     #expect(!(TerminalLockScreenCoordinatorDefaults.coordinator(for: TerminalWallpaperRuntimeStore())
         is IsolatedTerminalLockScreenCoordinator), "The user's own store keeps the real route")
 }
+
+/// Lock Only and Back on the Desktop move the playing animation without
+/// restarting it: a restarted animation that is paused behind a full-screen
+/// app draws no fresh Lock Screen frame. A failed move leaves it in place.
+@Test func movingAPlayingTerminalUpdatesItInPlaceAndRollsBackAFailedMove() throws {
+    let fixture = try TerminalControllerFixture("move-placement")
+    defer { fixture.cleanup() }
+    var frameReady = true
+    let controller = try NativeTerminalWallpaperController(store: fixture.store, helperURL: fixture.helperURL,
+        videoRuntimeIsRunning: { false }, lockScreenVideoIsActive: { false },
+        lockScreenCoordinator: MockTerminalLockScreenCoordinator(),
+        lockScreenFrameReadinessWaiter: { _, _ in frameReady })
+    let desktop = TerminalWallpaperConfig(command: .init(executable: "/bin/echo", arguments: ["hello"]))
+    _ = try controller.start(config: desktop)
+
+    var lockOnly = desktop
+    lockOnly.behavior.lockScreenOnly = true
+    _ = try controller.startLockScreenOnly(config: lockOnly)
+    #expect(fixture.store.loadCommand()?.action == .update)
+    #expect(fixture.store.loadConfig().behavior.lockScreenOnly)
+
+    _ = try controller.start(config: desktop)
+    #expect(fixture.store.loadCommand()?.action == .update)
+    #expect(!fixture.store.loadConfig().behavior.lockScreenOnly)
+
+    // Restart still restarts.
+    _ = try controller.restart(config: desktop)
+    #expect(fixture.store.loadCommand()?.action == .restart)
+
+    frameReady = false
+    #expect(throws: TerminalWallpaperControllerError.lockScreenFrameNotReady) {
+        try controller.startLockScreenOnly(config: lockOnly)
+    }
+    #expect(!fixture.store.loadConfig().behavior.lockScreenOnly)
+    #expect(fixture.store.loadCommand()?.action == .update)
+    #expect(fixture.store.loadCommand()?.config?.behavior.lockScreenOnly == false)
+    #expect(fixture.store.status().running)
+}

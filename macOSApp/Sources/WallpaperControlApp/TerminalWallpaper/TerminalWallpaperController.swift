@@ -238,6 +238,17 @@ final class NativeTerminalWallpaperController: TerminalWallpaperControlling, @un
         }
         let wasRunning = store.processIsAlive(pid: store.loadPID())
         let previousConfig = store.loadConfig()
+        // Moving the playing animation between the Desktop and the Lock
+        // Screen keeps its process and current screen. A restart would wait
+        // for new output, which an animation paused behind a full-screen app
+        // never draws, so no fresh Lock Screen frame would arrive.
+        let movesPlacementOnly: Bool = {
+            guard previousConfig.behavior.lockScreenOnly != normalized.behavior.lockScreenOnly else { return false }
+            var moved = previousConfig
+            moved.behavior.lockScreenOnly = normalized.behavior.lockScreenOnly
+            moved.behavior.launchAtLogin = normalized.behavior.launchAtLogin
+            return moved == normalized
+        }()
         let previousLockScreenPreference = applicationStore?.loadConfig().show_on_lock_screen
         var enabledLockScreenPreference = false
         let startedAt = Date().timeIntervalSince1970
@@ -259,7 +270,7 @@ final class NativeTerminalWallpaperController: TerminalWallpaperControlling, @un
             if wasRunning, runningAgentNeedsReplacement() {
                 try replaceRunningAgent(config: normalized)
             } else if wasRunning {
-                try send(.restart, config: normalized)
+                try send(movesPlacementOnly ? .update : .restart, config: normalized)
             } else {
                 try launchAgent()
                 try send(.start, config: normalized)
@@ -276,6 +287,11 @@ final class NativeTerminalWallpaperController: TerminalWallpaperControlling, @un
             if !keepsLoginRuntime { try autostartManager?.selectRuntime(.terminal) }
         } catch {
             if !wasRunning { try? lockScreenCoordinator.restore() }
+            if wasRunning, movesPlacementOnly {
+                // The animation stays where it played.
+                try? store.saveConfig(previousConfig)
+                try? send(.update, config: previousConfig)
+            }
             if normalized.behavior.lockScreenOnly, !wasRunning {
                 _ = store.terminateAgent(timeout: 2)
                 store.removeCommand()

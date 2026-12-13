@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Lock Only and Back on the Desktop move a playing Terminal wallpaper without restarting it. A restarted animation paused behind a full-screen app drew no fresh Lock Screen frame, so the move failed and left the wallpaper half moved; a failed move now leaves it where it played.
 - After unlocking, macOS could leave AuraFlow's Lock Screen saver in place of your Desktop wallpaper while a Terminal or Lock Screen-only wallpaper played. Covered by the Terminal window, it showed once the wallpaper moved to the Lock Screen only or was removed. Starting, moving or removing such a wallpaper now puts your exact Desktop wallpaper back; during a lock it is left alone.
 - A Terminal wallpaper playing on the Desktop and the Lock Screen can now move to the Lock Screen only with Lock Only, which gives the Desktop back to your own wallpaper. While a wallpaper plays only on the Lock Screen, a small Back on the Desktop button (also in the menu bar) puts that same wallpaper on the Desktop again, even while another one is in the preview.
 - The main window again confirms Terminal and Wallpaper Engine wallpapers when they start, move to the Lock Screen or are removed, and shows why when they fail. These messages had stayed inside Terminal settings and the Wallpaper Engine library after Apply moved to the main window.
