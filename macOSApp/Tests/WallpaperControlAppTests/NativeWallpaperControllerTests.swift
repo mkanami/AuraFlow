@@ -3101,3 +3101,45 @@ func lockScreenReadinessFailuresNameTheCauseAndTheNextStep(reason: String, cause
     #expect(fixture.store.loadLockScreenOwner() == nil)
     #expect(terminalLock.isEmpty || terminalLock == [false, true])
 }
+
+@Test func startFromLockScreenOnlyPutsBackTheUsersDesktopBeforeAndAfterAFailure() async throws {
+    let fixture = try NativeRuntimeFixture("desktop-guard-start")
+    defer { fixture.cleanup() }
+    let installer = RecordingLockScreenSaverInstaller()
+    var captures = 0, restores = 0
+    let controller = try NativeWallpaperController(
+        store: fixture.store, helperURL: fixture.helperURL, lockScreenSaverInstaller: installer,
+        captureDesktopDescriptors: { captures += 1; return { restores += 1; return true } }
+    )
+    _ = try await controller.installLockScreenOnly(videoURL: fixture.videoURL)
+    // Lock Screen only checks the Desktop afterwards, whatever happened.
+    #expect(captures == 1 && restores == 1)
+
+    installer.failNextDesktopInstall = true
+    await #expect(throws: (any Error).self) {
+        _ = try await controller.start(videoURL: fixture.videoURL, speed: nil)
+    }
+    // Once before the shared route backs up the Desktop, once after the
+    // failure: the user's Desktop is never left as the system placeholder.
+    #expect(captures == 2 && restores == 3)
+    #expect(fixture.store.isLockScreenOnlyMode(), "The Lock Screen keeps playing")
+
+    // Remove of the Lock Screen only route keeps the Desktop too.
+    _ = try await controller.clearWallpaper()
+    #expect(captures == 3 && restores == 4)
+}
+
+@Test func startFromADesktopVideoDoesNotTouchTheDesktopGuard() async throws {
+    let fixture = try NativeRuntimeFixture("desktop-guard-shared")
+    defer { fixture.cleanup() }
+    var restores = 0
+    let controller = try NativeWallpaperController(
+        store: fixture.store, helperURL: fixture.helperURL,
+        lockScreenSaverInstaller: RecordingLockScreenSaverInstaller(),
+        captureDesktopDescriptors: { { restores += 1; return false } }
+    )
+    _ = try await controller.start(videoURL: fixture.videoURL, speed: nil)
+    _ = try await controller.start(videoURL: fixture.videoURL, speed: nil)
+    // Only a failure, or leaving Lock Screen only, needs the check.
+    #expect(restores == 0)
+}

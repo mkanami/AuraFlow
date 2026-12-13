@@ -375,6 +375,10 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
     private let store: WallpaperRuntimeStore
     private let terminalRuntimeIsRunning: () -> Bool
     private let terminalLockScreenToggle: (Bool) throws -> Void
+    /// Takes the user's native Desktop descriptors before a switch; the
+    /// returned action puts back any WallpaperAgent replaced with its
+    /// placeholder. Tests inject a fake: the real one edits the system store.
+    private let captureDesktopDescriptors: () -> (() throws -> Bool)?
     private let helperURL: URL
     private let nativeBridgeURL: URL?
     private let nativeBridgeCapabilities: NativeLockScreenBridgeCapabilities
@@ -496,6 +500,7 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         nativeBridgeCapabilitiesOverride: NativeLockScreenBridgeCapabilities? = nil,
         terminalRuntimeIsRunning: (() -> Bool)? = nil,
         terminalLockScreenToggle: ((Bool) throws -> Void)? = nil,
+        captureDesktopDescriptors: (() -> (() throws -> Bool)?)? = nil,
         desktopSurfaceTimeout: TimeInterval? = nil,
         systemWallpaperHandoff: @escaping @Sendable () -> (@Sendable () -> Void) =
             SystemWallpaperHandoff.begin
@@ -512,6 +517,14 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         self.terminalRuntimeIsRunning = terminalRuntimeIsRunning ?? { terminalStore.status().running }
         self.terminalLockScreenToggle = terminalLockScreenToggle ?? { enabled in
             try NativeTerminalWallpaperController(store: terminalStore).setShowOnLockScreen(enabled)
+        }
+        let usesSystemWallpaperStore = lockScreenSaverInstaller == nil
+            && store.appSupportURL.standardizedFileURL
+                == WallpaperRuntimeStore.defaultAppSupportURL().standardizedFileURL
+        self.captureDesktopDescriptors = captureDesktopDescriptors ?? {
+            guard usesSystemWallpaperStore, let snapshot = DesktopDescriptorSnapshot.capture(),
+                  !snapshot.isEmpty else { return nil }
+            return { try snapshot.restoreReplacedDesktops() }
         }
         let previousHelperPID = helperURL == nil
             ? (store.launchAgentStatus().pid ?? store.loadPID()) : nil
@@ -1064,6 +1077,8 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
             Task { await asyncLifecycleGate.release() }
         }
         beginExplicitLockScreenInstall()
+        // Before anything stops WallpaperAgent: the user's own Desktop.
+        let desktopDescriptors = captureDesktopDescriptors()
         let previousConfig = store.loadConfig()
         let previousPaused = store.isPaused()
         let previousLockScreenOnlySource = store.loadLockScreenOnlySource()
@@ -1159,6 +1174,12 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
             try launchAgentIfNeeded()
             try send(.reload, config: nextConfig)
 
+            // Stopping a Lock Screen-only route restarts WallpaperAgent,
+            // which can leave its placeholder in place of the user's Desktop.
+            // The shared route must back up the real descriptor, not that.
+            if previousLockScreenOnlyMode {
+                restoreReplacedDesktops(desktopDescriptors, context: "leaving Lock Screen only")
+            }
             // Start keeps the original all-surfaces behavior: the selected
             // wallpaper is applied to the Desktop and Lock Screen together.
             // The separate Lock button uses installLockScreenOnly() and is the
@@ -1208,6 +1229,8 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
                 previousHealth: previousHealth
             )
             store.restoreDesktopLockScreenSource(previousDesktopLockScreenSource)
+            // A failed Start must leave the user's Desktop as it was.
+            restoreReplacedDesktops(desktopDescriptors, context: "a failed Start")
             if !rollbackFailures.isEmpty {
                 throw NativeWallpaperControllerError.startRollbackFailed(cause: error, failures: rollbackFailures)
             }
@@ -1308,6 +1331,9 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         let removingLockScreenOnly =
             store.isLockScreenOnlyAgent()
             || store.loadLockScreenOnlySource() != nil
+        // Removing a Lock Screen-only route keeps the user's Desktop as is.
+        let desktopDescriptors = removingLockScreenOnly ? captureDesktopDescriptors() : nil
+        defer { restoreReplacedDesktops(desktopDescriptors, context: "Remove") }
         let runtimeWasRunning = daemonProcessManager.isRunning
         let runtimeWasPaused = store.isPaused()
         let nativeDesktopStoreIsIsolated =
@@ -1476,6 +1502,21 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         return store.status()
     }
 
+    /// Puts back the user's Desktop wallpaper if WallpaperAgent replaced it
+    /// with its placeholder during `context`. Never fails the caller.
+    private func restoreReplacedDesktops(_ restore: (() throws -> Bool)?, context: String) {
+        guard let restore else { return }
+        do {
+            if try restore() {
+                lockScreenLifecycleLogger.notice("Desktop wallpaper restored after \(context, privacy: .public)")
+            }
+        } catch {
+            lockScreenLifecycleLogger.error(
+                "Desktop wallpaper not restored after \(context, privacy: .public): \(error.localizedDescription, privacy: .public)"
+            )
+        }
+    }
+
     func releaseLockScreenToTerminal() async throws -> ControlStatus {
         try await asyncLifecycleGate.acquire()
         defer { Task { await asyncLifecycleGate.release() } }
@@ -1555,6 +1596,10 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
                 throw error
             }
         }
+        // Lock Screen only never owns the Desktop: whatever happens, the
+        // user's Desktop wallpaper stays.
+        let desktopDescriptors = captureDesktopDescriptors()
+        defer { restoreReplacedDesktops(desktopDescriptors, context: "Lock Screen only") }
         do {
             return try await installLockScreenOnlyRoute(
                 videoURL: normalizedURL,

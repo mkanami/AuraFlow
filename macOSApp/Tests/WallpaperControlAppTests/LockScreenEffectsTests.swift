@@ -23,7 +23,8 @@ private final class EffectsNativeInstaller: ModernLockScreenInstalling {
         lockInstalls += 1; isInstalled = true
     }
     func prepareLockScreenMedia(videoURL: URL) async throws { preparations += 1 }
-    func uninstall() throws { removes += 1; isInstalled = false }
+    var onUninstall: (() throws -> Void)?
+    func uninstall() throws { removes += 1; isInstalled = false; try onUninstall?() }
 }
 
 @Test func lockEffectsDisabledKeepsEachNativeInstallationScope() async throws {
@@ -875,4 +876,21 @@ private struct MigratingEffectsMedia: NativeEffectsMediaPreparing {
     let status = try #require(record["status"] as? [String: Any])
     #expect(status["surface"] as? String == "lockScreen")
     #expect(status["active"] as? Bool == false && status["framesPerSecond"] as? Double == 0)
+}
+
+@Test func startAfterAnAerialLockOnlyRouteBacksUpTheRealDesktopNotTheAgentsPlaceholder() async throws {
+    let f = try EffectsRouteFixture(); defer { f.cleanup() }
+    // An Aerial Lock Screen-only route is still installed; removing it
+    // restarts WallpaperAgent, whose exit flush leaves its placeholder.
+    f.native.isInstalled = true
+    f.native.onUninstall = {
+        let changed = placeholderDesktops(try f.load())
+        try PropertyListSerialization.data(fromPropertyList: changed, format: .binary, options: 0).write(to: f.storeURL)
+    }
+    let installer = f.installer()
+    try await installer.installForDesktopAgent(videoURL: f.source, playbackSpeed: 1, scaleMode: .fill)
+    #expect(f.native.removes == 1)
+    // Remove returns the exact original Desktop, not the stock wallpaper.
+    try await installer.uninstallAsync()
+    #expect(nativeDesktops(try f.load()) == nativeDesktops(f.original!))
 }

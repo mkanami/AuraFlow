@@ -18,6 +18,9 @@ public final class LiveEffectsLockScreenInstaller: ModernLockScreenInstalling {
     private let routes: LiveScreenSaverStoreCoordinator
     private let recovery: ScreenSaverRouteRecovery
     private let sessionIsLocked: () -> Bool?
+    private let storeURL: URL
+    private let stopWallpaperAgent: (() throws -> Void)?
+    private let startWallpaperAgent: (() throws -> Void)?
     private let mutations = AerialMutationCoordinator()
     // The OS keeps a separate cached provider for loginwindow. A restored
     // Desktop starts a new session even when the Idle descriptor is unchanged.
@@ -48,6 +51,9 @@ public final class LiveEffectsLockScreenInstaller: ModernLockScreenInstalling {
                 sessionIsLocked: @escaping () -> Bool? = { LockScreenSession.currentIsLocked() }) {
         self.native = native; root = appSupportURL; self.saverURL = saverURL
         self.sessionIsLocked = sessionIsLocked
+        self.storeURL = storeURL
+        self.stopWallpaperAgent = stopWallpaperAgent
+        self.startWallpaperAgent = startWallpaperAgent
         let journal = appSupportURL.appendingPathComponent("live-lock-screen-route.json")
         recovery = ScreenSaverRouteRecovery(storeURL: storeURL, journalURL: journal, saverURL: saverURL)
         if let stopWallpaperAgent, let startWallpaperAgent {
@@ -96,7 +102,14 @@ public final class LiveEffectsLockScreenInstaller: ModernLockScreenInstalling {
         guard rendererAvailable, FileManager.default.isReadableFile(atPath: videoURL.path) else { throw CocoaError(.fileReadNoSuchFile) }
         // Remove the Aerial assertion/route first, using its descriptor-preserving
         // transaction. The custom route journals the restored user choices.
-        if native.isInstalled { try await native.uninstallLockScreenOnlyPreservingCurrentDesktopAsync() }
+        if native.isInstalled {
+            // Its WallpaperAgent restart can leave the agent's placeholder in
+            // place of the user's Desktop; the next route must back up the
+            // real descriptor, never that placeholder.
+            let desktops = DesktopDescriptorSnapshot.capture(storeURL: storeURL)
+            try await native.uninstallLockScreenOnlyPreservingCurrentDesktopAsync()
+            try restoreReplacedDesktops(desktops)
+        }
         if !includeDesktop, installation?.desktopIncluded == true {
             // Switching an existing shared route to Lock-only must first
             // recover the exact Desktop descriptor saved by that route.
@@ -119,6 +132,14 @@ public final class LiveEffectsLockScreenInstaller: ModernLockScreenInstalling {
             try? routes.restoreIfOwned()
             try? FileManager.default.removeItem(at: markerURL)
             throw error
+        }
+    }
+    private func restoreReplacedDesktops(_ snapshot: DesktopDescriptorSnapshot?) throws {
+        guard let snapshot, !snapshot.isEmpty else { return }
+        if let stopWallpaperAgent, let startWallpaperAgent {
+            try snapshot.restoreReplacedDesktops(stopWallpaperAgent: stopWallpaperAgent, startWallpaperAgent: startWallpaperAgent)
+        } else {
+            try snapshot.restoreReplacedDesktops()
         }
     }
     public func prepareLockScreenMedia(videoURL: URL) async throws {

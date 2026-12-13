@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Switching from Lock Screen only to Desktop + Lock Screen no longer replaces your Desktop wallpaper with the stock macOS picture. macOS can swap in that placeholder while AuraFlow restarts its wallpaper service; AuraFlow now puts back the exact wallpaper you had (appearance and options included) before it continues, and after a failed Start, Lock Screen Only or Remove. Before, Start then failed with "no complete backup of your previous wallpaper" and left the stock picture on the Desktop.
 - The main window now says what is playing and where, offers one main button (Set Wallpaper, Apply, Pause or Resume) and a button to move the wallpaper between the Desktop and the Lock Screen only. Choosing another wallpaper while one plays replaces it with Apply, without Remove first. Performance and Remove (now with a confirmation) are under “⋯”.
 - Apply also replaces a playing wallpaper with one of another kind (a video, a terminal animation or a Wallpaper Engine project) or with another terminal program or project: AuraFlow removes the playing one and starts the new one in one step.
 - The Desktop and the Lock Screen can play different wallpapers. Lock Screen Only with another wallpaper in the preview puts it on the Lock Screen while the Desktop keeps playing its own; the status line shows both, Pause pauses both, and Desktop + Lock Screen puts one wallpaper back on both. Locking the Mac then needs no wallpaper switch, so the Lock Screen appears at once.
