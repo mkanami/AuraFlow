@@ -778,3 +778,31 @@ private func waitForTerminalAction(_ viewModel: TerminalWallpaperViewModel) asyn
     while viewModel.isBusy && Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
     #expect(!viewModel.isBusy)
 }
+
+@Test @MainActor
+func terminalApplyButtonAppearsOnlyWhileSettingsDifferFromTheAppliedOnes() async throws {
+    let controller = StubTerminalWallpaperController()
+    let terminal = TerminalWallpaperViewModel(controller: controller, resolveExecutable: { _ in nil },
+                                              runtimeRecoveryInterval: 0)
+    #expect(!terminal.hasUnappliedSettings, "Freshly loaded settings match the applied ones")
+
+    // Scale applies at once and never asks for Apply.
+    terminal.scaleMode = terminal.scaleMode == .fill ? .fit : .fill
+    #expect(!terminal.hasUnappliedSettings)
+
+    terminal.maxFPS += 5
+    terminal.allDisplays.toggle()
+    #expect(terminal.hasUnappliedSettings)
+    terminal.discardUnappliedSettings()
+    #expect(!terminal.hasUnappliedSettings)
+    #expect(controller.currentStatus.config.render.maxFPS == terminal.maxFPS)
+
+    terminal.fontSize += 2
+    terminal.backgroundHex = "#102030"
+    #expect(terminal.hasUnappliedSettings)
+    terminal.apply()
+    while terminal.isBusy { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(!terminal.hasUnappliedSettings)
+    #expect(controller.currentStatus.config.render.fontSize == terminal.fontSize)
+    #expect(controller.startCount == 0, "Apply changes the settings, not whether the wallpaper runs")
+}

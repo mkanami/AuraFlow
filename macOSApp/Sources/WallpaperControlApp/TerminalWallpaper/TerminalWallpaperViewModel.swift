@@ -892,6 +892,71 @@ final class TerminalWallpaperViewModel: ObservableObject {
         store.selectTerminal(config)
     }
 
+    /// The appearance and behavior fields people edit before pressing Apply.
+    /// Scale and the switches that apply at once are left out on purpose.
+    struct EditableSettings: Equatable {
+        var pixelMode: TerminalPixelMode
+        var fixedSize: [Int]?
+        var grid: [Int]?
+        var fontFamily: String
+        var fontSize: Double
+        var cellSpacing: Double
+        var maxFPS: Int
+        var textScale: Double
+        var background: String
+        var backgroundOpacity: Double
+        var allDisplays: Bool
+    }
+
+    private var editedSettings: EditableSettings {
+        let render = makeConfig().render
+        return EditableSettings(
+            pixelMode: render.pixelMode,
+            fixedSize: render.pixelMode == .fixed ? [render.fixedWidth ?? 0, render.fixedHeight ?? 0] : nil,
+            grid: render.columns.flatMap { columns in render.rows.map { [columns, $0] } },
+            fontFamily: render.fontFamily, fontSize: render.fontSize, cellSpacing: render.cellSpacing,
+            maxFPS: render.maxFPS, textScale: render.textScale, background: Self.hexString(for: render.background),
+            backgroundOpacity: render.backgroundOpacity, allDisplays: allDisplays)
+    }
+
+    private var appliedSettings: EditableSettings {
+        let render = status.config.render.normalized()
+        return EditableSettings(
+            pixelMode: render.pixelMode,
+            fixedSize: render.pixelMode == .fixed ? [render.fixedWidth ?? 1920, render.fixedHeight ?? 1080] : nil,
+            grid: render.columns.flatMap { columns in render.rows.map { [columns, $0] } },
+            fontFamily: render.fontFamily, fontSize: render.fontSize, cellSpacing: render.cellSpacing,
+            maxFPS: render.maxFPS, textScale: render.textScale, background: Self.hexString(for: render.background),
+            backgroundOpacity: render.backgroundOpacity, allDisplays: status.config.behavior.allDisplays)
+    }
+
+    /// True while the Appearance or Behavior fields differ from what the
+    /// terminal wallpaper last accepted, so Apply is shown only when it does
+    /// something.
+    var hasUnappliedSettings: Bool {
+        !isBusy && editedSettings != appliedSettings
+    }
+
+    /// Puts the edited fields back to the last applied settings.
+    func discardUnappliedSettings() {
+        guard !isBusy else { return }
+        let config = status.config
+        pixelMode = config.render.pixelMode
+        fixedWidth = config.render.fixedWidth ?? 1920
+        fixedHeight = config.render.fixedHeight ?? 1080
+        useAutomaticGrid = config.render.columns == nil || config.render.rows == nil
+        columns = config.render.columns ?? 120
+        rows = config.render.rows ?? 40
+        fontFamily = config.render.fontFamily
+        fontSize = config.render.fontSize
+        cellSpacing = config.render.cellSpacing
+        maxFPS = config.render.maxFPS
+        textScale = config.render.textScale
+        backgroundHex = Self.hexString(for: config.render.background)
+        backgroundOpacity = config.render.backgroundOpacity
+        allDisplays = config.behavior.allDisplays
+    }
+
     func apply() {
         let controller = controller
         let config = makeConfig()

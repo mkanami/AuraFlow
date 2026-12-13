@@ -44,34 +44,34 @@ struct MainControlPanelTests {
 
     @Test(arguments: [676.0, 899, 900, 901, 1036, 1396])
     func rowFramesStayInsideAvailableWidth(width: Double) {
-        for row in [MainControlRowLayout.Row.playback, .library] {
-            let frames = MainControlRowLayout(row: row).frames(width: width, idealWidths: [88, 82, 103, 76, 161])
-            #expect(frames.count == 5)
-            #expect(frames.allSatisfy { $0.minX >= 0 && $0.maxX <= width && $0.height == 22 })
-            for pair in zip(frames, frames.dropFirst()) {
-                #expect(pair.0.maxX + 8 <= pair.1.minX + 0.01)
-            }
-            if row == .library {
-                #expect(frames[2].width == frames[3].width)
-                #expect(frames[3].width == frames[4].width)
-                #expect(frames[0].size == CGSize(width: 32, height: 22))
-                #expect(frames[1].size == CGSize(width: 32, height: 22))
-                // Vertical compaction must not change any horizontal allocation.
-                #expect(abs(frames[2].width - (width - 96) / 3) < 0.01)
-                #expect(frames[0].minX == 0)
-                #expect(frames[1].minX == 40)
-                #expect(frames[2].minX == 80)
-            }
-        }
-        #expect(MainControlRowLayout.usesCompactTitles(contentWidth: width) == (width < 900))
+        let compact = MainControlRowLayout.usesCompactTitles(contentWidth: width)
+        #expect(compact == (width < 900))
+
+        let actions = MainControlRowLayout(row: .actions).frames(width: width, idealWidths: [118, 104, 32, 92])
+        #expect(actions.count == 4)
+        #expect(actions.allSatisfy { $0.minX >= 0 && $0.maxX <= width + 0.01 && $0.height == 22 })
+        for pair in zip(actions, actions.dropFirst()) { #expect(pair.0.maxX + 8 <= pair.1.minX + 0.01) }
+        // The main action and the destination share one width on the left;
+        // More and Settings sit on the right edge.
+        #expect(actions[0].minX == 0 && actions[0].width == actions[1].width && actions[0].width >= 140)
+        #expect(actions[2].size == CGSize(width: 32, height: 22))
+        #expect(actions[3].maxX == width && actions[3].width >= 96)
+
+        let sources = MainControlRowLayout(row: .sources, showsLabel: !compact).frames(width: width, idealWidths: [])
+        #expect(sources.count == 5)
+        #expect(sources[0].width == (compact ? 0 : MainControlRowLayout.sourceLabelWidth))
+        let buttons = Array(sources.dropFirst())
+        #expect(buttons.allSatisfy { abs($0.width - buttons[0].width) < 0.01 && $0.height == 22 })
+        #expect(abs(buttons[3].maxX - width) < 0.01)
+        for pair in zip(buttons, buttons.dropFirst()) { #expect(abs(pair.0.maxX + 8 - pair.1.minX) < 0.01) }
     }
 
     @Test
-    func measuredResumeWidthIsRespectedInsteadOfShrinkingText() {
-        let frames = MainControlRowLayout(row: .playback).frames(width: 676, idealWidths: [88, 90, 118, 72, 86])
-        #expect(frames.prefix(4).allSatisfy { $0.width == 118 })
-        #expect(frames[4].width >= 86)
-        #expect(frames[4].maxX == 676)
+    func measuredActionTitleWidthIsRespectedInsteadOfShrinkingText() {
+        let frames = MainControlRowLayout(row: .actions).frames(width: 676, idealWidths: [150, 176, 32, 110])
+        #expect(frames[0].width == 176 && frames[1].width == 176)
+        #expect(frames[3].width == 110 && frames[3].maxX == 676)
+        #expect(frames[1].maxX + 8 <= frames[2].minX)
     }
 
     @Test(arguments: [22.0, 23, 24])
@@ -84,20 +84,22 @@ struct MainControlPanelTests {
         for width in [676.0, 899, 900, 901, 1036, 1396, 676] {
             window.setContentSize(NSSize(width: width, height: height * 2 + 8))
             try await settle(hosting)
-            #expect(state.frames.count == 10)
-            for row in 0..<2 {
-                let frames = try (0..<5).map { try #require(state.frames["\(row)-\($0)"]) }
+            #expect(state.frames.count == 8)
+            for (row, ids) in [(0, 0..<4), (1, 1..<5)] {
+                let frames = try ids.map { try #require(state.frames["\(row)-\($0)"]) }
                 #expect(frames.allSatisfy { $0.minX >= -0.1 && $0.maxX <= width + 0.1 })
                 #expect(frames.allSatisfy { abs($0.height - height) < 0.1 && abs($0.minY - frames[0].minY) < 0.1 })
                 for pair in zip(frames, frames.dropFirst()) { #expect(pair.0.maxX < pair.1.minX) }
                 if row == 1 {
-                    #expect(abs(frames[2].width - frames[4].width) < 0.1)
-                    #expect(abs(frames[0].width - 32) < 0.1)
-                    #expect(abs(frames[1].width - 32) < 0.1)
+                    #expect(abs(frames[0].width - frames[3].width) < 0.1)
+                    #expect(abs(frames[3].maxX - width) < 0.1)
+                } else {
+                    #expect(abs(frames[2].width - 32) < 0.1)
+                    #expect(abs(frames[3].maxX - width) < 0.1)
                 }
             }
             #expect(abs(try #require(state.frames["0-0"]).minY) < 0.1)
-            #expect(abs(try #require(state.frames["1-0"]).minY - (height + 8)) < 0.1)
+            #expect(abs(try #require(state.frames["1-1"]).minY - (height + 8)) < 0.1)
         }
     }
 
@@ -137,41 +139,42 @@ struct MainControlPanelTests {
         window.setContentSize(NSSize(width: 760, height: 480))
         try await settle(hosting)
 
-        // Actual panel buttons at the minimum window size, in window coordinates.
-        try click(NSPoint(x: 600, y: 75), window: window, eventNumber: 0)
+        // Actual panel buttons at the minimum window size, in window
+        // coordinates: sources at y 45, actions at y 75.
+        try click(NSPoint(x: 636, y: 45), window: window, eventNumber: 0)
         #expect(state.showsSourcePicker)
-        try click(NSPoint(x: 58, y: 45), window: window, eventNumber: 2)
+        try click(NSPoint(x: 667, y: 75), window: window, eventNumber: 2)
         #expect(model.isSettingsOpen)
         model.closeSettings()
-        try click(NSPoint(x: 98, y: 45), window: window, eventNumber: 4)
-        #expect(model.isMonitoringOpen)
-        model.closeMonitoring()
-        try click(NSPoint(x: 218, y: 45), window: window, eventNumber: 6)
+        try click(NSPoint(x: 465, y: 45), window: window, eventNumber: 4)
         #expect(model.isTerminalWallpaperOpen)
         model.closeTerminalWallpaper()
-        try click(NSPoint(x: 610, y: 45), window: window, eventNumber: 8)
+        try click(NSPoint(x: 123, y: 45), window: window, eventNumber: 6)
         #expect(model.isCatalogOpen)
         model.navigateBackFromCatalog()
-        try click(NSPoint(x: 420, y: 45), window: window, eventNumber: 10)
+        try click(NSPoint(x: 294, y: 45), window: window, eventNumber: 8)
         #expect(model.isDownloadedWallpapersOpen)
         model.closeDownloadedWallpapers()
+        // Nothing is chosen yet, so the main action and destination do nothing.
+        try click(NSPoint(x: 112, y: 75), window: window, eventNumber: 10)
+        try click(NSPoint(x: 260, y: 75), window: window, eventNumber: 12)
         #expect(controller.startCallCount == 0)
         #expect(controller.clearCallCount == 0)
 
         model.isBusy = true
         model.isPlaybackPaused = true
         try await settle(hosting)
-        try click(NSPoint(x: 58, y: 45), window: window, eventNumber: 12)
+        try click(NSPoint(x: 667, y: 75), window: window, eventNumber: 14)
         #expect(!model.isSettingsOpen)
         #expect(!model.canTogglePlayback)
-        #expect(try #require(state.frames["panel"]).height == 72)
+        #expect(try #require(state.frames["panel"]).height == 98)
 
         model.isBusy = false
         model.statusMessage = String(repeating: "Status ", count: 100)
         model.optimizationInProgress = true
         model.optimizationLabel = String(repeating: "Progress ", count: 100)
         try await settle(hosting)
-        #expect(try #require(state.frames["panel"]).height == 72)
+        #expect(try #require(state.frames["panel"]).height == 98)
     }
 
     @Test
@@ -204,7 +207,7 @@ struct MainControlPanelTests {
     }
 
     @Test
-    func resizingPanelDoesNotIntroduceWallpaperTitleRow() async throws {
+    func resizingPanelKeepsOneStatusLineAndTwoRows() async throws {
         let model = AppViewModel(controller: MockNativeWallpaperController(),
                                  catalogProvider: MockCatalogProvider(wallpapers: []))
         model.statusMessage = nil
@@ -229,9 +232,10 @@ struct MainControlPanelTests {
             let short = size.height - 48 < 560
             let compact = width < 1080 || size.height - 48 < 620
             let buttonHeight = MainControlPanelMetrics.buttonHeight(panelWidth: width, isVeryCompactByHeight: short)
-            let expectedHeight = buttonHeight * 2 + (short ? 8 : (compact ? 10 : 12))
-                + (short ? 20 : (compact ? 24 : 28))
-            // Only the two button rows and existing insets/spacing remain.
+            let expectedHeight = MainControlPanelMetrics.statusLineHeight + buttonHeight * 2
+                + (short ? 8 : (compact ? 10 : 12)) * 2 + (short ? 20 : (compact ? 24 : 28))
+            // One status line, two button rows and the insets: a long title
+            // truncates instead of adding a row.
             #expect(abs(panel.height - expectedHeight) < 0.1)
             #expect(abs(panel.width - width) < 0.1)
         }
@@ -314,19 +318,18 @@ private struct RowsFixture: View {
         GeometryReader { proxy in
             let compact = MainControlRowLayout.usesCompactTitles(contentWidth: proxy.size.width)
             VStack(spacing: 8) {
-                MainControlRowLayout(row: .playback, height: height) {
-                    recordedButton("Start", icon: "desktopcomputer", id: "0-0")
-                    recordedButton("Lock", icon: "lock.display", id: "0-1")
-                    recordedButton("Resume", icon: "play.fill", id: "0-2")
-                    recordedButton("Remove", icon: "trash", id: "0-3")
-                    recordedButton(compact ? "Change…" : "Change Wallpaper…", icon: "photo.on.rectangle", id: "0-4")
+                MainControlRowLayout(row: .actions, height: height) {
+                    recordedButton("Pause", icon: "pause.fill", id: "0-0")
+                    recordedButton(compact ? "Lock Only" : "Lock Screen Only", icon: "lock.display", id: "0-1")
+                    recordedButton("More", icon: "ellipsis", id: "0-2", iconOnly: true)
+                    recordedButton("Settings", icon: "gearshape", id: "0-3")
                 }
-                MainControlRowLayout(row: .library, height: height) {
-                    recordedButton("Settings", icon: "slider.horizontal.3", id: "1-0", iconOnly: true)
-                    recordedButton("Monitoring", icon: "gauge.with.dots.needle.67percent", id: "1-1", iconOnly: true)
-                    recordedButton(compact ? "Terminal" : "Terminal Wallpaper", icon: "terminal", id: "1-2")
-                    recordedButton(compact ? "Downloaded" : "Downloaded Wallpapers", icon: "arrow.down.circle", id: "1-3")
-                    recordedButton(compact ? "Catalog" : "Wallpaper Catalog", icon: "square.grid.2x2", id: "1-4")
+                MainControlRowLayout(row: .sources, height: height, showsLabel: !compact) {
+                    Text("Choose wallpaper")
+                    recordedButton(compact ? "Catalog" : "Wallpaper Catalog", icon: "photo.stack", id: "1-1")
+                    recordedButton("Downloaded", icon: "arrow.down.circle", id: "1-2")
+                    recordedButton(compact ? "Terminal" : "Terminal Animations", icon: "terminal", id: "1-3")
+                    recordedButton("Open File…", icon: "folder", id: "1-4")
                 }
             }
             .environment(\.mainControlButtonHeight, height)

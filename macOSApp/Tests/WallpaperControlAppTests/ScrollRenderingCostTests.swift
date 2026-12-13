@@ -13,7 +13,7 @@ struct ScrollRenderingCostTests {
     @Test func settingsScrollWithoutReblurringThePanelOrItsSliders() async throws {
         let model = makeModel()
         model.toggleWallpaperEffect(.frost); model.toggleWallpaperEffect(.lights)
-        let layers = try await layers(of: SettingsPopupCard(viewModel: model, maximumHeight: 520).frame(width: 620),
+        let layers = try await layers(of: SettingsPopupCard(viewModel: model, maximumHeight: 520, initialTab: .effects).frame(width: 620),
             size: CGSize(width: 660, height: 560))
         #expect(layers.count > 100, "The panel must really be laid out for its cost to mean anything")
         #expect(layers.filter(isBlurred).count <= 45)

@@ -1,7 +1,9 @@
 # Changelog
 
 ## Unreleased
-
+- The main window now says what is playing and where, offers one main button (Set Wallpaper, Apply, Pause or Resume) and a button to move the wallpaper between the Desktop and the Lock Screen only. Choosing another wallpaper while one plays replaces it with Apply, without Remove first. Performance and Remove (now with a confirmation) are under “⋯”.
+- Settings are split into General, Playback, Effects and Videos & Storage tabs, and clearing downloads asks first.
+- Terminal Wallpaper settings are split into Programs, Appearance, Behavior and Status tabs in the same style as Settings. Apply Changes appears only when there is something to apply, with Discard next to it.
 - Start no longer fails on a Mac without a free downloaded Aerial wallpaper. The Desktop wallpaper plays, the AuraFlow screen saver carries the Lock Screen, and a notice explains how to enable the native Lock Screen; the next Start retries it.
 - A Lock Screen that is slow or fails to prepare no longer stops the Desktop wallpaper. Start reports the concrete cause (macOS rejected the update, the helper did not respond, or a timeout) with a next step, and reacts to a reported failure at once instead of waiting.
 

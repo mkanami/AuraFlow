@@ -143,8 +143,8 @@ final class LifecycleViewModel: ObservableObject {
         submitLifecycle(.resume)
     }
 
-    func applyLockScreenOnly(selectedVideoURL: URL?) {
-        guard !isLockScreenOnlyActive,
+    func applyLockScreenOnly(selectedVideoURL: URL?, replacing: Bool = false) {
+        guard !isLockScreenOnlyActive || replacing,
               activeLifecycleIntent?.name != "lock",
               pendingLifecycleRequest?.intent.name != "lock"
         else {

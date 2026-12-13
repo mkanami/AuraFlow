@@ -721,11 +721,46 @@ struct SettingsPopupOverlay: View {
     }
 }
 
+/// Settings are split by what people come to change, so each page stays
+/// short enough to read without scrolling past unrelated options.
+enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
+    case general
+    case playback
+    case effects
+    case videos
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .general: return "General"
+        case .playback: return "Playback"
+        case .effects: return "Effects"
+        case .videos: return "Videos & Storage"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .videos: return "Storage"
+        default: return title
+        }
+    }
+}
+
 struct SettingsPopupCard: View {
     @ObservedObject var viewModel: AppViewModel
     var maximumHeight: CGFloat = 520
     @Environment(\.adaptiveGlassAppearance) private var adaptiveGlassAppearance
     @State private var contentHeight: CGFloat = 0
+    @State private var selectedTab: SettingsTab
+    @State private var confirmsClearCache = false
+
+    init(viewModel: AppViewModel, maximumHeight: CGFloat = 520, initialTab: SettingsTab = .general) {
+        self.viewModel = viewModel
+        self.maximumHeight = maximumHeight
+        _selectedTab = State(initialValue: initialTab)
+    }
 
     private var tone: AdaptiveTextTone { adaptiveGlassAppearance.centerTextTone }
 
@@ -765,16 +800,38 @@ struct SettingsPopupCard: View {
     private var settingsContents: some View {
         VStack(alignment: .leading, spacing: 18) {
             header
-            generalSection
-            playbackSection
-            WallpaperEffectsSettingsSection(viewModel: viewModel)
-                .padding(12)
-                .background(SettingsGlassPane())
-            optimizationSection
-            storageSection
+            HStack {
+                Spacer(minLength: 0)
+                SettingsSegmentedControl(options: SettingsTab.allCases, selection: selectedTab,
+                                         segmentWidth: 128, title: \.title) { tab in
+                    selectedTab = tab
+                }
+                .accessibilityIdentifier("settings.tabs")
+                Spacer(minLength: 0)
+            }
+            switch selectedTab {
+            case .general:
+                generalSection
+            case .playback:
+                playbackSection
+            case .effects:
+                WallpaperEffectsSettingsSection(viewModel: viewModel)
+                    .padding(12)
+                    .background(SettingsGlassPane())
+            case .videos:
+                optimizationSection
+                storageSection
+            }
         }
         .padding(.vertical, 18)
         .padding(.horizontal, 20)
+        .confirmationDialog("Delete downloaded wallpapers?", isPresented: $confirmsClearCache,
+                            titleVisibility: .visible) {
+            Button("Delete Downloads & Cache", role: .destructive) { viewModel.clearCache() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This deletes every wallpaper downloaded from the catalog and the cached previews. You can download them again later. Your own files are not touched.")
+        }
     }
 
     private var header: some View {
@@ -786,7 +843,7 @@ struct SettingsPopupCard: View {
                 Text("Settings")
                     .font(.system(size: 20, weight: .bold))
                     .accessibilityAddTraits(.isHeader)
-                Text("Startup, playback, effects and storage")
+                Text(headerDetail)
                     .font(.system(size: 12))
                     .foregroundStyle(tone.secondaryTextColor)
             }
@@ -802,6 +859,15 @@ struct SettingsPopupCard: View {
             .keyboardShortcut(.cancelAction)
             .help("Close Settings")
             .accessibilityLabel("Close Settings")
+        }
+    }
+
+    private var headerDetail: String {
+        switch selectedTab {
+        case .general: return "Startup, full-screen apps and the Lock Screen"
+        case .playback: return "Smoothness and how the wallpaper fits"
+        case .effects: return "Layers drawn over the wallpaper"
+        case .videos: return "Imported video optimization and disk space"
         }
     }
 
@@ -950,7 +1016,7 @@ struct SettingsPopupCard: View {
             SettingsRow(title: "Clear cache & downloads",
                         detail: "Deletes downloaded wallpapers and cached previews. A downloaded wallpaper that is playing stops.",
                         systemImage: "trash.fill", showsDivider: false) {
-                Button("Clear") { viewModel.clearCache() }
+                Button("Clear…") { confirmsClearCache = true }
                     .buttonStyle(AuraGlassButtonStyle(fillWidth: false))
                     .accessibilityLabel("Clear Cache & Downloads")
             }
@@ -2015,12 +2081,15 @@ struct AuraPanelButtonStyle: ButtonStyle {
     var height: CGFloat? = nil
     var horizontalPadding: CGFloat? = nil
     var cornerRadius: CGFloat = 10
+    /// The panel's main action: accent-tinted glass with white text.
+    var prominent = false
 
     func makeBody(configuration: Configuration) -> some View {
         AuraPanelButton(
             configuration: configuration,
             fillWidth: fillWidth,
             emphasized: emphasized,
+            prominent: prominent,
             selected: selected,
             region: region,
             height: height,
@@ -2034,6 +2103,7 @@ private struct AuraPanelButton: View {
     let configuration: ButtonStyle.Configuration
     let fillWidth: Bool
     let emphasized: Bool
+    let prominent: Bool
     let selected: Bool
     let region: AuraPanelButtonStyle.Region
     let height: CGFloat?
@@ -2093,6 +2163,7 @@ private struct AuraPanelButton: View {
     private var labelColor: Color {
         let tone = adaptiveGlassAppearance.bottomTextTone
         guard isEnabled else { return tone.disabledTextColor }
+        if prominent { return .white.opacity(configuration.isPressed ? 0.92 : 1.0) }
         if !fillWidth {
             let crispColor: Color = tone == .dark ? .black : .white
             return crispColor.opacity(configuration.isPressed ? 0.94 : 1.0)
@@ -2135,6 +2206,15 @@ private struct AuraPanelButton: View {
                     #if compiler(>=6.2)
                     if !isEnabled {
                         shape.fill(textTone.disabledControlSurfaceColor)
+                    } else if prominent {
+                        if #available(macOS 26.0, *) {
+                            shape
+                                .fill(Color.clear)
+                                .glassEffect(.clear.tint(Color.accentColor.opacity(0.62)).interactive(), in: shape)
+                        } else {
+                            shape.fill(Color.accentColor.opacity(0.82))
+                        }
+                        shape.fill(Color.black.opacity(configuration.isPressed ? 0.14 : (isHovering ? 0.0 : 0.06)))
                     } else if #available(macOS 26.0, *) {
                         shape
                             .fill(Color.clear)
@@ -2167,6 +2247,8 @@ private struct AuraPanelButton: View {
                     #else
                     if !isEnabled {
                         shape.fill(textTone.disabledControlSurfaceColor)
+                    } else if prominent {
+                        shape.fill(Color.accentColor.opacity(configuration.isPressed ? 0.92 : 0.82))
                     } else {
                         shape.fill(textTone.contrastSurfaceColor.opacity(protectionOpacity))
                         shape.fill(textTone.contrastHighlightColor.opacity(baseSurfaceOpacity))

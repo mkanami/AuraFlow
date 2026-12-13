@@ -1,5 +1,8 @@
 import SwiftUI
 
+/// The main panel answers three questions in order: what is playing and
+/// where, what is the one thing to do now, and where to find another
+/// wallpaper. Rare actions live in the “⋯” menu.
 struct ControlPanel: View {
     @Environment(\.adaptiveGlassAppearance) private var appearance
     @ObservedObject var viewModel: AppViewModel
@@ -8,6 +11,8 @@ struct ControlPanel: View {
     let panelWidth: CGFloat
     let isCompactBySize: Bool
     let isVeryCompactByHeight: Bool
+    @State private var confirmsRemoval = false
+    @State private var showsMoreMenu = false
 
     private var horizontalInset: CGFloat { isCompactBySize ? 18 : 22 }
     private var verticalInset: CGFloat { isVeryCompactByHeight ? 10 : (isCompactBySize ? 12 : 14) }
@@ -15,34 +20,35 @@ struct ControlPanel: View {
     private var buttonHeight: CGFloat {
         MainControlPanelMetrics.buttonHeight(panelWidth: panelWidth, isVeryCompactByHeight: isVeryCompactByHeight)
     }
+    private var contentWidth: CGFloat { panelWidth - horizontalInset * 2 }
     private var compactTitles: Bool {
-        MainControlRowLayout.usesCompactTitles(contentWidth: panelWidth - horizontalInset * 2)
+        MainControlRowLayout.usesCompactTitles(contentWidth: contentWidth)
     }
+
     var body: some View {
         VStack(alignment: .leading, spacing: rowSpacing) {
-            MainControlRowLayout(row: .playback, height: buttonHeight) {
-                startButton
-                lockButton
-                playbackButton
-                removeButton
-                changeButton
-            }
+            NowPlayingLine(summary: viewModel.nowPlaying)
+                .frame(height: MainControlPanelMetrics.statusLineHeight)
 
-            MainControlRowLayout(row: .library, height: buttonHeight) {
+            MainControlRowLayout(row: .actions, height: buttonHeight) {
+                primaryButton
+                destinationButton
+                moreMenu
                 settingsButton
-                monitoringButton
-                terminalButton
-                downloadedButton
-                catalogButton
             }
 
-            if !isVeryCompactByHeight, panelWidth >= 860, let message = viewModel.statusMessage {
-                Text(UserFacingMessageFormatter.format(message))
+            MainControlRowLayout(row: .sources, height: buttonHeight,
+                                 showsLabel: !compactTitles) {
+                Text("Choose wallpaper")
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(appearance.bottomTextTone.secondaryTextColor)
-                    .font(.caption)
                     .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .opacity(compactTitles ? 0 : 1)
+                    .accessibilityHidden(true)
+                catalogButton
+                downloadedButton
+                terminalButton
+                filesButton
             }
 
             if !isVeryCompactByHeight, panelWidth >= 820, viewModel.optimizationInProgress {
@@ -76,84 +82,143 @@ struct ControlPanel: View {
         .background(AuraPanelShadow(cornerRadius: 14, opacity: 0.18, radius: 4, y: 2))
         .environment(\.colorScheme, .dark)
         .environment(\.mainControlButtonHeight, buttonHeight)
-    }
-
-    private var startButton: some View {
-        MainPanelActionButton("Start", icon: "desktopcomputer", id: "start",
-                              help: "Apply wallpaper to desktop and Lock Screen", enabled: viewModel.canStart) {
-            viewModel.start()
+        .confirmationDialog("Remove the wallpaper?", isPresented: $confirmsRemoval, titleVisibility: .visible) {
+            Button("Remove Wallpaper", role: .destructive) { viewModel.clearWallpaper() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("AuraFlow stops it and puts back the Desktop and Lock Screen wallpaper you had before. Downloaded wallpapers stay in Downloaded.")
         }
     }
 
-    private var lockButton: some View {
-        MainPanelActionButton("Lock", icon: "lock.display", id: "lock",
-                              help: "Apply wallpaper to Lock Screen only", enabled: viewModel.canApplyLockScreenOnly) {
-            viewModel.applyLockScreenOnly()
+    private var primaryButton: some View {
+        let action = viewModel.mainPrimaryAction
+        return MainPanelActionButton(action.title, icon: action.systemImage, id: "primary",
+                                     help: action.help, enabled: viewModel.canPerformMainPrimaryAction,
+                                     prominent: true) {
+            viewModel.performMainPrimaryAction()
         }
     }
 
-    private var playbackButton: some View {
-        MainPanelActionButton(viewModel.isPlaybackPausedForControls ? "Resume" : "Stop",
-                              icon: viewModel.playbackButtonSystemImage, id: "playback",
-                              help: viewModel.isPlaybackPausedForControls ? "Resume wallpaper" : "Stop wallpaper",
-                              enabled: viewModel.canTogglePlayback,
-                              role: viewModel.isPlaybackPausedForControls ? nil : .destructive) {
-            viewModel.togglePlayback()
+    private var destinationButton: some View {
+        let destination = viewModel.mainSecondaryDestination
+        return MainPanelActionButton(destination.title(compact: compactTitles), icon: destination.systemImage,
+                                     id: "destination", help: destination.help,
+                                     enabled: viewModel.canPerformMainSecondaryAction) {
+            viewModel.performMainSecondaryAction()
         }
     }
 
-    private var removeButton: some View {
-        MainPanelActionButton("Remove", icon: "trash", id: "remove", help: "Remove the active wallpaper",
-                              enabled: viewModel.canClearWallpaper, role: .destructive) {
-            viewModel.clearWallpaper()
+    private var moreMenu: some View {
+        MainPanelActionButton("More", icon: "ellipsis", id: "more", help: "Performance and Remove",
+                              iconOnly: true) {
+            showsMoreMenu.toggle()
+        }
+        .popover(isPresented: $showsMoreMenu, arrowEdge: .top) {
+            VStack(spacing: 8) {
+                Button {
+                    showsMoreMenu = false
+                    viewModel.openMonitoring()
+                } label: {
+                    Label("Performance", systemImage: "gauge.with.dots.needle.67percent")
+                }
+                .buttonStyle(AuraGlassButtonStyle())
+                .disabled(!viewModel.canOpenMonitoring)
+                .accessibilityIdentifier("mainPanel.monitoring")
+                Button {
+                    showsMoreMenu = false
+                    confirmsRemoval = true
+                } label: {
+                    Label("Remove Wallpaper…", systemImage: "trash")
+                }
+                .buttonStyle(AuraGlassButtonStyle(tone: .destructive))
+                .disabled(!viewModel.canClearWallpaper)
+                .accessibilityIdentifier("mainPanel.remove")
+            }
+            .padding(12)
+            .frame(width: 220)
         }
     }
 
-    private var changeButton: some View {
-        MainPanelActionButton(compactTitles ? "Change…" : "Change Wallpaper…", icon: "photo.on.rectangle", id: "change",
-                              help: "Choose video or image, or import Wallpaper Engine",
-                              enabled: viewModel.canClearWallpaper,
-                              accessibilityTitle: "Change Wallpaper") {
-            showsWallpaperSourcePicker.toggle()
+    private var settingsButton: some View {
+        MainPanelActionButton("Settings", icon: "gearshape", id: "settings", help: "Settings",
+                              enabled: !viewModel.isBusy) {
+            viewModel.openSettings()
         }
-        .anchorPreference(key: WallpaperSourceButtonAnchorKey.self, value: .bounds) { $0 }
     }
 
     private var catalogButton: some View {
         MainPanelActionButton(compactTitles ? "Catalog" : "Wallpaper Catalog", icon: "photo.stack", id: "catalog",
-                              help: "Browse the wallpaper catalog", enabled: viewModel.canClearWallpaper,
+                              help: "Browse and download wallpapers", enabled: viewModel.canClearWallpaper,
                               accessibilityTitle: "Wallpaper Catalog") {
             viewModel.openCatalog()
         }
     }
 
     private var downloadedButton: some View {
-        MainPanelActionButton(compactTitles ? "Downloaded" : "Downloaded Wallpapers", icon: "arrow.down.circle", id: "downloaded",
-                              help: "Open downloaded and imported wallpapers", enabled: viewModel.canClearWallpaper,
+        MainPanelActionButton("Downloaded", icon: "arrow.down.circle", id: "downloaded",
+                              help: "Wallpapers you downloaded or imported", enabled: viewModel.canClearWallpaper,
                               accessibilityTitle: "Downloaded Wallpapers") {
             viewModel.openDownloadedWallpapers()
         }
     }
 
     private var terminalButton: some View {
-        MainPanelActionButton(compactTitles ? "Terminal" : "Terminal Wallpaper", icon: "terminal", id: "terminal",
-                              help: "Choose a terminal animation", accessibilityTitle: "Terminal Wallpaper") {
+        MainPanelActionButton(compactTitles ? "Terminal" : "Terminal Animations", icon: "terminal", id: "terminal",
+                              help: "Animated terminal programs as wallpaper", accessibilityTitle: "Terminal Wallpaper") {
             viewModel.openTerminalWallpaper()
         }
     }
 
-    private var settingsButton: some View {
-        MainPanelActionButton("Settings", icon: "slider.horizontal.3", id: "settings", help: "Playback Settings",
-                              enabled: !viewModel.isBusy, iconOnly: true) {
-            viewModel.openSettings()
+    private var filesButton: some View {
+        MainPanelActionButton("Open File…", icon: "folder", id: "change",
+                              help: "Use your own video or image, or import a Wallpaper Engine project",
+                              enabled: viewModel.canClearWallpaper,
+                              accessibilityTitle: "Change Wallpaper") {
+            showsWallpaperSourcePicker.toggle()
+        }
+        .anchorPreference(key: WallpaperSourceButtonAnchorKey.self, value: .bounds) { $0 }
+    }
+}
+
+/// “● Title · where · state” in one line that never grows the panel.
+struct NowPlayingLine: View {
+    @Environment(\.adaptiveGlassAppearance) private var appearance
+    let summary: NowPlayingSummary
+
+    private var dotColor: Color {
+        switch summary.phase {
+        case .playing: return .green
+        case .paused: return .orange
+        case .working: return .yellow
+        case .preview: return .blue
+        case .none: return appearance.bottomTextTone.secondaryTextColor
         }
     }
 
-    private var monitoringButton: some View {
-        MainPanelActionButton("Monitoring", icon: "gauge.with.dots.needle.67percent", id: "monitoring",
-                              help: "Open performance monitoring", enabled: viewModel.canOpenMonitoring, iconOnly: true) {
-            viewModel.openMonitoring()
+    var body: some View {
+        HStack(spacing: 8) {
+            Group {
+                if summary.phase == .working {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Circle().fill(dotColor).frame(width: 8, height: 8)
+                }
+            }
+            .frame(width: 12, height: 12)
+            .accessibilityHidden(true)
+            Text(summary.title)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(appearance.bottomTextTone.primaryTextColor)
+                .layoutPriority(1)
+            Text(summary.detail)
+                .font(.callout)
+                .foregroundStyle(appearance.bottomTextTone.secondaryTextColor)
         }
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("mainPanel.nowPlaying")
     }
 }
 
@@ -166,12 +231,13 @@ struct MainPanelActionButton: View {
     let help: String
     var enabled = true
     var iconOnly = false
+    var prominent = false
     var role: ButtonRole? = nil
     var accessibilityTitle: String? = nil
     let action: () -> Void
 
     init(_ title: String, icon: String? = nil, id: String, help: String,
-         enabled: Bool = true, iconOnly: Bool = false, role: ButtonRole? = nil,
+         enabled: Bool = true, iconOnly: Bool = false, prominent: Bool = false, role: ButtonRole? = nil,
          accessibilityTitle: String? = nil, action: @escaping () -> Void) {
         self.title = title
         self.icon = icon
@@ -179,6 +245,7 @@ struct MainPanelActionButton: View {
         self.help = help
         self.enabled = enabled
         self.iconOnly = iconOnly
+        self.prominent = prominent
         self.role = role
         self.accessibilityTitle = accessibilityTitle
         self.action = action
@@ -197,7 +264,8 @@ struct MainPanelActionButton: View {
         }
         .buttonStyle(AuraPanelButtonStyle(height: buttonHeight,
                                         horizontalPadding: iconOnly ? 0 : 12,
-                                        cornerRadius: buttonHeight / 2))
+                                        cornerRadius: buttonHeight / 2,
+                                        prominent: prominent))
         .disabled(!enabled)
         .help(help)
         .accessibilityLabel(accessibilityTitle ?? title)

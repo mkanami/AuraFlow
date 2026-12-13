@@ -113,84 +113,85 @@ private struct TerminalWallpaperSegmentedControl<Option: Hashable>: View {
     }
 }
 
+/// The terminal wallpaper window's pages, in the order people use them.
+enum TerminalSettingsTab: String, CaseIterable, Identifiable, Hashable {
+    case programs
+    case appearance
+    case behavior
+    case status
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .programs: return "Programs"
+        case .appearance: return "Appearance"
+        case .behavior: return "Behavior"
+        case .status: return "Status"
+        }
+    }
+}
+
 struct TerminalWallpaperSettingsView: View {
     @ObservedObject var viewModel: TerminalWallpaperViewModel
     var onClose: (() -> Void)? = nil
     @Environment(\.adaptiveGlassAppearance) private var adaptiveGlassAppearance
     @State private var showAdvancedCommand = false
-    @State private var showAppearance = false
-    @State private var showBehavior = false
-    @State private var showRuntime = false
     @State private var searchText = ""
+    @State private var selectedTab: TerminalSettingsTab
+
+    init(viewModel: TerminalWallpaperViewModel, onClose: (() -> Void)? = nil,
+         initialTab: TerminalSettingsTab = .programs) {
+        self.viewModel = viewModel
+        self.onClose = onClose
+        _selectedTab = State(initialValue: initialTab)
+    }
+
+    private var tone: AdaptiveTextTone { adaptiveGlassAppearance.centerTextTone }
 
     var body: some View {
         VStack(spacing: 0) {
             header
                 .padding(.horizontal, 20)
-                .padding(.vertical, 14)
+                .padding(.vertical, 12)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if let errorMessage = viewModel.errorMessage {
-                        terminalMessage(
-                            errorMessage,
-                            systemImage: "exclamationmark.triangle.fill",
-                            color: .red
-                        )
-                        if let url = viewModel.installHelpURL {
-                            Link("Homebrew installation guide", destination: url)
-                                .font(.callout)
-                        }
-                    }
-
-                    if viewModel.errorMessage == nil, let runtimeError = viewModel.status.health?.lastError {
-                        terminalMessage(runtimeError, systemImage: "exclamationmark.triangle.fill", color: .red)
-                    }
-
-                    catalogSection
-                    if let statusMessage = viewModel.statusMessage {
-                        Label(statusMessage, systemImage: "checkmark.circle")
-                            .font(.caption)
-                            .foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    customCommandSection
-                    settingsDisclosure(
-                        "Appearance & performance", subtitle: "Font, size, background and frame rate",
-                        systemImage: "paintbrush.pointed", isExpanded: $showAppearance
-                    ) {
-                        renderSection
-                        applySettingsAction
-                    }
-                    settingsDisclosure(
-                        "Behavior", subtitle: "Displays and fullscreen pause",
-                        systemImage: "gearshape.2", isExpanded: $showBehavior
-                    ) {
-                        behaviorSection
-                        applySettingsAction
-                    }
-                    settingsDisclosure(
-                        "Runtime & troubleshooting", subtitle: "Status and diagnostics",
-                        systemImage: "heart.text.square", isExpanded: $showRuntime
-                    ) {
-                        statusSection
-                        runtimeActions
+                    messages
+                    switch selectedTab {
+                    case .programs:
+                        catalogSection
+                        customCommandSection
+                    case .appearance:
+                        appearanceTab
+                    case .behavior:
+                        behaviorTab
+                    case .status:
+                        statusTab
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20)
                 .padding(.vertical, 14)
             }
+            if viewModel.hasUnappliedSettings {
+                Divider()
+                applyBar
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 10)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
         }
+        .animation(.easeOut(duration: 0.16), value: viewModel.hasUnappliedSettings)
         .frame(minWidth: 0, minHeight: 0)
-        .foregroundStyle(adaptiveGlassAppearance.centerTextTone.primaryTextColor)
+        .foregroundStyle(tone.primaryTextColor)
         .background(
             AuraGlassRoundedSurface(
                 cornerRadius: 18,
                 material: .clear,
                 alphaMultiplier: adaptiveGlassAppearance.centerGlassAlpha,
                 protectionOverlayOpacity: adaptiveGlassAppearance.centerProtectionOverlayOpacity,
-                protectionOverlayColor: adaptiveGlassAppearance.centerTextTone.contrastSurfaceColor
+                protectionOverlayColor: tone.contrastSurfaceColor
             )
         )
         .overlay(
@@ -218,11 +219,21 @@ struct TerminalWallpaperSettingsView: View {
         HStack(alignment: .center, spacing: 12) {
             Image(systemName: "terminal")
                 .font(.title2.weight(.semibold))
+                .accessibilityHidden(true)
 
             Text("Terminal Wallpaper")
                 .font(.title2.weight(.semibold))
+                .lineLimit(1)
+                .layoutPriority(1)
+                .accessibilityAddTraits(.isHeader)
 
-            Spacer()
+            Spacer(minLength: 8)
+
+            SettingsSegmentedControl(options: TerminalSettingsTab.allCases, selection: selectedTab,
+                                     segmentWidth: 96, title: \.title) { selectedTab = $0 }
+                .accessibilityIdentifier("terminalSettings.tabs")
+
+            Spacer(minLength: 8)
 
             if let onClose {
                 Button(action: onClose) {
@@ -230,30 +241,247 @@ struct TerminalWallpaperSettingsView: View {
                         .font(.title3)
                 }
                 .buttonStyle(AuraPlainPressButtonStyle())
+                .keyboardShortcut(.cancelAction)
                 .accessibilityLabel("Close Terminal Wallpaper")
             }
         }
         .padding(.horizontal, 4)
     }
 
-    private func settingsDisclosure<Content: View>(
-        _ title: String, subtitle: String, systemImage: String,
-        isExpanded: Binding<Bool>, @ViewBuilder content: @escaping () -> Content
-    ) -> some View {
-        DisclosureGroup(isExpanded: isExpanded) {
-            VStack(alignment: .leading, spacing: 12, content: content)
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: systemImage).frame(width: 24)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.headline)
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
-                }
+    @ViewBuilder
+    private var messages: some View {
+        if let errorMessage = viewModel.errorMessage {
+            terminalMessage(errorMessage, systemImage: "exclamationmark.triangle.fill", color: .red)
+            if let url = viewModel.installHelpURL {
+                Link("Homebrew installation guide", destination: url)
+                    .font(.callout)
             }
         }
-        .tint(adaptiveGlassAppearance.centerTextTone.primaryTextColor)
+        if viewModel.errorMessage == nil, let runtimeError = viewModel.status.health?.lastError {
+            terminalMessage(runtimeError, systemImage: "exclamationmark.triangle.fill", color: .red)
+        }
+        if let statusMessage = viewModel.statusMessage {
+            Label(statusMessage, systemImage: "checkmark.circle")
+                .font(.caption)
+                .foregroundStyle(tone.secondaryTextColor)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// Shown only while edited Appearance or Behavior fields differ from the
+    /// running terminal wallpaper's settings.
+    private var applyBar: some View {
+        HStack(spacing: 10) {
+            Circle().fill(Color.orange).frame(width: 8, height: 8)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Unapplied changes")
+                    .font(.callout.weight(.semibold))
+                Text(viewModel.status.running
+                     ? "The wallpaper restarts with the new settings."
+                     : "Used the next time this wallpaper starts.")
+                    .font(.caption)
+                    .foregroundStyle(tone.secondaryTextColor)
+            }
+            Spacer(minLength: 8)
+            Button("Discard") { viewModel.discardUnappliedSettings() }
+                .buttonStyle(AuraGlassButtonStyle(fillWidth: false))
+                .accessibilityLabel("Discard unapplied changes")
+            Button {
+                viewModel.apply()
+            } label: {
+                Label("Apply Changes", systemImage: "checkmark")
+            }
+            .buttonStyle(AuraGlassButtonStyle(tone: .accent, fillWidth: false))
+            .keyboardShortcut(.defaultAction)
+            .accessibilityIdentifier("terminalSettings.apply")
+        }
+    }
+
+    // MARK: Appearance
+
+    private var appearanceTab: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsSection(title: "Text", systemImage: "textformat") {
+                SettingsRow(title: "Font", detail: "Any installed font. Monospaced fonts keep the grid even.",
+                            systemImage: "character") {
+                    AuraTerminalTextField(text: $viewModel.fontFamily, placeholder: "Font")
+                        .frame(width: 190)
+                }
+                SettingsRow(title: "Font size", systemImage: "textformat.size") {
+                    valueStepper(String(format: "%.0f pt", viewModel.fontSize), value: $viewModel.fontSize,
+                                 range: 6...96, step: 1, label: "Font size")
+                }
+                SettingsRow(title: "Text scale", detail: "How large the program looks on the wallpaper.",
+                            systemImage: "plus.magnifyingglass") {
+                    HStack(spacing: 8) {
+                        AuraLegacySpeedSlider(value: viewModel.textScale, range: 0.5...3, step: 0.05,
+                                              onValueChanged: { viewModel.textScale = $0 }, onEditingChanged: { _ in })
+                            .frame(width: 140)
+                        Text("\(viewModel.textScale * 100, specifier: "%.0f")%")
+                            .monospacedDigit()
+                            .frame(width: 44, alignment: .trailing)
+                        Button("Reset") { viewModel.textScale = 1.5 }
+                            .buttonStyle(AuraGlassButtonStyle(fillWidth: false, compact: true))
+                            .disabled(abs(viewModel.textScale - 1.5) < 0.001)
+                    }
+                }
+                SettingsRow(title: "Cell spacing", systemImage: "arrow.left.and.right.text.vertical",
+                            showsDivider: false) {
+                    valueStepper(String(format: "%.1f", viewModel.cellSpacing), value: $viewModel.cellSpacing,
+                                 range: 0...8, step: 0.5, label: "Cell spacing")
+                }
+            }
+
+            SettingsSection(title: "Background", systemImage: "paintpalette") {
+                SettingsRow(title: "Color", detail: "A hex color such as #000000.", systemImage: "eyedropper") {
+                    AuraTerminalTextField(text: $viewModel.backgroundHex, placeholder: "#000000", monospaced: true)
+                        .frame(width: 120)
+                }
+                SettingsRow(title: "Opacity", systemImage: "circle.lefthalf.filled", showsDivider: false) {
+                    HStack(spacing: 8) {
+                        AuraLegacySpeedSlider(value: viewModel.backgroundOpacity, range: 0...1, step: 0.01,
+                                              onValueChanged: { viewModel.backgroundOpacity = $0 },
+                                              onEditingChanged: { _ in })
+                            .frame(width: 160)
+                        Text("\(viewModel.backgroundOpacity * 100, specifier: "%.0f")%")
+                            .monospacedDigit()
+                            .frame(width: 44, alignment: .trailing)
+                    }
+                }
+            }
+
+            SettingsSection(title: "Resolution & Performance", systemImage: "speedometer") {
+                SettingsRow(title: "Pixel resolution",
+                            detail: viewModel.pixelMode == .fixed
+                                ? "Renders at a fixed size and scales it to each display."
+                                : "Renders at each display's own resolution.",
+                            systemImage: "square.resize") {
+                    TerminalWallpaperSegmentedControl(options: TerminalPixelMode.allCases,
+                                                      selection: $viewModel.pixelMode) { $0.title }
+                        .accessibilityLabel("Pixel resolution")
+                }
+                if viewModel.pixelMode == .fixed {
+                    SettingsRow(title: "Size", systemImage: "rectangle.dashed") {
+                        HStack(spacing: 12) {
+                            valueStepper("\(viewModel.fixedWidth)", value: $viewModel.fixedWidth,
+                                         range: 320...16_384, step: 16, label: "Width")
+                            Text("×").foregroundStyle(tone.secondaryTextColor)
+                            valueStepper("\(viewModel.fixedHeight)", value: $viewModel.fixedHeight,
+                                         range: 240...16_384, step: 16, label: "Height")
+                        }
+                    }
+                }
+                SettingsRow(title: "Automatic grid", detail: "Fits columns and rows to the screen and font.",
+                            systemImage: "squareshape.split.3x3") {
+                    SettingsSwitch(title: "Automatic terminal grid", isOn: viewModel.useAutomaticGrid) {
+                        viewModel.useAutomaticGrid = $0
+                    }
+                }
+                if !viewModel.useAutomaticGrid {
+                    SettingsRow(title: "Columns × rows", systemImage: "tablecells") {
+                        HStack(spacing: 12) {
+                            valueStepper("\(viewModel.columns)", value: $viewModel.columns,
+                                         range: 1...1000, step: 1, label: "Columns")
+                            Text("×").foregroundStyle(tone.secondaryTextColor)
+                            valueStepper("\(viewModel.rows)", value: $viewModel.rows,
+                                         range: 1...500, step: 1, label: "Rows")
+                        }
+                    }
+                }
+                SettingsRow(title: "Frame rate", detail: "Lower frame rates use less power.",
+                            systemImage: "gauge.with.dots.needle.33percent", showsDivider: false) {
+                    valueStepper("\(viewModel.maxFPS) fps", value: $viewModel.maxFPS,
+                                 range: 1...60, step: 1, label: "Frame rate")
+                }
+            }
+
+            Text("Scale is in Playback Settings and changes at once. Everything else here waits for Apply Changes.")
+                .font(.caption)
+                .foregroundStyle(tone.secondaryTextColor)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 4)
+        }
+    }
+
+    private func valueStepper<Value: Strideable>(
+        _ text: String, value: Binding<Value>, range: ClosedRange<Value>, step: Value.Stride, label: String
+    ) -> some View {
+        HStack(spacing: 6) {
+            Text(text)
+                .monospacedDigit()
+                .frame(minWidth: 44, alignment: .trailing)
+            Stepper(label, value: value, in: range, step: step)
+                .labelsHidden()
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(label)
+        .accessibilityValue(text)
+    }
+
+    // MARK: Behavior
+
+    private var behaviorTab: some View {
+        SettingsSection(title: "Behavior", systemImage: "gearshape.2") {
+            SettingsRow(title: "Play on all displays",
+                        detail: "Off plays only on the main display. Changes wait for Apply Changes.",
+                        systemImage: "display.2") {
+                SettingsSwitch(title: "Render on all displays", isOn: viewModel.allDisplays) {
+                    viewModel.allDisplays = $0
+                }
+            }
+            SettingsRow(title: "Pause for full-screen apps",
+                        detail: "Also pauses behind a maximized window of another app. Changes at once.",
+                        systemImage: "pause.rectangle.fill", showsDivider: false) {
+                SettingsSwitch(title: "Pause when another app is fullscreen",
+                               isOn: viewModel.controlsPauseOnFullscreen) {
+                    viewModel.setPauseOnFullscreen($0)
+                }
+            }
+            .disabled(viewModel.isBusy)
+        }
+    }
+
+    // MARK: Status
+
+    private var statusTab: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SettingsSection(title: "Runtime", systemImage: "heart.text.square") {
+                statusRow("Status", value: viewModel.statusTitle, systemImage: "circle.dashed",
+                          last: viewModel.status.health == nil)
+                if let health = viewModel.status.health {
+                    statusRow("Process", value: health.childPID.map { "PID \($0)" } ?? "—",
+                              systemImage: "cpu")
+                    statusRow("Grid", value: "\(health.columns.map(String.init) ?? "—") × \(health.rows.map(String.init) ?? "—")",
+                              systemImage: "tablecells")
+                    statusRow("Displays", value: "\(health.screens)", systemImage: "display.2")
+                    statusRow("Frames", value: "\(health.frames)", systemImage: "film.stack")
+                    statusRow("Rendered", value: "\(health.renderedFrames)", systemImage: "checkmark.rectangle.stack",
+                              last: true)
+                }
+            }
+            if viewModel.status.health == nil {
+                Text(viewModel.status.running ? "Waiting for runtime diagnostics…" : "No terminal wallpaper is applied.")
+                    .font(.callout)
+                    .foregroundStyle(tone.secondaryTextColor)
+                    .padding(.leading, 4)
+            }
+            Button {
+                viewModel.refresh()
+            } label: {
+                Label("Refresh Status", systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(AuraGlassButtonStyle(fillWidth: false))
+        }
+    }
+
+    private func statusRow(_ title: String, value: String, systemImage: String, last: Bool = false) -> some View {
+        SettingsRow(title: title, systemImage: systemImage, showsDivider: !last) {
+            Text(value)
+                .font(.system(.callout, design: .monospaced))
+                .foregroundStyle(tone.secondaryTextColor)
+                .textSelection(.enabled)
+        }
     }
 
     private func terminalMessage(_ message: String, systemImage: String, color: Color) -> some View {
@@ -416,145 +644,6 @@ struct TerminalWallpaperSettingsView: View {
             )
         }
         .padding(.top, 8)
-    }
-
-    private var renderSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text("Pixel resolution")
-                TerminalWallpaperSegmentedControl(options: TerminalPixelMode.allCases, selection: $viewModel.pixelMode) {
-                    $0.title
-                }
-                .accessibilityLabel("Pixel resolution")
-            }
-
-            if viewModel.pixelMode == .fixed {
-                HStack {
-                    Stepper("Width: \(viewModel.fixedWidth)", value: $viewModel.fixedWidth, in: 320...16_384, step: 16)
-                    Stepper("Height: \(viewModel.fixedHeight)", value: $viewModel.fixedHeight, in: 240...16_384, step: 16)
-                }
-            }
-
-            Toggle("Automatic terminal grid", isOn: $viewModel.useAutomaticGrid)
-            if !viewModel.useAutomaticGrid {
-                HStack {
-                    Stepper("Columns: \(viewModel.columns)", value: $viewModel.columns, in: 1...1000)
-                    Stepper("Rows: \(viewModel.rows)", value: $viewModel.rows, in: 1...500)
-                }
-            }
-
-            HStack {
-                AuraTerminalTextField(
-                    text: $viewModel.fontFamily,
-                    placeholder: "Font"
-                )
-                Stepper("Size: \(viewModel.fontSize, specifier: "%.1f")", value: $viewModel.fontSize, in: 6...96, step: 1)
-            }
-
-            HStack {
-                Stepper("Cell spacing: \(viewModel.cellSpacing, specifier: "%.1f")", value: $viewModel.cellSpacing, in: 0...8, step: 0.5)
-                Stepper("FPS: \(viewModel.maxFPS)", value: $viewModel.maxFPS, in: 1...60, step: 1)
-            }
-
-            HStack(spacing: 12) {
-                Text("Text scale")
-                    .frame(width: 90, alignment: .leading)
-                AuraLegacySpeedSlider(
-                    value: viewModel.textScale,
-                    range: 0.5...3,
-                    step: 0.05,
-                    onValueChanged: { viewModel.textScale = $0 },
-                    onEditingChanged: { _ in }
-                )
-                Text("\(viewModel.textScale * 100, specifier: "%.0f")%")
-                    .monospacedDigit()
-                    .frame(width: 48, alignment: .trailing)
-                Button("Reset") { viewModel.textScale = 1.5 }
-                    .buttonStyle(AuraGlassButtonStyle(fillWidth: false))
-            }
-
-            HStack {
-                AuraTerminalTextField(
-                    text: $viewModel.backgroundHex,
-                    placeholder: "Background hex",
-                    monospaced: true
-                )
-                AuraLegacySpeedSlider(
-                    value: viewModel.backgroundOpacity,
-                    range: 0...1,
-                    step: 0.01,
-                    onValueChanged: { viewModel.backgroundOpacity = $0 },
-                    onEditingChanged: { _ in }
-                )
-                Text("Opacity \(viewModel.backgroundOpacity * 100, specifier: "%.0f%%")")
-                    .frame(width: 110, alignment: .trailing)
-            }
-        }
-    }
-
-    private var behaviorSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Toggle("Render on all displays", isOn: $viewModel.allDisplays)
-            Toggle("Pause when another app is fullscreen", isOn: Binding(
-                get: { viewModel.controlsPauseOnFullscreen }, set: { viewModel.setPauseOnFullscreen($0) }))
-                .disabled(viewModel.isBusy)
-                .help("Also pauses behind a visible maximized window when another app has focus. Resume when the desktop is uncovered.")
-        }
-    }
-
-    private var applySettingsAction: some View {
-        Button("Apply settings") { viewModel.apply() }
-            .buttonStyle(AuraGlassButtonStyle(fillWidth: false))
-            .disabled(viewModel.isBusy)
-            .help("Scale is in Playback Settings and updates automatically. Apply settings updates the remaining settings.")
-    }
-
-    private var runtimeActions: some View {
-        HStack(spacing: 10) {
-            Button("Refresh status") { viewModel.refresh() }
-            Spacer()
-        }
-        .buttonStyle(AuraGlassButtonStyle(fillWidth: false))
-    }
-
-    private var statusSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            terminalStatusRow(label: "Status", value: viewModel.statusTitle)
-            if let health = viewModel.status.health {
-                terminalStatusRow(label: "PID", value: health.childPID.map(String.init) ?? "—")
-                terminalStatusRow(
-                    label: "Grid",
-                    value: "\(health.columns.map(String.init) ?? "—") × \(health.rows.map(String.init) ?? "—")"
-                )
-                if let error = health.lastError {
-                    Text(error)
-                        .foregroundStyle(.red)
-                        .padding(.top, 2)
-                }
-
-                DisclosureGroup("Diagnostics") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        terminalStatusRow(label: "Displays", value: "\(health.screens)")
-                        terminalStatusRow(label: "Frames", value: "\(health.frames)")
-                        terminalStatusRow(label: "Rendered", value: "\(health.renderedFrames)")
-                    }
-                    .padding(.top, 6)
-                }
-            } else {
-                Text(viewModel.status.running ? "Waiting for runtime diagnostics…" : "No terminal wallpaper applied.")
-                    .foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
-            }
-        }
-        .font(.system(.callout, design: .monospaced))
-    }
-
-    private func terminalStatusRow(label: String, value: String) -> some View {
-        HStack {
-            Text(label)
-                .foregroundStyle(adaptiveGlassAppearance.centerTextTone.secondaryTextColor)
-            Spacer()
-            Text(value)
-        }
     }
 }
 

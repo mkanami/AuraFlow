@@ -11,7 +11,7 @@ struct SettingsPopupLayoutTests {
         let model = makeModel()
         let state = SettingsLayoutState()
         let hosting = NSHostingView(rootView: SettingsLayoutFixture(model: model, state: state,
-                                                                   maximumHeight: maximumHeight))
+                                                                   maximumHeight: maximumHeight, tab: .videos))
         let window = makeWindow(hosting)
         defer { window.orderOut(nil); window.close() }
         try await settle(hosting)
@@ -26,7 +26,7 @@ struct SettingsPopupLayoutTests {
         let model = makeModel()
         let state = SettingsLayoutState()
         let hosting = NSHostingView(rootView: SettingsLayoutFixture(model: model, state: state,
-                                                                   maximumHeight: 520))
+                                                                   maximumHeight: 520, tab: .videos))
         let window = makeWindow(hosting)
         defer { window.orderOut(nil); window.close() }
         try await settle(hosting)
@@ -53,7 +53,7 @@ struct SettingsPopupLayoutTests {
         model.setWallpaperEffect(\.reflectionEnabled, true)
         let state = SettingsLayoutState()
         let hosting = NSHostingView(rootView: SettingsLayoutFixture(model: model, state: state,
-                                                                   maximumHeight: maximumHeight))
+                                                                   maximumHeight: maximumHeight, tab: .effects))
         let window = makeWindow(hosting)
         defer { window.close() }
         try await settle(hosting)
@@ -108,9 +108,10 @@ private struct SettingsLayoutFixture: View {
     let model: AppViewModel
     let state: SettingsLayoutState
     let maximumHeight: CGFloat
+    var tab: SettingsTab = .general
 
     var body: some View {
-        SettingsPopupCard(viewModel: model, maximumHeight: maximumHeight)
+        SettingsPopupCard(viewModel: model, maximumHeight: maximumHeight, initialTab: tab)
             .frame(width: 620)
             .background(GeometryReader { proxy in
                 Color.clear.preference(key: SettingsCardHeightKey.self, value: proxy.size.height)

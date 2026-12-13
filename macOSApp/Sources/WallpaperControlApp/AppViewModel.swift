@@ -2751,9 +2751,32 @@ final class AppViewModel: ObservableObject {
             && !isBusy
             && !isLifecycleBusy
             && !lifecycleViewModel.hasActiveOrPendingLifecycleOperation
-            && !isLockScreenOnlyModeActiveForControls
-            && !hasInstalledWallpaperSessionForControls
             && selectedVideoURL != nil
+            // Desktop + Lock Screen: a first install, a different wallpaper
+            // replacing the installed one, or moving a Lock Screen-only
+            // wallpaper back onto the Desktop. Never a resume in disguise.
+            && (!hasInstalledWallpaperSessionForControls && !isLockScreenOnlyModeActiveForControls
+                || hasInstalledVideoSessionForControls
+                    && (isLockScreenOnlyActive && !isPlaybackPaused || isPreviewingReplacement))
+    }
+
+    /// A video session that the native controller owns. Terminal and
+    /// Wallpaper Engine sessions have their own runtimes and are replaced
+    /// only through Remove.
+    private var hasInstalledVideoSessionForControls: Bool {
+        hasInstalledWallpaperSessionForControls
+            && terminalIsActive?() != true
+            && !wallpaperEngine.runtimeActive
+    }
+
+    /// The preview shows a different wallpaper from the installed one, so the
+    /// main action replaces it in one step instead of pausing.
+    var isPreviewingReplacement: Bool {
+        guard (previewSelectionStore?.kind ?? .video) == .video,
+              hasInstalledVideoSessionForControls,
+              let pending = pendingPreviewVideoURL?.standardizedFileURL
+        else { return false }
+        return pending != appliedVideoURL?.standardizedFileURL
     }
 
     var canApplyLockScreenOnly: Bool {
@@ -2768,9 +2791,124 @@ final class AppViewModel: ObservableObject {
             && !isLifecycleBusy
             && !lifecycleViewModel.hasActiveOrPendingLifecycleOperation
             && lockScreenCapabilities.supportsLockScreenOnly
-            && !isLockScreenOnlyModeActiveForControls
-            && !hasInstalledWallpaperSessionForControls
             && selectedVideoURL != nil
+            && (!hasInstalledWallpaperSessionForControls && !isLockScreenOnlyModeActiveForControls
+                || hasInstalledVideoSessionForControls
+                    && (!isLockScreenOnlyActive && !isPlaybackPaused || isPreviewingReplacement))
+    }
+
+    // MARK: Main panel
+
+    var mainPrimaryAction: MainPanelPrimaryAction {
+        if isPreviewingReplacement { return .apply }
+        if terminalIsActive?() == true || hasInstalledWallpaperSessionForControls || wallpaperEngine.runtimeActive {
+            return isPlaybackPausedForControls ? .resume : .pause
+        }
+        return .setWallpaper
+    }
+
+    var canPerformMainPrimaryAction: Bool {
+        switch mainPrimaryAction {
+        case .apply: return isLockScreenOnlyActive ? canApplyLockScreenOnly : canStart
+        case .pause, .resume: return canTogglePlayback
+        case .setWallpaper: return canStart
+        }
+    }
+
+    func performMainPrimaryAction() {
+        guard canPerformMainPrimaryAction else { return }
+        switch mainPrimaryAction {
+        case .apply: isLockScreenOnlyActive ? applyLockScreenOnly() : start()
+        case .pause, .resume: togglePlayback()
+        case .setWallpaper: start()
+        }
+    }
+
+    /// The other place the wallpaper can play: Lock Screen only, or back on
+    /// the Desktop with the Lock Screen.
+    var mainSecondaryDestination: MainPanelDestination {
+        isLockScreenOnlyActive ? .desktopAndLockScreen : .lockScreenOnly
+    }
+
+    var canPerformMainSecondaryAction: Bool {
+        mainSecondaryDestination == .lockScreenOnly ? canApplyLockScreenOnly : canStart
+    }
+
+    func performMainSecondaryAction() {
+        guard canPerformMainSecondaryAction else { return }
+        mainSecondaryDestination == .lockScreenOnly ? applyLockScreenOnly() : start()
+    }
+
+    var nowPlaying: NowPlayingSummary {
+        let previewTitle = wallpaperDisplayTitle(for: selectedVideoURL)
+        if lifecycleViewModel.hasActiveOrPendingLifecycleOperation || isLifecycleBusy {
+            let intent = lifecycleViewModel.activeIntentName ?? lifecycleViewModel.pendingIntentName
+            let detail: String
+            switch intent {
+            case "remove": detail = "Removing and restoring your previous wallpaper…"
+            case "stop": detail = "Pausing…"
+            case "resume": detail = "Resuming…"
+            case "lock": detail = "Setting up the Lock Screen…"
+            default: detail = "Setting up the Desktop and Lock Screen…"
+            }
+            let title = intent == "remove" || intent == "stop" || intent == "resume"
+                ? wallpaperDisplayTitle(for: activeWallpaperURLForControls) : previewTitle
+            return NowPlayingSummary(title: title, detail: detail, phase: .working)
+        }
+        if wallpaperEngine.runtimeActive {
+            return NowPlayingSummary(title: wallpaperEngine.selectedProject?.title ?? "Wallpaper Engine",
+                                     detail: "Wallpaper Engine · Desktop · Playing", phase: .playing)
+        }
+        if terminalIsActive?() == true {
+            let paused = terminalScaleModel?.status.paused == true
+            let title = TerminalPreviewAppearanceModel.title(
+                for: previewSelectionStore?.terminalConfiguration?.command) ?? "Terminal wallpaper"
+            return NowPlayingSummary(title: title, detail: "Terminal · Desktop · " + (paused ? "Paused" : "Playing"),
+                                     phase: paused ? .paused : .playing)
+        }
+        if hasInstalledWallpaperSessionForControls {
+            let place = isLockScreenOnlyActive
+                ? "Lock Screen only"
+                : (showOnLockScreenEnabled && lockScreenCapabilities.supportsLockScreen
+                    ? "Desktop + Lock Screen" : "Desktop")
+            var detail = place + " · " + (isPlaybackPaused ? "Paused" : "Playing")
+            if isPreviewingReplacement {
+                detail += " · Previewing “\(previewTitle)” — press Apply to switch"
+            }
+            return NowPlayingSummary(title: wallpaperDisplayTitle(for: activeWallpaperURLForControls),
+                                     detail: detail, phase: isPlaybackPaused ? .paused : .playing)
+        }
+        switch previewSelectionStore?.kind ?? .video {
+        case .terminal:
+            let title = TerminalPreviewAppearanceModel.title(
+                for: previewSelectionStore?.terminalConfiguration?.command) ?? "Terminal wallpaper"
+            return NowPlayingSummary(title: title, detail: "Preview · not applied yet", phase: .preview)
+        case .web:
+            return NowPlayingSummary(title: wallpaperEngine.selectedProject?.title ?? "Wallpaper Engine",
+                                     detail: "Preview · not applied yet", phase: .preview)
+        default:
+            guard selectedVideoURL != nil else {
+                return NowPlayingSummary(title: "No wallpaper yet",
+                                         detail: "Pick one from the catalog, your downloads or your files",
+                                         phase: .none)
+            }
+            return NowPlayingSummary(title: previewTitle, detail: "Preview · not applied yet", phase: .preview)
+        }
+    }
+
+    /// The name people know a wallpaper by: its catalog title when it was
+    /// downloaded, otherwise the file name.
+    func wallpaperDisplayTitle(for url: URL?) -> String {
+        guard let url = url?.standardizedFileURL else { return "Wallpaper" }
+        if let downloaded = catalogViewModel.downloadedWallpapers.first(where: {
+            $0.localURL.standardizedFileURL == url
+        }), !downloaded.title.isEmpty {
+            return downloaded.title
+        }
+        if url == selectedVideoURL?.standardizedFileURL, !previewPosterTitle.isEmpty {
+            return previewPosterTitle
+        }
+        return url.deletingPathExtension().lastPathComponent
     }
 
     var canStop: Bool {
@@ -4061,7 +4199,9 @@ final class AppViewModel: ObservableObject {
         if previewSelectionStore?.kind == .terminal { terminalStartAction?(); return }
         lifecycleViewModel.start(
             selectedVideoURL: selectedVideoURL,
-            hasPendingPreview: pendingPreviewVideoURL != nil
+            // Moving a Lock Screen-only wallpaper to the Desktop is a new
+            // install, not a resume of the paused Lock Screen route.
+            hasPendingPreview: pendingPreviewVideoURL != nil || isLockScreenOnlyActive
         )
     }
 
@@ -4092,7 +4232,10 @@ final class AppViewModel: ObservableObject {
         // Keep source preparation alive. The native installer uses the same
         // source/rate/mode cache key, so an in-flight warm-up is reused by the
         // Lock transaction instead of being canceled and rebuilt on demand.
-        lifecycleViewModel.applyLockScreenOnly(selectedVideoURL: selectedVideoURL)
+        lifecycleViewModel.applyLockScreenOnly(
+            selectedVideoURL: selectedVideoURL,
+            replacing: isPreviewingReplacement
+        )
     }
 
     func stop() {

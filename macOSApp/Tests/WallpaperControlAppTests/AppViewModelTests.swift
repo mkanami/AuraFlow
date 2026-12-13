@@ -610,7 +610,7 @@ private func pngData(for image: CGImage) -> Data {
 }
 
 @MainActor
-@Test func localVideoSelectionRequiresRemoveWhileWallpaperRuns() async throws {
+@Test func localVideoSelectionReplacesTheRunningWallpaperInOneStep() async throws {
     let controller = MockNativeWallpaperController()
     let defaults = UserDefaults(suiteName: "AppViewModelTests.local-preview-start")!
     defaults.removePersistentDomain(forName: "AppViewModelTests.local-preview-start")
@@ -657,14 +657,27 @@ private func pngData(for image: CGImage) -> Data {
     #expect(controller.startCallCount == 1)
     #expect(viewModel.isRunning)
     #expect(viewModel.currentVideoURL == secondURL.standardizedFileURL)
+    // A different wallpaper in the preview replaces the running one in one
+    // step: no Remove, and the Desktop keeps playing until Apply.
+    #expect(viewModel.isPreviewingReplacement)
+    #expect(viewModel.mainPrimaryAction == .apply)
+    #expect(viewModel.canPerformMainPrimaryAction)
+    #expect(viewModel.canApplyLockScreenOnly)
+    #expect(controller.clearCallCount == 0)
+
+    viewModel.performMainPrimaryAction()
+    for _ in 0..<40 {
+        if controller.startCallCount == 2 && !viewModel.isLifecycleBusy { break }
+        try? await Task.sleep(nanoseconds: 25_000_000)
+    }
+
+    #expect(controller.lastConfiguredVideoURL == secondURL)
+    #expect(controller.startCallCount == 2)
+    #expect(controller.clearCallCount == 0)
+    #expect(viewModel.isRunning)
+    #expect(viewModel.isPreviewingReplacement == false)
+    #expect(viewModel.mainPrimaryAction == .pause)
     #expect(viewModel.canStart == false)
-    #expect(viewModel.canApplyLockScreenOnly == false)
-
-    viewModel.start()
-    try? await Task.sleep(nanoseconds: 100_000_000)
-
-    #expect(controller.lastConfiguredVideoURL == firstURL)
-    #expect(controller.startCallCount == 1)
 }
 
 @MainActor
@@ -1899,7 +1912,9 @@ private func pngData(for image: CGImage) -> Data {
     #expect(viewModel.isStartButtonHighlighted == false)
     #expect(viewModel.isStopButtonHighlighted == false)
     #expect(viewModel.canStart == false)
-    #expect(viewModel.canApplyLockScreenOnly == false)
+    // The destination button can move a playing wallpaper to the Lock Screen only.
+    #expect(viewModel.canApplyLockScreenOnly)
+    #expect(viewModel.mainPrimaryAction == .pause)
     #expect(viewModel.canStop)
 
     viewModel.stop()
@@ -2090,7 +2105,7 @@ private func pngData(for image: CGImage) -> Data {
 }
 
 @MainActor
-@Test func lockButtonIsDisabledWhileDesktopWallpaperRunsOrLockScreenOnlyIsActive() async throws {
+@Test func destinationButtonMovesAPlayingWallpaperButNotAPausedOne() async throws {
     let controller = MockNativeWallpaperController()
     let suiteName = "AppViewModelTests.mutually-exclusive-buttons"
     let defaults = UserDefaults(suiteName: suiteName)!
@@ -2128,7 +2143,8 @@ private func pngData(for image: CGImage) -> Data {
 
     #expect(viewModel.isRunning)
     #expect(viewModel.canStart == false)
-    #expect(viewModel.canApplyLockScreenOnly == false)
+    #expect(viewModel.canApplyLockScreenOnly)
+    #expect(viewModel.mainSecondaryDestination == .lockScreenOnly)
 
     viewModel.stop()
     for _ in 0..<40 {
@@ -3069,4 +3085,132 @@ actor FailingCatalogProvider: WallpaperCatalogProviding {
     #expect(viewModel.showOnLockScreenEnabled)
     #expect(!viewModel.isBusy)
     #expect(viewModel.alertMessage?.contains("Failed to update Lock Screen") == true)
+}
+
+// MARK: Main panel
+
+@MainActor
+private func mainPanelModel(_ name: String) -> (AppViewModel, MockNativeWallpaperController, URL, URL, () -> Void) {
+    let controller = MockNativeWallpaperController()
+    let suiteName = "AppViewModelTests.main-panel-\(name)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    let optimizationStore = VideoOptimizationStore(defaults: defaults)
+    optimizationStore.save(VideoOptimizationSettings(enabled: false, allowAV1PassthroughOnHardwareDecode: true,
+                                                     transcodeH264ToHEVC: true, forceSoftwareAV1Encode: false,
+                                                     profile: .quality))
+    let viewModel = AppViewModel(controller: controller, optimizationStore: optimizationStore)
+    let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+    let first = directory.appendingPathComponent("main-panel-\(name)-first-\(UUID().uuidString).mp4")
+    let second = directory.appendingPathComponent("main-panel-\(name)-second-\(UUID().uuidString).mp4")
+    FileManager.default.createFile(atPath: first.path, contents: Data(), attributes: nil)
+    FileManager.default.createFile(atPath: second.path, contents: Data(), attributes: nil)
+    return (viewModel, controller, first, second, {
+        try? FileManager.default.removeItem(at: first)
+        try? FileManager.default.removeItem(at: second)
+        defaults.removePersistentDomain(forName: suiteName)
+    })
+}
+
+@MainActor
+private func waitForLifecycle(_ viewModel: AppViewModel, until condition: () -> Bool) async {
+    for _ in 0..<60 {
+        if condition() && !viewModel.isLifecycleBusy && !viewModel.lifecycleViewModel.hasActiveOrPendingLifecycleOperation {
+            return
+        }
+        try? await Task.sleep(nanoseconds: 25_000_000)
+    }
+}
+
+@MainActor
+@Test func mainPanelMovesAWallpaperBetweenTheDesktopAndTheLockScreenOnly() async throws {
+    let (viewModel, controller, first, _, cleanup) = mainPanelModel("destination")
+    defer { cleanup() }
+
+    viewModel.selectLocalVideoForPreview(first)
+    #expect(viewModel.mainPrimaryAction == .setWallpaper)
+    #expect(viewModel.nowPlaying.phase == .preview)
+    viewModel.performMainPrimaryAction()
+    await waitForLifecycle(viewModel) { viewModel.isRunning }
+    #expect(viewModel.nowPlaying.phase == .playing)
+    #expect(viewModel.nowPlaying.detail.hasPrefix("Desktop"))
+
+    viewModel.performMainSecondaryAction()
+    await waitForLifecycle(viewModel) { viewModel.isLockScreenOnlyActive }
+    #expect(controller.lockCallCount == 1)
+    #expect(controller.clearCallCount == 0)
+    #expect(viewModel.isLockScreenOnlyActive)
+    #expect(viewModel.nowPlaying.detail.hasPrefix("Lock Screen only"))
+    #expect(viewModel.mainSecondaryDestination == .desktopAndLockScreen)
+    #expect(viewModel.canPerformMainSecondaryAction)
+    // Pressing the destination again does not reinstall the same route.
+    #expect(viewModel.canApplyLockScreenOnly == false)
+
+    viewModel.performMainSecondaryAction()
+    await waitForLifecycle(viewModel) { viewModel.isRunning }
+    #expect(controller.startCallCount == 2)
+    #expect(controller.resumeCallCount == 0)
+    #expect(controller.lastConfiguredVideoURL == first)
+    #expect(viewModel.isLockScreenOnlyActive == false)
+    #expect(viewModel.mainSecondaryDestination == .lockScreenOnly)
+}
+
+@MainActor
+@Test func applyingAnotherWallpaperWhilePausedStartsItFreshInsteadOfResuming() async throws {
+    let (viewModel, controller, first, second, cleanup) = mainPanelModel("paused-replace")
+    defer { cleanup() }
+
+    viewModel.selectLocalVideoForPreview(first)
+    viewModel.start()
+    await waitForLifecycle(viewModel) { viewModel.isRunning }
+    viewModel.performMainPrimaryAction()
+    await waitForLifecycle(viewModel) { viewModel.isPlaybackPaused }
+    #expect(viewModel.mainPrimaryAction == .resume)
+    #expect(viewModel.nowPlaying.phase == .paused)
+    // Paused on the same wallpaper: only Resume, no destination change.
+    #expect(viewModel.canStart == false)
+    #expect(viewModel.canApplyLockScreenOnly == false)
+
+    viewModel.selectLocalVideoForPreview(second)
+    #expect(viewModel.mainPrimaryAction == .apply)
+    #expect(viewModel.nowPlaying.detail.contains("press Apply"))
+    viewModel.performMainPrimaryAction()
+    await waitForLifecycle(viewModel) { controller.startCallCount == 2 }
+
+    #expect(controller.lastConfiguredVideoURL == second)
+    #expect(controller.resumeCallCount == 0)
+    #expect(controller.clearCallCount == 0)
+    #expect(viewModel.isPlaybackPaused == false)
+    #expect(viewModel.mainPrimaryAction == .pause)
+}
+
+@MainActor
+@Test func previewingTheAppliedWallpaperAgainKeepsOnlyPauseAndResume() async throws {
+    let (viewModel, controller, first, _, cleanup) = mainPanelModel("same-preview")
+    defer { cleanup() }
+
+    viewModel.selectLocalVideoForPreview(first)
+    viewModel.start()
+    await waitForLifecycle(viewModel) { viewModel.isRunning }
+    viewModel.selectLocalVideoForPreview(first)
+
+    #expect(viewModel.isPreviewingReplacement == false)
+    #expect(viewModel.mainPrimaryAction == .pause)
+    #expect(viewModel.canStart == false)
+    #expect(controller.startCallCount == 1)
+}
+
+@MainActor
+@Test func nowPlayingNamesTheWallpaperAndSaysWhenNothingIsChosen() async throws {
+    let (viewModel, _, first, _, cleanup) = mainPanelModel("summary")
+    defer { cleanup() }
+
+    #expect(viewModel.nowPlaying.phase == .none)
+    #expect(viewModel.canPerformMainPrimaryAction == false)
+    #expect(viewModel.canPerformMainSecondaryAction == false)
+
+    viewModel.selectLocalVideoForPreview(first)
+    #expect(viewModel.nowPlaying.title == viewModel.wallpaperDisplayTitle(for: viewModel.currentVideoURL))
+    #expect(viewModel.nowPlaying.title.isEmpty == false)
+    #expect(viewModel.nowPlaying.detail == "Preview · not applied yet")
 }
