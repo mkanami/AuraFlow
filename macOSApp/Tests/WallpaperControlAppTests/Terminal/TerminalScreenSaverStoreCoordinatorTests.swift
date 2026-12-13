@@ -439,3 +439,63 @@ private final class TerminalSaverStoreFixture {
     let restored = try fixture.load()["AllSpacesAndDisplays"] as! [String: Any]
     #expect(fixture.provider(restored["Idle"]) == WallpaperPlatformConstants.aerialProviderID)
 }
+
+/// On the Desktop and the Lock Screen the saver also backs the Desktop route,
+/// so macOS's lock and unlock transitions animate the Terminal wallpaper, not
+/// the user's wallpaper behind its window. Lock Screen only gives the user's
+/// exact Desktop back, ↩ takes it again, and Stop restores the original.
+@Test func terminalSaverSharesTheDesktopOnlyWhileItPlaysThere() throws {
+    let fixture = try TerminalSaverStoreFixture()
+    defer { fixture.cleanup() }
+    let desktop = try fixture.mode(provider: "com.apple.wallpaper.choice.sequoia", config: ["appearance": "dark"])
+    let oldIdle = try fixture.mode(provider: WallpaperPlatformConstants.aerialProviderID)
+    let original: [String: Any] = ["AllSpacesAndDisplays": ["Type": "individual", "Desktop": desktop, "Idle": oldIdle]]
+    try fixture.save(original)
+    let coordinator = fixture.coordinator()
+    func route() throws -> [String: Any] { try fixture.load()["AllSpacesAndDisplays"] as! [String: Any] }
+
+    try coordinator.activate(includeDesktop: true)
+    #expect(fixture.provider(try route()["Desktop"]) == WallpaperPlatformConstants.screenSaverProviderID)
+    #expect(fixture.provider(try route()["Idle"]) == WallpaperPlatformConstants.screenSaverProviderID)
+
+    // Lock Screen only: the user's exact Desktop, Idle stays ours.
+    try coordinator.activate(includeDesktop: false)
+    #expect((try route()["Desktop"] as? NSDictionary)?.isEqual(desktop) == true)
+    #expect(fixture.provider(try route()["Idle"]) == WallpaperPlatformConstants.screenSaverProviderID)
+    // Repeating it changes nothing.
+    try coordinator.activate(includeDesktop: false)
+    #expect((try route()["Desktop"] as? NSDictionary)?.isEqual(desktop) == true)
+
+    // Back on the Desktop, then Stop: everything is as the user had it.
+    try coordinator.activate(includeDesktop: true)
+    #expect(fixture.provider(try route()["Desktop"]) == WallpaperPlatformConstants.screenSaverProviderID)
+    try coordinator.restoreCurrentDesktopIfOwned()
+    #expect(NSDictionary(dictionary: try fixture.load()).isEqual(to: original))
+    #expect(!FileManager.default.fileExists(atPath: fixture.journalURL.path))
+}
+
+/// A Desktop the user picked while the animation played only on the Lock
+/// Screen is the one a later shared Start saves and Stop restores.
+@Test func terminalSaverSavesTheDesktopChosenDuringLockScreenOnly() throws {
+    let fixture = try TerminalSaverStoreFixture()
+    defer { fixture.cleanup() }
+    let first = try fixture.mode(provider: "com.apple.wallpaper.choice.sequoia")
+    let chosen = try fixture.mode(provider: WallpaperPlatformConstants.imageProviderID, config: ["url": "file:///Users/u/Pictures/sea.heic"])
+    let oldIdle = try fixture.mode(provider: WallpaperPlatformConstants.aerialProviderID)
+    try fixture.save(["AllSpacesAndDisplays": ["Type": "individual", "Desktop": first, "Idle": oldIdle]])
+    let coordinator = fixture.coordinator()
+    try coordinator.activate(includeDesktop: true)
+    try coordinator.activate(includeDesktop: false)
+
+    var store = try fixture.load()
+    var all = store["AllSpacesAndDisplays"] as! [String: Any]
+    all["Desktop"] = chosen
+    store["AllSpacesAndDisplays"] = all
+    try fixture.save(store)
+
+    try coordinator.activate(includeDesktop: true)
+    try coordinator.restoreCurrentDesktopIfOwned()
+    let restored = try fixture.load()["AllSpacesAndDisplays"] as! [String: Any]
+    #expect((restored["Desktop"] as? NSDictionary)?.isEqual(chosen) == true)
+    #expect(fixture.provider(restored["Idle"]) == WallpaperPlatformConstants.aerialProviderID)
+}

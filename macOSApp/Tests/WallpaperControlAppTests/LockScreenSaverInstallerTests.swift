@@ -330,8 +330,9 @@ private final class FailingWallpaperStore: TerminalScreenSaverStoreCoordinating 
     var failActivate = false
     var failRestore = false
     private(set) var calls: [String] = []
-    func activate() throws {
-        calls.append("activate")
+    func activate() throws { try activate(includeDesktop: false) }
+    func activate(includeDesktop: Bool) throws {
+        calls.append(includeDesktop ? "activate+desktop" : "activate")
         if failActivate { throw CocoaError(.fileWriteUnknown) }
     }
     func restoreIfOwned() throws {
@@ -380,6 +381,28 @@ func terminalAndWebLockScreenChangesPutBackTheUsersDesktop(failing: Bool) throws
         #expect(captures == index + 1 && restores == index + 1)
     }
     #expect(terminal.calls.contains("activate") && web.calls.contains("activate"))
+}
+
+/// The Terminal route takes the Desktop too only when asked, which is
+/// while the animation plays on the Desktop and the Lock Screen.
+@Test func terminalActivationPassesWhereTheAnimationPlays() throws {
+    let fixture = try ScreenSaverSelectionFixture()
+    defer { fixture.cleanup() }
+    let template = fixture.root.appendingPathComponent("Template.saver", isDirectory: true)
+    try FileManager.default.createDirectory(at: template, withIntermediateDirectories: true)
+    let terminal = FailingWallpaperStore()
+    let installer = LockScreenSaverInstaller(
+        fileManager: .default, templateURL: template, destinationURL: fixture.destinationURL,
+        preferences: fixture.preferences,
+        preferenceBackupURL: fixture.root.appendingPathComponent("video-backup.json"),
+        terminalPreferenceBackupURL: fixture.root.appendingPathComponent("terminal-backup.json"),
+        terminalWallpaperStore: terminal, signatureVerifier: { _ in },
+        webWallpaperStore: NoopTerminalWallpaperStore(),
+        captureDesktopDescriptors: { nil })
+    try installer.activateForTerminal(includeDesktop: true)
+    try installer.activateForTerminal()
+    try installer.activateForWeb()
+    #expect(terminal.calls == ["activate+desktop", "activate"])
 }
 
 @Test func theInstallerUsedByTestsNeverEditsTheSystemWallpaperStore() throws {

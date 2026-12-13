@@ -58,6 +58,26 @@ struct TerminalLockScreenRouteTests {
         #expect(!FileManager.default.fileExists(atPath: f.lockJournal.path))
     }
 
+    /// Playing on the Desktop and the Lock Screen, the saver already backs
+    /// the Desktop route. A manual lock, the idle saver's password lock, a
+    /// wake and the unlock all leave that route as it is: no lock-session
+    /// copy, and no unlock edge that would put the user's wallpaper under the
+    /// system's unlock transition.
+    @Test func aSharedDesktopRouteStaysThroughLockWakeAndUnlock() throws {
+        let f = try TerminalLockRouteFixture()
+        defer { f.cleanup() }
+        let aura = try f.aura()
+        let shared: [String: Any] = ["AllSpacesAndDisplays": ["Type": "individual", "Desktop": aura, "Idle": aura]]
+        try f.save(shared)
+        for _ in 0..<2 {
+            #expect(try !f.recovery.activateDesktopForLockSession(shouldProceed: { true }))
+            #expect(!FileManager.default.fileExists(atPath: f.lockJournal.path))
+            #expect(try !f.recovery.recoverIfNeeded())
+            #expect(try !f.recovery.restoreDesktopAfterLockSession())
+            #expect((try f.load() as NSDictionary).isEqual(shared))
+        }
+    }
+
     @Test(arguments: [0, 1, 2])
     func aCancelledOrUnconfirmedLockCannotChangeTheUserDesktop(allowedChecks: Int) throws {
         let f = try TerminalLockRouteFixture()

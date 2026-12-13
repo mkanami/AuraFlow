@@ -197,9 +197,13 @@ public final class LiveScreenSaverStoreCoordinator {
                 return result
             }
             let savedIndex = saved.firstIndex(where: { $0.path == path })
-            if !includeDesktop, repairsStrayDesktop,
-               let desktop = strayDesktop(result, saved: savedIndex.map { saved[$0] }) {
+            if !includeDesktop, repairsStrayDesktop, let index = savedIndex,
+               let desktop = strayDesktop(result, saved: saved[index], includingShared: true) {
+                // A leftover lock-session saver, or a route that shared the
+                // Desktop and now plays on the Lock Screen only: the user's
+                // exact Desktop comes back and this route no longer owns it.
                 result["Desktop"] = desktop
+                saved[index].sharedDesktop = nil
                 changed = true
             }
             if isSelected(result["Idle"]), result["Linked"] == nil,
@@ -263,8 +267,9 @@ public final class LiveScreenSaverStoreCoordinator {
     /// the saver although this runtime never owned it: WallpaperAgent's exit
     /// flush can write back a lock-session promotion after unlock restored
     /// the Desktop. The exact saved descriptor comes back, never a guess.
-    private func strayDesktop(_ route: [String: Any], saved: SavedRoute?) -> Any? {
-        guard route["Linked"] == nil, isSelected(route["Desktop"]), let saved, saved.sharedDesktop != true,
+    private func strayDesktop(_ route: [String: Any], saved: SavedRoute?, includingShared: Bool = false) -> Any? {
+        guard route["Linked"] == nil, isSelected(route["Desktop"]), let saved,
+              includingShared || saved.sharedDesktop != true,
               let data = saved.desktop ?? saved.linked, let desktop = propertyList(data),
               WallpaperDesktopSupport.isUserWallpaperMode(desktop) else { return nil }
         return desktop

@@ -327,7 +327,8 @@ final class LockScreenSaverInstaller: LockScreenSaverInstalling {
         }
     }
 
-    /// Terminal and Web routes own only the Lock Screen. Each of their
+    /// Terminal and Web routes own the Lock Screen (a Terminal animation on
+    /// both also backs the Desktop route with its saver). Each of their
     /// changes restarts WallpaperAgent, whose exit flush can leave its
     /// placeholder in place of the user's Desktop: put back the exact
     /// descriptor afterwards, whether the change succeeded or not.
@@ -349,11 +350,15 @@ final class LockScreenSaverInstaller: LockScreenSaverInstalling {
         try operation()
     }
 
-    func activateForTerminal() throws {
-        try keepingUserDesktop("Terminal Lock Screen activation") { try activateForTerminalLocked() }
+    /// `includeDesktop` is set while the animation plays on the Desktop and
+    /// the Lock Screen: the saver then also backs the Desktop route.
+    func activateForTerminal(includeDesktop: Bool = false) throws {
+        try keepingUserDesktop("Terminal Lock Screen activation") {
+            try activateForTerminalLocked(includeDesktop: includeDesktop)
+        }
     }
 
-    private func activateForTerminalLocked() throws {
+    private func activateForTerminalLocked(includeDesktop: Bool) throws {
         try withOperationLock {
             if isInstalled {
                 try refreshInstalledCompatibilityComponentLocked()
@@ -362,7 +367,7 @@ final class LockScreenSaverInstaller: LockScreenSaverInstalling {
                 try installLocked(videoURL: nil, selection: terminalSelectionCoordinator)
             }
             do {
-                try terminalWallpaperStore.activate()
+                try terminalWallpaperStore.activate(includeDesktop: includeDesktop)
             } catch {
                 try? terminalSelectionCoordinator.restoreIfOwned()
                 throw error

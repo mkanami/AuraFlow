@@ -58,7 +58,9 @@ private final class SystemTerminalLockScreenCoordinator: TerminalLockScreenCoord
     init(store: TerminalWallpaperRuntimeStore) { self.store = store }
 
     func activate() throws {
-        try installer.activateForTerminal()
+        // The config is saved before activation, so it names where the
+        // animation plays now.
+        try installer.activateForTerminal(includeDesktop: !store.loadConfig().behavior.lockScreenOnly)
         DistributedNotificationCenter.default().postNotificationName(
             TerminalWallpaperRuntimeNotifications.lockScreenRouteDidChange,
             object: nil, userInfo: nil, deliverImmediately: true
