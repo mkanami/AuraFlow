@@ -195,6 +195,10 @@ final class WallpaperPlatformAdapter: LockScreenSaverInstalling {
             .message
     }
 
+    func clearNativeBridgeUnavailable() {
+        nativeBridgeRuntimeFailureMessage = nil
+    }
+
     func install(_ media: URL) async throws {
         try await install(videoURL: media)
     }

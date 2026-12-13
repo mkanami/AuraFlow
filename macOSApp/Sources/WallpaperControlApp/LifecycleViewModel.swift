@@ -47,6 +47,9 @@ struct LifecycleResult: Sendable {
     let previewURL: URL?
     let clearPendingPreview: Bool
     let refreshPreview: Bool
+    /// A problem that did not stop the operation, such as a Lock Screen that
+    /// fell back to the screen saver. Shown instead of clearing the alert.
+    var warningMessage: String? = nil
 }
 
 struct LifecycleViewModelDependencies {
@@ -296,7 +299,7 @@ final class LifecycleViewModel: ObservableObject {
                 callbacks.applyResult(result)
                 callbacks.recordBridgeSuccess()
                 state = result.state
-                callbacks.setAlertMessage(nil)
+                callbacks.setAlertMessage(result.warningMessage)
                 if let successMessage = result.successMessage {
                     callbacks.showSuccessBanner(successMessage)
                 }
@@ -366,7 +369,8 @@ final class LifecycleViewModel: ObservableObject {
                 successMessage: "Wallpaper started.",
                 previewURL: prepared.url,
                 clearPendingPreview: true,
-                refreshPreview: false
+                refreshPreview: false,
+                warningMessage: controller.lockScreenNotice
             )
 
         case .resume:
@@ -387,7 +391,8 @@ final class LifecycleViewModel: ObservableObject {
                 successMessage: "Wallpaper started on Lock Screen.",
                 previewURL: nil,
                 clearPendingPreview: false,
-                refreshPreview: false
+                refreshPreview: false,
+                warningMessage: controller.lockScreenNotice
             )
 
         case .stop(let lockScreenOnly, let staticImage):

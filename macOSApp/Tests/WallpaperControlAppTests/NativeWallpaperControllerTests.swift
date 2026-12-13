@@ -2799,3 +2799,165 @@ func reenablingLockScreenAfterDisableReusesSelection(secure: Bool) async throws 
     #expect(fixture.store.loadConfig().show_on_lock_screen == false)
     #expect(transitions == [true, false])
 }
+
+/// A Mac whose every downloaded Aerial is in use, or that has none: the
+/// native route has no slot to carry the Lock Screen video.
+private final class SlotlessModernInstaller: ModernLockScreenInstalling {
+    let isAvailable = true
+    var isInstalled = false
+    var hasFreeAerialSlot = false
+    private(set) var attempts = 0
+
+    private func claimSlot() throws {
+        attempts += 1
+        guard hasFreeAerialSlot else {
+            throw AerialLockScreenInstallerError.aerialAssetUnavailable
+        }
+        isInstalled = true
+    }
+
+    func install(videoURL: URL) throws { try claimSlot() }
+    func installForDesktopAgent(
+        videoURL: URL, playbackSpeed: Double, scaleMode: WallpaperScaleMode
+    ) async throws { try claimSlot() }
+    func installLockScreenOnly(videoURL: URL) throws { try claimSlot() }
+    func installLockScreenOnly(
+        videoURL: URL, playbackSpeed: Double, scaleMode: WallpaperScaleMode
+    ) async throws { try claimSlot() }
+    func uninstall() throws { isInstalled = false }
+    func lockScreenOnlyStatus(videoURL: URL?) -> LockScreenOnlyGenerationStatus {
+        LockScreenOnlyGenerationStatus(
+            installed: isInstalled, sourceMatches: isInstalled,
+            assetValid: isInstalled, providerAvailable: isInstalled,
+            providerRunning: isInstalled, wallpaperStoreValid: isInstalled,
+            screenSaverSelected: isInstalled
+        )
+    }
+    func repairLockScreenOnlyGeneration(
+        videoURL: URL, shouldProceed: @escaping () -> Bool
+    ) throws -> Bool { false }
+}
+
+/// The bundled screen saver: it can be removed and installed again.
+private final class ScreenSaverRecorder: LockScreenSaverInstalling {
+    private(set) var installedVideoURL: URL?
+    var isInstalled: Bool { installedVideoURL != nil }
+
+    func install(videoURL: URL) throws { installedVideoURL = videoURL }
+    func installLockScreenOnly(videoURL: URL) throws { installedVideoURL = videoURL }
+    func uninstall() throws { installedVideoURL = nil }
+    func uninstallLockScreenOnlyPreservingCurrentDesktop() throws { installedVideoURL = nil }
+    func lockScreenOnlyStatus(videoURL: URL?) -> LockScreenOnlyGenerationStatus {
+        LockScreenOnlyGenerationStatus(
+            installed: isInstalled, sourceMatches: isInstalled,
+            assetValid: isInstalled, providerAvailable: isInstalled,
+            providerRunning: isInstalled, wallpaperStoreValid: isInstalled,
+            screenSaverSelected: isInstalled
+        )
+    }
+    func repairLockScreenOnlyGeneration(
+        videoURL: URL, shouldProceed: @escaping () -> Bool
+    ) throws -> Bool { false }
+}
+
+private func slotlessController(
+    _ fixture: NativeRuntimeFixture
+) throws -> (NativeWallpaperController, SlotlessModernInstaller, ScreenSaverRecorder) {
+    let modern = SlotlessModernInstaller()
+    let legacy = ScreenSaverRecorder()
+    let adapter = WallpaperPlatformAdapter(
+        modern: ModernMacOS26Adapter(
+            installer: modern,
+            operatingSystemVersion: OperatingSystemVersion(majorVersion: 26, minorVersion: 0, patchVersion: 0)
+        ),
+        legacy: LegacyMacOSAdapter(installer: legacy)
+    )
+    let controller = try NativeWallpaperController(
+        store: fixture.store, helperURL: fixture.helperURL,
+        lockScreenSaverInstaller: adapter,
+        nativeBridgeCapabilitiesOverride: .init(availability: .available)
+    )
+    return (controller, modern, legacy)
+}
+
+@Test func startWithoutAFreeAerialSlotKeepsTheDesktopAndUsesTheScreenSaver() async throws {
+    let fixture = try NativeRuntimeFixture("slotless-start")
+    defer { fixture.cleanup() }
+    let (controller, modern, legacy) = try slotlessController(fixture)
+    #expect(controller.lockScreenCapabilities.supportsSecureLockScreen)
+
+    let status = try await controller.start(videoURL: fixture.videoURL, speed: 1)
+
+    #expect(fixture.store.processIsAlive(pid: status.pid), "The Desktop wallpaper must keep playing")
+    #expect(fixture.store.loadConfig().video_path == fixture.videoURL.path)
+    #expect(legacy.installedVideoURL == fixture.videoURL, "The screen saver carries the Lock Screen")
+    #expect(!modern.isInstalled)
+    #expect(!controller.lockScreenCapabilities.supportsSecureLockScreen)
+    let notice = try #require(controller.lockScreenNotice)
+    #expect(notice.contains("no downloaded Aerial wallpaper"))
+    #expect(notice.contains("System Settings > Wallpaper"), "The notice must say what to do next")
+    #expect(!notice.contains("bridge"), "Internal runtime labels stay in the log")
+    _ = try await controller.clearWallpaper()
+}
+
+@Test func downloadingAnAerialLetsTheNextStartUseTheNativeLockScreen() async throws {
+    let fixture = try NativeRuntimeFixture("slotless-retry")
+    defer { fixture.cleanup() }
+    let (controller, modern, _) = try slotlessController(fixture)
+    _ = try await controller.start(videoURL: fixture.videoURL, speed: 1)
+    #expect(controller.lockScreenNotice != nil)
+
+    // Status refreshes keep the fallback; only an explicit Start retries.
+    try await controller.syncLockScreenSaver()
+    let attemptsBeforeRetry = modern.attempts
+    #expect(controller.lockScreenNotice != nil)
+
+    modern.hasFreeAerialSlot = true
+    _ = try await controller.start(videoURL: fixture.videoURL, speed: 1)
+
+    #expect(modern.attempts == attemptsBeforeRetry + 1)
+    #expect(modern.isInstalled)
+    #expect(controller.lockScreenCapabilities.supportsSecureLockScreen)
+    #expect(controller.lockScreenNotice == nil)
+    _ = try await controller.clearWallpaper()
+}
+
+@Test func lockScreenOnlyWithoutAFreeAerialSlotUsesTheScreenSaverWithoutAnAgent() async throws {
+    let fixture = try NativeRuntimeFixture("slotless-lock-only")
+    defer { fixture.cleanup() }
+    let (controller, modern, legacy) = try slotlessController(fixture)
+
+    _ = try await controller.installLockScreenOnly(videoURL: fixture.videoURL)
+
+    #expect(!modern.isInstalled)
+    #expect(legacy.installedVideoURL != nil)
+    #expect(!fixture.store.isLockScreenOnlyAgent())
+    #expect(fixture.store.loadPID() == nil, "The screen saver needs no dedicated agent")
+    #expect(controller.lockScreenNotice?.contains("System Settings > Wallpaper") == true)
+}
+
+@Test(arguments: [
+    ("lock-screen-rearm-failed: macOS did not restart the Lock Screen wallpaper provider.",
+     "macOS did not switch the Lock Screen to this wallpaper. macOS did not restart"),
+    ("native-lock-bridge-not-ready", "Lock Screen helper did not respond"),
+    ("native-lock-bridge-unavailable: Bridge exited", "Lock Screen helper stopped responding. Bridge exited."),
+    ("desktop-store-restoration-failed: store busy", "did not finish restoring the Desktop wallpaper settings"),
+])
+func lockScreenReadinessFailuresNameTheCauseAndTheNextStep(reason: String, cause: String) {
+    let message = NativeWallpaperController.sharedLockScreenReadinessFailure(
+        healthReason: reason, timeout: 15)
+    #expect(message.contains(cause))
+    #expect(message.contains("Press Start again"))
+    #expect(!message.contains(reason.split(separator: ":")[0]), "The raw health label stays in the log")
+}
+
+@Test func lockScreenReadinessTimeoutExplainsWhatToCheck() {
+    let message = NativeWallpaperController.sharedLockScreenReadinessFailure(
+        healthReason: nil, timeout: 15)
+    #expect(message.contains("within 15 seconds"))
+    #expect(message.contains("Lock the Mac to check it"))
+    #expect(NativeWallpaperController.sharedLockScreenFailureIsFinal("native-lock-bridge-not-ready"))
+    #expect(NativeWallpaperController.sharedLockScreenFailureIsFinal("lock-screen-rearm-failed: x"))
+    #expect(!NativeWallpaperController.sharedLockScreenFailureIsFinal("native-lock-bridge-ready"))
+    #expect(!NativeWallpaperController.sharedLockScreenFailureIsFinal("desktop-store-restoration-failed: x"))
+}

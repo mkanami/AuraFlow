@@ -27,12 +27,24 @@ public enum AerialLockScreenInstallerError: LocalizedError {
     case aerialVideoPreparationFailed(String)
     case videoMissing(String)
 
+    /// The native Aerial route cannot be used on this Mac, but the bundled
+    /// screen saver can still carry the Lock Screen. These errors must not
+    /// stop the Desktop wallpaper from starting.
+    public var allowsLegacyLockScreenFallback: Bool {
+        switch self {
+        case .aerialAssetUnavailable, .aerialAssetReplacedBySystem:
+            return true
+        default:
+            return false
+        }
+    }
+
     public var errorDescription: String? {
         switch self {
         case .wallpaperStoreUnavailable:
             return "The macOS wallpaper store is not available."
         case .aerialAssetUnavailable:
-            return "No downloaded, unused macOS Aerial slot is available. AuraFlow will use the legacy Lock Screen fallback."
+            return "This Mac has no downloaded Aerial wallpaper that is free to carry the Lock Screen video, so AuraFlow uses its screen saver on the Lock Screen instead. To play it on the Lock Screen itself, download one Aerial in System Settings > Wallpaper, switch back to your wallpaper, then press Start again."
         case .malformedWallpaperStore:
             return "The macOS wallpaper store could not be read safely."
         case .wallpaperStoreUpdateFailed:

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Start no longer fails on a Mac without a free downloaded Aerial wallpaper. The Desktop wallpaper plays, the AuraFlow screen saver carries the Lock Screen, and a notice explains how to enable the native Lock Screen; the next Start retries it.
+- A Lock Screen that is slow or fails to prepare no longer stops the Desktop wallpaper. Start reports the concrete cause (macOS rejected the update, the helper did not respond, or a timeout) with a next step, and reacts to a reported failure at once instead of waiting.
+
 ## 1.3.6 — 2026-11-19
 
 - Refresh the existing 1.3.6 downloads on 2026-12-12 as **1.3.6 hotfix**, retaining version 1.3.6 and build 17:

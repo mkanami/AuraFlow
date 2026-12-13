@@ -12,6 +12,16 @@ public enum NativeLockScreenBridgeAvailability: Equatable, Sendable {
     case privateFrameworkMissing(path: String)
     case runtimeFailure(reason: String)
 
+    /// Marks a runtime failure whose reason is already a complete
+    /// user-facing explanation (for example, no free Aerial slot). Such a
+    /// fallback is retried on the next explicit Start instead of lasting for
+    /// the whole app session.
+    public static let retryableFallbackPrefix = "native-route-fallback: "
+
+    public static func isRetryableFallback(_ reason: String?) -> Bool {
+        reason?.hasPrefix(retryableFallbackPrefix) == true
+    }
+
     public var isAvailable: Bool {
         if case .available = self {
             return true
@@ -31,6 +41,9 @@ public enum NativeLockScreenBridgeAvailability: Equatable, Sendable {
             return "Native Lock Screen bridge is not executable; the legacy screen saver remains available."
         case .privateFrameworkMissing(let path):
             return "Native Lock Screen is disabled because the required private framework is unavailable (\(path)); the legacy screen saver remains available."
+        case .runtimeFailure(let reason)
+            where Self.isRetryableFallback(reason):
+            return String(reason.dropFirst(Self.retryableFallbackPrefix.count))
         case .runtimeFailure(let reason):
             return "Native Lock Screen bridge became unavailable (\(reason)); the legacy screen saver is being used."
         }
