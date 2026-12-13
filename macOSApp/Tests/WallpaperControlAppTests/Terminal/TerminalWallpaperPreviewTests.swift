@@ -136,3 +136,21 @@ func matchingTerminalSelectionReusesOnlyTheCurrentAgentsSharedSurface() {
         descriptor: matchingDescriptor
     ))
 }
+
+/// With a separate Lock Screen program, that program publishes the shared
+/// surface: only its preview may reuse it, never the Desktop program's.
+@Test
+func theSharedSurfaceBelongsToTheLockScreenProgramWhenThereIsOne() {
+    let desktop = TerminalWallpaperConfig(command: .init(executable: "/opt/homebrew/bin/asciiquarium"))
+    var config = desktop
+    config.lockScreenProgram = TerminalLockScreenProgram(
+        TerminalWallpaperConfig(command: .init(executable: "/opt/homebrew/bin/lavat")))
+    let status = TerminalWallpaperStatus(running: true, pid: 301, config: config.normalized())
+    let descriptor = TerminalSharedFrameDescriptor(surfaceID: 19, width: 1920, height: 1080,
+                                                   agentPID: 301, generation: "current-agent")
+    #expect(!TerminalWallpaperPreviewRuntimePolicy.canReuseActiveFrames(
+        selectedConfiguration: desktop, runtimeStatus: status, descriptor: descriptor))
+    #expect(TerminalWallpaperPreviewRuntimePolicy.canReuseActiveFrames(
+        selectedConfiguration: TerminalWallpaperConfig(command: .init(executable: "/opt/homebrew/bin/lavat")),
+        runtimeStatus: status, descriptor: descriptor))
+}

@@ -227,6 +227,36 @@ public struct TerminalWallpaperBehavior: Codable, Equatable, Sendable {
     }
 }
 
+/// Another terminal program that plays only on the Lock Screen while the
+/// configuration's own program plays on the Desktop. One helper runs both.
+public struct TerminalLockScreenProgram: Codable, Equatable, Sendable {
+    public var command: TerminalCommandConfiguration
+    public var render: TerminalRenderConfiguration
+    public var playbackSpeed: Double
+    public var nativeSpeed: Double?
+
+    public init(command: TerminalCommandConfiguration, render: TerminalRenderConfiguration = TerminalRenderConfiguration(),
+                playbackSpeed: Double = 1, nativeSpeed: Double? = nil) {
+        self.command = command
+        self.render = render
+        self.playbackSpeed = playbackSpeed
+        self.nativeSpeed = nativeSpeed
+    }
+
+    /// The program, speed and look of a complete configuration.
+    public init(_ config: TerminalWallpaperConfig) {
+        self.init(command: config.command, render: config.render,
+                  playbackSpeed: config.playbackSpeed, nativeSpeed: config.nativeSpeed)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case command
+        case render
+        case playbackSpeed = "playback_speed"
+        case nativeSpeed = "native_speed"
+    }
+}
+
 public struct TerminalWallpaperConfig: Codable, Equatable, Sendable {
     public static let currentSchemaVersion = 1
 
@@ -237,6 +267,9 @@ public struct TerminalWallpaperConfig: Codable, Equatable, Sendable {
     public var playbackSpeed: Double
     /// Native program units; nil migrates the old multiplier using native flags.
     public var nativeSpeed: Double?
+    /// Plays on the Lock Screen instead of `command`, which keeps the Desktop.
+    /// Never set together with `behavior.lockScreenOnly`.
+    public var lockScreenProgram: TerminalLockScreenProgram?
 
     public init(
         schemaVersion: Int = TerminalWallpaperConfig.currentSchemaVersion,
@@ -244,7 +277,8 @@ public struct TerminalWallpaperConfig: Codable, Equatable, Sendable {
         render: TerminalRenderConfiguration = TerminalRenderConfiguration(),
         behavior: TerminalWallpaperBehavior = TerminalWallpaperBehavior(),
         playbackSpeed: Double = 1,
-        nativeSpeed: Double? = nil
+        nativeSpeed: Double? = nil,
+        lockScreenProgram: TerminalLockScreenProgram? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.command = command
@@ -252,6 +286,33 @@ public struct TerminalWallpaperConfig: Codable, Equatable, Sendable {
         self.behavior = behavior
         self.playbackSpeed = playbackSpeed
         self.nativeSpeed = nativeSpeed
+        self.lockScreenProgram = lockScreenProgram
+    }
+
+    /// The complete configuration the Lock Screen program runs with: its own
+    /// program, speed and look, on one display, never presented on the Desktop.
+    public var lockScreenProgramConfig: TerminalWallpaperConfig? {
+        guard let lockScreenProgram, !behavior.lockScreenOnly else { return nil }
+        var result = self
+        result.command = lockScreenProgram.command
+        result.render = lockScreenProgram.render
+        result.playbackSpeed = lockScreenProgram.playbackSpeed
+        result.nativeSpeed = lockScreenProgram.nativeSpeed
+        result.behavior.allDisplays = false
+        result.behavior.lockScreenOnly = true
+        result.lockScreenProgram = nil
+        return result
+    }
+
+    /// The command whose frames the Lock Screen shows.
+    /// The Lock Screen shows the Desktop's own animation, so its saver can
+    /// back the Desktop route too and lock transitions show one animation.
+    public var lockScreenSharesDesktop: Bool {
+        !behavior.lockScreenOnly && lockScreenProgramConfig == nil
+    }
+
+    public var lockScreenCommand: TerminalCommandConfiguration {
+        lockScreenProgramConfig?.command ?? command
     }
 
     public init(from decoder: Decoder) throws {
@@ -262,6 +323,7 @@ public struct TerminalWallpaperConfig: Codable, Equatable, Sendable {
         behavior = try container.decode(TerminalWallpaperBehavior.self, forKey: .behavior)
         playbackSpeed = try container.decodeIfPresent(Double.self, forKey: .playbackSpeed) ?? 1
         nativeSpeed = try container.decodeIfPresent(Double.self, forKey: .nativeSpeed)
+        lockScreenProgram = try container.decodeIfPresent(TerminalLockScreenProgram.self, forKey: .lockScreenProgram)
     }
 
     public static let defaultConfig = TerminalWallpaperConfig()
@@ -281,6 +343,15 @@ public struct TerminalWallpaperConfig: Codable, Equatable, Sendable {
         if result.nativeSpeed != nil, let profile = TerminalNativeSpeed.profile(for: command) {
             result.nativeSpeed = profile.value(for: result)
         }
+        if result.behavior.lockScreenOnly || result.lockScreenProgram == nil {
+            result.lockScreenProgram = nil
+        } else if let program = result.lockScreenProgramConfig?.normalized() {
+            result.lockScreenProgram = TerminalLockScreenProgram(program)
+            if program.command.executable.isEmpty || program.command == result.command {
+                // The same program on the Lock Screen is ordinary shared playback.
+                result.lockScreenProgram = nil
+            }
+        }
         return result
     }
 
@@ -291,6 +362,7 @@ public struct TerminalWallpaperConfig: Codable, Equatable, Sendable {
         case behavior
         case playbackSpeed = "playback_speed"
         case nativeSpeed = "native_speed"
+        case lockScreenProgram = "lock_screen_program"
     }
 }
 

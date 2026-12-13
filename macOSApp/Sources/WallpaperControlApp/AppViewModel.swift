@@ -3082,6 +3082,20 @@ final class AppViewModel: ObservableObject {
         terminalScaleModel?.status.config.behavior.lockScreenOnly == true
     }
 
+    /// Another terminal animation plays on the Lock Screen beside the
+    /// Desktop's; the same helper runs both.
+    private var terminalLockScreenProgram: TerminalLockScreenProgram? {
+        guard let config = terminalScaleModel?.status.config, !config.behavior.lockScreenOnly else { return nil }
+        return config.lockScreenProgram
+    }
+
+    /// The terminal animation in the preview differs from the one on the Desktop.
+    private var previewDiffersFromDesktopTerminal: Bool {
+        guard let running = terminalScaleModel?.status.config.command,
+              let previewed = previewSelectionStore?.terminalConfiguration?.command else { return false }
+        return running.executable != previewed.executable || running.arguments != previewed.arguments
+    }
+
     /// The runtime that plays on the Desktop, if any.
     var desktopWallpaperKind: WallpaperPreviewKind? {
         if wallpaperEngine.runtimeActive { return .web }
@@ -3094,7 +3108,7 @@ final class AppViewModel: ObservableObject {
     /// runtime's Desktop wallpaper. A video beside a Desktop video is the
     /// same runtime; see `separateLockScreenVideoURL`.
     var lockScreenOnlyKind: WallpaperPreviewKind? {
-        if terminalIsActive?() == true, terminalPlaysOnLockScreenOnly { return .terminal }
+        if terminalIsActive?() == true, terminalPlaysOnLockScreenOnly || terminalLockScreenProgram != nil { return .terminal }
         if isLockScreenOnlyActive { return .video }
         return nil
     }
@@ -3114,7 +3128,7 @@ final class AppViewModel: ObservableObject {
             return url == lockScreenOnlyVideoURL || url == separateLockScreenVideoURL
         case .terminal:
             guard lockScreenOnlyKind == .terminal,
-                  let running = terminalScaleModel?.status.config.command,
+                  let running = terminalScaleModel?.status.config.lockScreenCommand,
                   let previewed = previewSelectionStore?.terminalConfiguration?.command else { return false }
             return running.executable == previewed.executable && running.arguments == previewed.arguments
         case .web:
@@ -3131,25 +3145,19 @@ final class AppViewModel: ObservableObject {
         switch previewKind {
         case .video: return desktop != .video && selectedVideoURL != nil
         case .terminal:
-            return desktop != .terminal && terminalScaleModel != nil
+            // Beside a Desktop animation the same helper runs a second one.
+            return (desktop != .terminal || previewDiffersFromDesktopTerminal) && terminalScaleModel != nil
                 && previewSelectionStore?.terminalConfiguration != nil
         case .web: return false
         }
     }
 
-    /// A terminal animation plays on the Desktop and another terminal program
-    /// is in the preview. One Terminal runtime plays one program, so the
-    /// preview cannot go to the Lock Screen beside it; Lock Screen Only
-    /// explains that instead of removing the Desktop animation.
-    var lockScreenOnlyNeedsSecondTerminal: Bool {
-        guard desktopWallpaperKind == .terminal, previewKind == .terminal,
-              !previewPlaysOnLockScreen, mainSecondaryDestination == .lockScreenOnly,
-              let running = terminalScaleModel?.status.config.command,
-              let previewed = previewSelectionStore?.terminalConfiguration?.command else { return false }
-        return running.executable != previewed.executable || running.arguments != previewed.arguments
+    /// Two terminal animations play and the Desktop's is in the preview:
+    /// Desktop + Lock Screen puts it back on the Lock Screen without a restart.
+    private var returnsDesktopTerminalToLockScreen: Bool {
+        desktopWallpaperKind == .terminal && terminalLockScreenProgram != nil
+            && previewKind == .terminal && !previewDiffersFromDesktopTerminal
     }
-
-    static let secondTerminalUnavailableMessage = "Another Terminal animation can't play on the Lock Screen while one plays on the Desktop: AuraFlow runs one Terminal animation at a time. Apply replaces the Desktop animation with this one on the Desktop and the Lock Screen, or choose a video for the Lock Screen."
 
     private var canPlaceBesideDesktop: Bool {
         placesPreviewBesideDesktop && !isReplacingWallpaper && isIdleForReplacement && isControllerAvailable
@@ -3172,8 +3180,10 @@ final class AppViewModel: ObservableObject {
                 }
                 return false
             }
-            // Another runtime on the Lock Screen leaves it first.
-            if let lock = self.lockScreenOnlyKind, lock != target || lock == .terminal {
+            // Another runtime on the Lock Screen leaves it first. A second
+            // terminal animation beside the Desktop's is replaced in place.
+            let replacesInPlace = desktop == .terminal && target == .terminal
+            if let lock = self.lockScreenOnlyKind, !replacesInPlace, lock != target || lock == .terminal {
                 if lock == .terminal { self.terminalRemoveAction?() } else { self.lifecycleViewModel.clearWallpaper() }
                 guard await waitUntilIdle({ self.lockScreenOnlyKind == nil }) else {
                     self.isReplacingWallpaper = false
@@ -3186,6 +3196,24 @@ final class AppViewModel: ObservableObject {
             case .video:
                 self.isReplacingWallpaper = false
                 self.lifecycleViewModel.applyLockScreenOnly(selectedVideoURL: self.selectedVideoURL, replacing: true)
+            case .terminal where desktop == .terminal:
+                self.isReplacingWallpaper = false
+                if self.lockScreenOnlyKind == .video { self.lifecycleViewModel.clearWallpaper() }
+                guard await waitUntilIdle({ self.lockScreenOnlyKind != .video }) else {
+                    self.alertMessage = "Could not switch the Lock Screen wallpaper: the video playing there did not stop. Choose Remove Wallpaper… under ⋯, then try again."
+                    return
+                }
+                let desktopTitle = TerminalPreviewAppearanceModel.title(for: self.terminalScaleModel?.status.config.command)
+                    ?? "the Desktop animation"
+                self.terminalScaleModel?.startLockScreenProgram { [weak self] succeeded in
+                    guard let self else { return }
+                    if succeeded {
+                        self.showOnLockScreenEnabled = true
+                        self.showSuccessBanner("Terminal Wallpaper plays on the Lock Screen; the Desktop keeps “\(desktopTitle)”.")
+                    } else {
+                        self.alertMessage = self.terminalScaleModel?.errorMessage
+                    }
+                }
             case .terminal:
                 if desktop == .video, let controller = self.controller {
                     do {
@@ -3380,8 +3408,9 @@ final class AppViewModel: ObservableObject {
     }
 
     var canPerformMainSecondaryAction: Bool {
-        // Stays clickable so that it can say why it does not apply.
-        if lockScreenOnlyNeedsSecondTerminal { return !isReplacingWallpaper && isIdleForReplacement }
+        if mainSecondaryDestination == .desktopAndLockScreen, returnsDesktopTerminalToLockScreen {
+            return !isReplacingWallpaper && isIdleForReplacement && terminalScaleModel?.isBusy != true
+        }
         if mainSecondaryDestination == .lockScreenOnly, placesPreviewBesideDesktop {
             return canPlaceBesideDesktop
         }
@@ -3398,9 +3427,12 @@ final class AppViewModel: ObservableObject {
 
     func performMainSecondaryAction() {
         guard canPerformMainSecondaryAction else { return }
-        if lockScreenOnlyNeedsSecondTerminal {
-            // Never remove the Desktop animation for a Lock Screen-only choice.
-            alertMessage = Self.secondTerminalUnavailableMessage
+        if mainSecondaryDestination == .desktopAndLockScreen, returnsDesktopTerminalToLockScreen {
+            // The Desktop's animation takes the Lock Screen back in place.
+            terminalScaleModel?.removeLockScreenProgram { [weak self] succeeded in
+                guard succeeded else { return }
+                self?.showSuccessBanner("Terminal Wallpaper plays on the Desktop and the Lock Screen again.")
+            }
             return
         }
         if mainSecondaryDestination == .lockScreenOnly, placesPreviewBesideDesktop {
@@ -3520,7 +3552,9 @@ final class AppViewModel: ObservableObject {
             case .terminal: title = terminalTitle; place = "Terminal · Desktop"
             case .video: title = wallpaperDisplayTitle(for: appliedVideoURL); place = "Desktop"
             }
-            let lockTitle = lock == .terminal ? terminalTitle : wallpaperDisplayTitle(for: lockScreenOnlyVideoURL)
+            let lockTitle = lock == .terminal
+                ? (terminalLockScreenProgram.flatMap { TerminalPreviewAppearanceModel.title(for: $0.command) } ?? terminalTitle)
+                : wallpaperDisplayTitle(for: lockScreenOnlyVideoURL)
             let paused = isPlaybackPausedForControls && canTogglePlayback
             return NowPlayingSummary(title: title,
                                      detail: "\(place) · Lock Screen: “\(lockTitle)” · " + (paused ? "Paused" : "Playing") + replacementNote,

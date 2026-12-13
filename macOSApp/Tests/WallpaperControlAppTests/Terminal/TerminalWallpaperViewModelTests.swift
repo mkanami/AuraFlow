@@ -182,6 +182,19 @@ private final class StubTerminalWallpaperController: TerminalWallpaperControllin
         currentStatus.config = config
         return currentStatus
     }
+    private(set) var lockScreenPrograms: [TerminalLockScreenProgram?] = []
+    func startLockScreenProgram(_ program: TerminalLockScreenProgram) throws -> TerminalWallpaperStatus {
+        try ensureCanStart()
+        lockScreenPrograms.append(program)
+        currentStatus.config.lockScreenProgram = program
+        currentStatus.config = currentStatus.config.normalized()
+        return currentStatus
+    }
+    func removeLockScreenProgram() throws -> TerminalWallpaperStatus {
+        lockScreenPrograms.append(nil)
+        currentStatus.config.lockScreenProgram = nil
+        return currentStatus
+    }
     func resize(config: TerminalWallpaperConfig) throws -> TerminalWallpaperStatus {
         currentStatus.config = config
         return currentStatus
@@ -1087,11 +1100,12 @@ func aPlayingTerminalMovesToTheLockScreenOnlyAndBackOnTheDesktop() async throws 
     #expect(model.successBannerMessage == "Terminal Wallpaper plays on the Desktop and the Lock Screen again.")
 }
 
-/// One Terminal runtime plays one program. With an animation on the Desktop
-/// and another one in the preview, Lock Screen Only says so and leaves the
-/// Desktop animation playing; it never removes it.
+/// With an animation on the Desktop and another one in the preview, Lock
+/// Screen Only plays the preview on the Lock Screen beside it: the Desktop
+/// animation keeps playing and is never restarted or removed. Desktop + Lock
+/// Screen with the Desktop's animation in the preview takes it back in place.
 @Test @MainActor
-func lockScreenOnlyNeverRemovesTheDesktopTerminalForAnotherAnimation() async throws {
+func lockScreenOnlyPlaysASecondTerminalAnimationBesideTheDesktopOne() async throws {
     let (model, video, terminal, controller, selection, _, cleanup) = try crossKindFixture("terminal-second-program")
     defer { cleanup() }
     let pipes = TerminalCommandConfiguration(executable: "/usr/bin/printf", arguments: ["terminal wallpaper"])
@@ -1099,23 +1113,59 @@ func lockScreenOnlyNeverRemovesTheDesktopTerminalForAnotherAnimation() async thr
     model.performMainPrimaryAction()
     try await settleCrossKind(model, terminal) { terminal.status.running }
 
-    selection.selectTerminal(.init(command: .init(executable: "/bin/echo", arguments: ["other"])))
-    #expect(model.mainSecondaryDestination == .lockScreenOnly && model.lockScreenOnlyNeedsSecondTerminal)
+    let other = TerminalCommandConfiguration(executable: "/bin/echo", arguments: ["other"])
+    terminal.executable = "/bin/echo"
+    terminal.argumentsText = "other"
+    selection.selectTerminal(.init(command: other))
+    #expect(model.mainSecondaryDestination == .lockScreenOnly && model.placesPreviewBesideDesktop)
     #expect(model.canPerformMainSecondaryAction)
+    model.performMainSecondaryAction()
+    try await settleCrossKind(model, terminal) { controller.currentStatus.config.lockScreenProgram != nil }
+
+    #expect(controller.lockScreenPrograms.last??.command == other)
+    #expect(terminal.status.running && controller.startCount == 1, "The Desktop animation is never restarted")
+    #expect(controller.currentStatus.config.command == pipes && !controller.currentStatus.config.behavior.lockScreenOnly)
+    #expect(model.desktopWallpaperKind == .terminal && model.lockScreenOnlyKind == .terminal && model.playsTwoRuntimes)
+    #expect(model.nowPlaying.detail.hasPrefix("Terminal · Desktop · Lock Screen: “"))
+    #expect(model.successBannerMessage?.hasPrefix("Terminal Wallpaper plays on the Lock Screen; the Desktop keeps") == true)
+    #expect(!model.showsReturnToDesktop && video.clearCallCount == 0 && video.lockCallCount == 0)
+    // The preview plays on the Lock Screen now: nothing to replace there.
+    #expect(!model.isPreviewingReplacement && !model.placesPreviewBesideDesktop)
+    #expect(model.mainSecondaryDestination == .desktopAndLockScreen)
+
+    // The Desktop's animation in the preview: Desktop + Lock Screen puts it
+    // back on the Lock Screen without a restart.
+    terminal.executable = "/usr/bin/printf"
+    terminal.argumentsText = "terminal wallpaper"
+    selection.selectTerminal(.init(command: pipes))
+    #expect(model.mainSecondaryDestination == .desktopAndLockScreen && model.canPerformMainSecondaryAction)
+    model.performMainSecondaryAction()
+    try await settleCrossKind(model, terminal) { controller.currentStatus.config.lockScreenProgram == nil }
+    #expect(controller.lockScreenPrograms.count == 2 && controller.lockScreenPrograms.last! == nil)
+    #expect(controller.startCount == 1 && terminal.status.running)
+    #expect(model.lockScreenOnlyKind == nil && model.desktopWallpaperKind == .terminal)
+    #expect(model.successBannerMessage == "Terminal Wallpaper plays on the Desktop and the Lock Screen again.")
+}
+
+/// A failed second program leaves the Desktop animation playing and says why.
+@Test @MainActor
+func aFailedSecondTerminalAnimationIsReportedAndTheDesktopKeepsPlaying() async throws {
+    let (model, _, terminal, controller, selection, _, cleanup) = try crossKindFixture("terminal-second-program-fails")
+    defer { cleanup() }
+    let pipes = TerminalCommandConfiguration(executable: "/usr/bin/printf", arguments: ["terminal wallpaper"])
+    selection.selectTerminal(.init(command: pipes))
+    model.performMainPrimaryAction()
+    try await settleCrossKind(model, terminal) { terminal.status.running }
+    terminal.executable = "/bin/echo"
+    terminal.argumentsText = "other"
+    selection.selectTerminal(.init(command: .init(executable: "/bin/echo", arguments: ["other"])))
+    controller.rejectStart = true
     model.alertMessage = nil
     model.performMainSecondaryAction()
-    for _ in 0..<20 { await Task.yield() }
-    #expect(model.alertMessage == AppViewModel.secondTerminalUnavailableMessage)
-    #expect(terminal.status.running && controller.startCount == 1)
-    #expect(controller.currentStatus.config.command == pipes && !controller.currentStatus.config.behavior.lockScreenOnly)
-    #expect(model.desktopWallpaperKind == .terminal && !model.isReplacingWallpaper)
-    #expect(video.clearCallCount == 0)
-
-    // Apply still replaces it on both places.
-    #expect(model.mainPrimaryAction == .apply && model.canPerformMainPrimaryAction)
-    // The same animation in the preview moves as before.
-    selection.selectTerminal(.init(command: pipes))
-    #expect(!model.lockScreenOnlyNeedsSecondTerminal)
+    try await settleCrossKind(model, terminal) { model.alertMessage != nil }
+    #expect(model.alertMessage == TerminalWallpaperControllerError.videoWallpaperAlreadyRunning.localizedDescription)
+    #expect(controller.currentStatus.config.lockScreenProgram == nil && controller.currentStatus.config.command == pipes)
+    #expect(terminal.status.running && model.desktopWallpaperKind == .terminal && model.lockScreenOnlyKind == nil)
 }
 
 @Test @MainActor

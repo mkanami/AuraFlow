@@ -59,9 +59,12 @@ enum TerminalWallpaperPreviewRuntimePolicy {
               let descriptor,
               surfaceAvailable,
               runtimeStatus.pid == descriptor.agentPID else { return false }
-        var sourceRender = runtimeStatus.config.render
+        // With a separate Lock Screen program, that program publishes the
+        // shared surface, not the Desktop's.
+        let source = runtimeStatus.config.lockScreenProgramConfig ?? runtimeStatus.config
+        var sourceRender = source.render
         sourceRender.scaleMode = selectedConfiguration.render.scaleMode
-        return runtimeStatus.config.command == selectedConfiguration.command
+        return source.command == selectedConfiguration.command
             && sourceRender == selectedConfiguration.render
     }
 }

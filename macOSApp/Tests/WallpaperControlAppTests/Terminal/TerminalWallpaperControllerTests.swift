@@ -736,3 +736,79 @@ func terminalDeferredUpgradeWaitsForOwnedStartupHealth(invalid: String) throws {
     #expect(fixture.store.loadCommand()?.config?.behavior.lockScreenOnly == false)
     #expect(fixture.store.status().running)
 }
+
+/// Another animation on the Lock Screen is an update of the running helper:
+/// the Desktop program keeps running, Desktop settings keep the second
+/// program, Launch at Login sends nothing, and a failure leaves both places
+/// as they were.
+@Test func aSecondAnimationOnTheLockScreenUpdatesTheRunningHelperInPlace() throws {
+    let fixture = try TerminalControllerFixture("lock-program")
+    defer { fixture.cleanup() }
+    let app = WallpaperRuntimeStore(appSupportURL: fixture.root,
+        launchAgentURL: fixture.root.appendingPathComponent("LaunchAgents/video.plist"))
+    var shared = app.loadConfig()
+    shared.show_on_lock_screen = false
+    try app.saveConfig(shared)
+    let coordinator = MockTerminalLockScreenCoordinator()
+    var frameReady = true
+    var configsAtFrameCheck: [TerminalWallpaperConfig] = []
+    let controller = try NativeTerminalWallpaperController(store: fixture.store, helperURL: fixture.helperURL,
+        videoRuntimeIsRunning: { false }, lockScreenVideoIsActive: { false }, lockScreenCoordinator: coordinator,
+        lockScreenFrameReadinessWaiter: { _, _ in
+            configsAtFrameCheck.append(fixture.store.loadConfig())
+            return frameReady
+        })
+    let program = TerminalLockScreenProgram(TerminalWallpaperConfig(command: .init(executable: "/bin/echo", arguments: ["lock"])))
+    // Only beside a running Desktop animation.
+    #expect(throws: TerminalWallpaperControllerError.self) { try controller.startLockScreenProgram(program) }
+
+    let desktop = TerminalWallpaperConfig(command: .init(executable: "/bin/echo", arguments: ["desktop"]))
+    _ = try controller.start(config: desktop)
+    let pid = try #require(fixture.store.loadPID())
+    let activations = coordinator.activations
+
+    frameReady = false
+    #expect(throws: TerminalWallpaperControllerError.lockScreenFrameNotReady) {
+        try controller.startLockScreenProgram(program)
+    }
+    #expect(fixture.store.loadConfig().lockScreenProgram == nil)
+    #expect(fixture.store.loadCommand()?.action == .update && fixture.store.loadCommand()?.config?.lockScreenProgram == nil)
+    #expect(app.loadConfig().show_on_lock_screen == false, "A failed choice keeps the Lock Screen preference")
+    #expect(coordinator.activations == activations)
+
+    frameReady = true
+    let status = try controller.startLockScreenProgram(program)
+    #expect(status.config.lockScreenProgram == program && status.config.command == desktop.command)
+    #expect(configsAtFrameCheck.last?.lockScreenProgram == program)
+    #expect(fixture.store.loadCommand()?.action == .update)
+    #expect(fixture.store.loadPID() == pid, "The Desktop helper is never replaced")
+    #expect(app.loadConfig().show_on_lock_screen == true)
+    #expect(coordinator.activations == activations + 1)
+
+    // Desktop settings keep the Lock Screen program.
+    var resized = desktop
+    resized.render.columns = 120
+    _ = try controller.update(config: resized)
+    #expect(fixture.store.loadConfig().lockScreenProgram == program)
+    _ = try controller.updateScaleMode(.fill)
+    #expect(fixture.store.loadConfig().lockScreenProgram == program)
+
+    // Launch at Login changes only future registration.
+    let command = fixture.store.loadCommand()
+    _ = try controller.setLaunchAtLogin(true, config: desktop)
+    #expect(fixture.store.loadCommand() == command)
+    #expect(fixture.store.loadConfig().lockScreenProgram == program)
+    _ = try controller.setLaunchAtLogin(false, config: desktop)
+    #expect(fixture.store.loadCommand() == command)
+
+    // The Desktop's own program on the Lock Screen again, in place.
+    _ = try controller.removeLockScreenProgram()
+    #expect(fixture.store.loadConfig().lockScreenProgram == nil)
+    #expect(fixture.store.loadCommand()?.action == .update)
+    #expect(fixture.store.loadPID() == pid)
+
+    // A new Desktop animation replaces both.
+    _ = try controller.startLockScreenProgram(program)
+    _ = try controller.start(config: .init(command: .init(executable: "/bin/echo", arguments: ["new"])))
+    #expect(fixture.store.loadConfig().lockScreenProgram == nil)
+}

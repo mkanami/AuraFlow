@@ -567,6 +567,26 @@ final class TerminalWallpaperViewModel: ObservableObject {
     func startLockScreenOnly(onCompletion: ((Bool) -> Void)? = nil) {
         applyRuntime(.lockScreenOnly, onCompletion: onCompletion)
     }
+
+    /// Plays the animation being edited on the Lock Screen while the running
+    /// one keeps the Desktop.
+    func startLockScreenProgram(onCompletion: ((Bool) -> Void)? = nil) {
+        let program = TerminalLockScreenProgram(makeConfig().normalized())
+        let controller = controller
+        perform(onCompletion: { [weak self] succeeded in
+            if let self, !succeeded, let failure = self.errorMessage { self.onRuntimeFailure(failure) }
+            onCompletion?(succeeded)
+        }) { try controller.startLockScreenProgram(program) }
+    }
+
+    /// The Desktop's animation plays on the Lock Screen again.
+    func removeLockScreenProgram(onCompletion: ((Bool) -> Void)? = nil) {
+        let controller = controller
+        perform(onCompletion: { [weak self] succeeded in
+            if let self, !succeeded, let failure = self.errorMessage { self.onRuntimeFailure(failure) }
+            onCompletion?(succeeded)
+        }) { try controller.removeLockScreenProgram() }
+    }
     func stop() { applyRuntime(.stop) }
     func restart() { applyRuntime(.restart) }
 

@@ -55,6 +55,9 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
     private var reportedNoOutput = false
     private var terminating = false
     private var publishedSharedFrameDescriptor: TerminalSharedFrameDescriptor?
+    /// A second program that plays only on the Lock Screen while the
+    /// Desktop windows keep this configuration's own program.
+    private var lockLane: TerminalLockScreenProgramLane?
 
     init(configurationURL: URL, managesLockScreenPresentation: Bool = true,
          screensProvider: @escaping () -> [NSScreen] = { NSScreen.screens },
@@ -98,6 +101,7 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
         syncLockScreenPlaybackPolicy()
         framePublisher.configure(maxFPS: config.render.maxFPS)
         rebuildRuntime()
+        reconcileLockLane()
         startFrameTimer()
         startFullscreenMonitoring()
         commandTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -128,6 +132,8 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
         DistributedNotificationCenter.default().removeObserver(self)
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         session.stop()
+        lockLane?.stop()
+        lockLane = nil
         framePublisher.revoke()
         for window in windows { window.orderOut(nil) }
         windows.removeAll()
@@ -155,6 +161,7 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
         } else {
             rebuildWindows()
         }
+        lockLane?.screensChanged(captureEnabled: lockScreenIsLocked)
         updateFullscreenPausePolicy()
         writeHealth()
     }
@@ -237,6 +244,9 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
             // This setting is applied by the pause policy below; keep the
             // existing PTY, parser, windows and Lock Screen publication.
             previousWithoutRate.behavior.pauseOnFullscreen = config.behavior.pauseOnFullscreen
+            // The Lock Screen program has its own lane; the Desktop keeps
+            // its PTY and windows when only that program changes.
+            previousWithoutRate.lockScreenProgram = config.lockScreenProgram
             if previousWithoutRate != config {
                 rebuildRuntime(restartChild: previousConfiguration.command != config.command)
             } else if previousConfiguration.render.scaleMode != config.render.scaleMode {
@@ -262,6 +272,7 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
         case .stop, .terminate:
             NSApp.terminate(nil)
         }
+        reconcileLockLane(restart: command.action == .restart)
         updateFullscreenPausePolicy()
         synchronizePlaybackPause()
         writeHealth()
@@ -433,7 +444,7 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
             // snapshot, invalidating any readback still owned by the old one.
             framePublisher.beginDesktopGeneration()
             applyLatestSnapshot()
-            if lockScreenPlaybackEnabled {
+            if lockScreenPlaybackEnabled, lockLane == nil {
                 windows.first?.requestLockScreenSeedCapture(refresh: true)
             }
         } else {
@@ -471,58 +482,130 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
             TerminalWallpaperWindow(screen: $0, device: metalDevice, effectsStore: effectsStore,
                 desktopPresentationEnabled: !config.behavior.lockScreenOnly, desktopPresenter: desktopWindowPresenter)
         }
-        if let firstWindow = windows.first {
-            let generation = displayGeneration
-            firstWindow.onLockScreenFrame = { [weak self] bytes, width, height in
-                guard let self,
-                      self.displayGeneration == generation,
-                      !self.terminating,
-                      self.lockScreenPlaybackEnabled,
-                      self.store.lockScreenPlaybackEnabled,
-                      self.outputPublication.canPublish(childRunning: self.session.childPID != nil) else { return }
-                if self.lockScreenIsLocked {
-                    self.framePublisher.publish(bytes, width: width, height: height)
-                } else {
-                    self.framePublisher.publishDesktopSeed(bytes, width: width, height: height)
-                }
-            }
-            firstWindow.onSharedFrame = { [weak self] descriptor, sequence in
-                guard let self,
-                      self.displayGeneration == generation,
-                      !self.terminating,
-                      self.outputPublication.canPublish(childRunning: self.session.childPID != nil) else { return }
-                if self.publishedSharedFrameDescriptor != descriptor {
-                    do {
-                        try self.store.saveSharedFrameDescriptor(descriptor)
-                        self.publishedSharedFrameDescriptor = descriptor
-                        self.retainedLockScreenWindows.removeAll()
-                    } catch {
-                        self.logger.error("Could not publish terminal preview surface: \(error.localizedDescription, privacy: .public)")
-                        return
-                    }
-                }
-                DistributedNotificationCenter.default().postNotificationName(
-                    TerminalWallpaperRuntimeNotifications.sharedFrameDidUpdate,
-                    object: nil,
-                    userInfo: [
-                        "surface_id": NSNumber(value: descriptor.surfaceID),
-                        "width": NSNumber(value: descriptor.width),
-                        "height": NSNumber(value: descriptor.height),
-                        "agent_pid": NSNumber(value: descriptor.agentPID),
-                        "generation": descriptor.generation,
-                        "sequence": NSNumber(value: sequence),
-                    ],
-                    deliverImmediately: true
-                )
-            }
-        }
+        wireDesktopLockScreenSource()
         for window in windows {
             window.setDesktopPresentationPaused(fullscreenPausePolicy.playbackIsPaused || config.behavior.lockScreenOnly)
             window.setRendererPaused(producerPlaybackIsPaused)
-            window.setLockScreenCaptureEnabled(lockScreenIsLocked)
+            window.setLockScreenCaptureEnabled(lockScreenIsLocked && lockLane == nil)
             if !window.isVisible { window.restoreDesktopPresentation() }
         }
         applyLatestSnapshot()
+    }
+
+    /// The first Desktop window feeds the Lock Screen and the shared surface,
+    /// unless a separate Lock Screen program does.
+    private func wireDesktopLockScreenSource() {
+        for window in windows {
+            window.onLockScreenFrame = nil
+            window.onSharedFrame = nil
+        }
+        guard lockLane == nil, let firstWindow = windows.first else { return }
+        let generation = displayGeneration
+        firstWindow.onLockScreenFrame = { [weak self] bytes, width, height in
+            guard let self, self.displayGeneration == generation, self.lockLane == nil,
+                  self.outputPublication.canPublish(childRunning: self.session.childPID != nil) else { return }
+            self.publishLockScreenFrame(bytes, width: width, height: height)
+        }
+        firstWindow.onSharedFrame = { [weak self] descriptor, sequence in
+            guard let self, self.displayGeneration == generation, self.lockLane == nil,
+                  self.outputPublication.canPublish(childRunning: self.session.childPID != nil) else { return }
+            self.publishSharedFrame(descriptor, sequence: sequence)
+        }
+    }
+
+    private func publishLockScreenFrame(_ bytes: Data, width: Int, height: Int) {
+        guard !terminating, lockScreenPlaybackEnabled, store.lockScreenPlaybackEnabled else { return }
+        if lockScreenIsLocked {
+            framePublisher.publish(bytes, width: width, height: height)
+        } else {
+            framePublisher.publishDesktopSeed(bytes, width: width, height: height)
+        }
+    }
+
+    private func publishSharedFrame(_ descriptor: TerminalSharedFrameDescriptor, sequence: UInt64) {
+        guard !terminating else { return }
+        if publishedSharedFrameDescriptor != descriptor {
+            do {
+                try store.saveSharedFrameDescriptor(descriptor)
+                publishedSharedFrameDescriptor = descriptor
+                retainedLockScreenWindows.removeAll()
+            } catch {
+                logger.error("Could not publish terminal preview surface: \(error.localizedDescription, privacy: .public)")
+                return
+            }
+        }
+        DistributedNotificationCenter.default().postNotificationName(
+            TerminalWallpaperRuntimeNotifications.sharedFrameDidUpdate,
+            object: nil,
+            userInfo: [
+                "surface_id": NSNumber(value: descriptor.surfaceID),
+                "width": NSNumber(value: descriptor.width),
+                "height": NSNumber(value: descriptor.height),
+                "agent_pid": NSNumber(value: descriptor.agentPID),
+                "generation": descriptor.generation,
+                "sequence": NSNumber(value: sequence),
+            ],
+            deliverImmediately: true
+        )
+    }
+
+    /// Starts, replaces or stops the separate Lock Screen program to match
+    /// the configuration. The Desktop program, its windows and the Lock
+    /// Screen presentation keep running throughout.
+    private func reconcileLockLane(restart: Bool = false) {
+        guard !terminating else { return }
+        let wanted = config.lockScreenProgramConfig
+        // Compare only the program, speed and look: Launch at Login and the
+        // other Desktop settings never restart or reseed the Lock Screen.
+        if !restart, lockLane.map(\.config).map(TerminalLockScreenProgram.init) == wanted.map(TerminalLockScreenProgram.init) {
+            return
+        }
+        let hadLane = lockLane != nil
+        lockLane?.stop()
+        lockLane = nil
+        guard let wanted else {
+            guard hadLane else { return }
+            // The Desktop program feeds the Lock Screen again: replace the
+            // separate program's seed and surface with its current frame.
+            framePublisher.beginDesktopGeneration()
+            wireDesktopLockScreenSource()
+            for window in windows { window.setLockScreenCaptureEnabled(lockScreenIsLocked) }
+            applyLatestSnapshot()
+            if lockScreenPlaybackEnabled, outputPublication.canPublish(childRunning: session.childPID != nil) {
+                windows.first?.requestLockScreenSeedCapture(refresh: true)
+            }
+            return
+        }
+        guard let metalDevice else {
+            lastError = "Metal is unavailable on this Mac."
+            return
+        }
+        let lane = TerminalLockScreenProgramLane(
+            config: wanted, device: metalDevice,
+            effectsStore: WallpaperEffectsStore(appSupportURL: store.appSupportURL.deletingLastPathComponent()),
+            screensProvider: screensProvider)
+        lane.onLockScreenFrame = { [weak self] bytes, width, height in
+            self?.publishLockScreenFrame(bytes, width: width, height: height)
+        }
+        lane.onSharedFrame = { [weak self] descriptor, sequence in
+            self?.publishSharedFrame(descriptor, sequence: sequence)
+        }
+        lane.onSnapshotApplied = { [weak self, weak lane] in
+            guard let self, let lane, self.lockLane === lane else { return }
+            self.requestDesktopSeedIfNeeded()
+        }
+        lane.onStaticOutputCompleted = { [weak self, weak lane] in
+            guard let self, let lane, self.lockLane === lane else { return }
+            self.framePublisher.beginDesktopGeneration()
+            if self.lockScreenPlaybackEnabled { lane.requestLockScreenSeedCapture(refresh: true) }
+        }
+        lockLane = lane
+        // Never show the Desktop program's last frame for the new program.
+        framePublisher.beginDesktopGeneration()
+        wireDesktopLockScreenSource()
+        for window in windows { window.setLockScreenCaptureEnabled(false) }
+        lane.start(paused: producerPlaybackIsPaused, captureEnabled: lockScreenIsLocked)
+        logger.notice("Terminal Lock Screen program started beside the Desktop program")
     }
 
     private func applyLatestSnapshot() {
@@ -540,6 +623,12 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func requestDesktopSeedIfNeeded() {
+        if let lockLane {
+            guard !terminating, lockScreenPlaybackEnabled, framePublisher.needsDesktopSeed,
+                  store.lockScreenPlaybackEnabled else { return }
+            lockLane.requestLockScreenSeedCapture()
+            return
+        }
         guard !terminating,
               lockScreenPlaybackEnabled,
               framePublisher.needsDesktopSeed,
@@ -553,7 +642,8 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
         guard lockScreenPlaybackEnabled, store.lockScreenPlaybackEnabled else { return }
         lockScreenIsLocked = locked
         framePublisher.setLockScreenActive(locked)
-        for window in windows { window.setLockScreenCaptureEnabled(locked) }
+        for window in windows { window.setLockScreenCaptureEnabled(locked && lockLane == nil) }
+        lockLane?.setLockScreenCaptureEnabled(locked)
         updateFullscreenPausePolicy()
         if !locked { restoreDesktopPresentation() }
     }
@@ -566,7 +656,9 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
         if enabled {
             if changed { MainActor.assumeIsolated { lockScreenPresentation?.start() } }
             framePublisher.beginDesktopGeneration()
-            if outputPublication.canPublish(childRunning: session.childPID != nil) {
+            if let lockLane {
+                lockLane.requestLockScreenSeedCapture(refresh: true)
+            } else if outputPublication.canPublish(childRunning: session.childPID != nil) {
                 // A static command has already exited. Redraw its retained
                 // composition rather than waiting for new PTY bytes.
                 applyLatestSnapshot()
@@ -578,6 +670,7 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
             lockScreenIsLocked = false
             framePublisher.revoke()
             for window in windows { window.setLockScreenCaptureEnabled(false) }
+            lockLane?.setLockScreenCaptureEnabled(false)
             updateFullscreenPausePolicy()
         }
     }
@@ -653,6 +746,7 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
             window.setDesktopPresentationPaused(fullscreenPausePolicy.playbackIsPaused || config.behavior.lockScreenOnly)
             window.setRendererPaused(paused)
         }
+        lockLane?.setPaused(paused)
         if paused {
             frameTimer?.invalidate()
             frameTimer = nil
@@ -704,7 +798,7 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
             rows: geometry.rows,
             frames: frames,
             renderedFrames: renderedFrames,
-            lastError: lastError,
+            lastError: lastError ?? lockLane?.lastError.map { "Lock Screen program: \($0)" },
             agentPID: Int(getpid()),
             executableFingerprint: executableFingerprint
         )

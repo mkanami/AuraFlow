@@ -12,6 +12,11 @@ protocol TerminalWallpaperControlling: Sendable {
     func status() throws -> TerminalWallpaperStatus
     func start(config: TerminalWallpaperConfig) throws -> TerminalWallpaperStatus
     func startLockScreenOnly(config: TerminalWallpaperConfig) throws -> TerminalWallpaperStatus
+    /// Plays another program on the Lock Screen while the running one keeps
+    /// the Desktop. The same helper runs both.
+    func startLockScreenProgram(_ program: TerminalLockScreenProgram) throws -> TerminalWallpaperStatus
+    /// The Desktop program plays on the Lock Screen again.
+    func removeLockScreenProgram() throws -> TerminalWallpaperStatus
     func stop() throws -> TerminalWallpaperStatus
     func setPlaybackPaused(_ paused: Bool) throws -> TerminalWallpaperStatus
     func terminate() throws -> TerminalWallpaperStatus
@@ -59,8 +64,9 @@ private final class SystemTerminalLockScreenCoordinator: TerminalLockScreenCoord
 
     func activate() throws {
         // The config is saved before activation, so it names where the
-        // animation plays now.
-        try installer.activateForTerminal(includeDesktop: !store.loadConfig().behavior.lockScreenOnly)
+        // animation plays now. The saver backs the Desktop route only while
+        // it shows the Desktop's own animation.
+        try installer.activateForTerminal(includeDesktop: store.loadConfig().lockScreenSharesDesktop)
         DistributedNotificationCenter.default().postNotificationName(
             TerminalWallpaperRuntimeNotifications.lockScreenRouteDidChange,
             object: nil, userInfo: nil, deliverImmediately: true
@@ -79,6 +85,12 @@ extension TerminalWallpaperControlling {
         return try start(config: config)
     }
     func reconcileDeferredRuntimeUpdateIfRunning() throws -> Bool { false }
+    func startLockScreenProgram(_ program: TerminalLockScreenProgram) throws -> TerminalWallpaperStatus {
+        throw TerminalWallpaperControllerError.unavailable("A separate Lock Screen animation is unavailable.")
+    }
+    func removeLockScreenProgram() throws -> TerminalWallpaperStatus {
+        throw TerminalWallpaperControllerError.unavailable("A separate Lock Screen animation is unavailable.")
+    }
     func setPauseOnFullscreen(_ enabled: Bool, config: TerminalWallpaperConfig) throws -> TerminalWallpaperStatus {
         throw TerminalWallpaperControllerError.unavailable("Fullscreen pause controls are unavailable.")
     }
@@ -249,6 +261,7 @@ final class NativeTerminalWallpaperController: TerminalWallpaperControlling, @un
             var moved = previousConfig
             moved.behavior.lockScreenOnly = normalized.behavior.lockScreenOnly
             moved.behavior.launchAtLogin = normalized.behavior.launchAtLogin
+            moved.lockScreenProgram = normalized.lockScreenProgram
             return moved == normalized
         }()
         let previousLockScreenPreference = applicationStore?.loadConfig().show_on_lock_screen
@@ -390,13 +403,98 @@ final class NativeTerminalWallpaperController: TerminalWallpaperControlling, @un
     }
 
     func restart(config: TerminalWallpaperConfig) throws -> TerminalWallpaperStatus {
-        try start(config: config)
+        lockScreenOperationLock.lock()
+        defer { lockScreenOperationLock.unlock() }
+        return try start(config: keepingLockScreenProgram(config))
+    }
+
+    /// Settings of the Desktop program never drop the Lock Screen's own one.
+    private func keepingLockScreenProgram(_ config: TerminalWallpaperConfig) -> TerminalWallpaperConfig {
+        var result = config
+        if result.lockScreenProgram == nil, !result.behavior.lockScreenOnly {
+            result.lockScreenProgram = store.loadConfig().lockScreenProgram
+        }
+        return result.normalized()
+    }
+
+    func startLockScreenProgram(_ program: TerminalLockScreenProgram) throws -> TerminalWallpaperStatus {
+        lockScreenOperationLock.lock()
+        defer { lockScreenOperationLock.unlock() }
+        let previous = store.loadConfig()
+        guard store.processIsAlive(pid: store.loadPID()), !previous.behavior.lockScreenOnly else {
+            throw TerminalWallpaperControllerError.unavailable(
+                "Start a Terminal animation on the Desktop first, then choose another one for the Lock Screen.")
+        }
+        var next = previous
+        next.lockScreenProgram = program
+        next = next.normalized()
+        guard let lockConfig = next.lockScreenProgramConfig else {
+            throw TerminalWallpaperControllerError.unavailable(
+                "This animation already plays on the Desktop and the Lock Screen.")
+        }
+        _ = try validated(lockConfig)
+        if lockScreenVideoIsActive() { throw TerminalWallpaperControllerError.lockScreenVideoAlreadyRunning }
+        // This animation takes the Lock Screen from a Desktop video, if any.
+        if store.lockScreenOwner != nil { try? store.setLockScreenOwner(nil) }
+        let previousLockScreenPreference = applicationStore?.loadConfig().show_on_lock_screen
+        var enabledLockScreenPreference = false
+        let startedAt = Date().timeIntervalSince1970
+        let previousFrameRevision = Self.lockScreenFrameRevision(in: store)
+        do {
+            // An explicit Lock Screen choice, like Lock Screen Only.
+            if let applicationStore, !store.lockScreenPlaybackEnabled {
+                var shared = applicationStore.loadConfig()
+                shared.show_on_lock_screen = true
+                try applicationStore.saveConfig(shared)
+                enabledLockScreenPreference = true
+            }
+            try store.saveConfig(next)
+            try send(.update, config: next)
+            guard lockScreenFrameReadinessWaiter(startedAt, previousFrameRevision) else {
+                throw TerminalWallpaperControllerError.lockScreenFrameNotReady
+            }
+            try lockScreenCoordinator.activate()
+        } catch {
+            // The Desktop keeps its animation; the Lock Screen keeps what it showed.
+            try? store.saveConfig(previous)
+            try? send(.update, config: previous)
+            if enabledLockScreenPreference, let applicationStore {
+                var shared = applicationStore.loadConfig()
+                shared.show_on_lock_screen = previousLockScreenPreference
+                try? applicationStore.saveConfig(shared)
+            } else if store.lockScreenPlaybackEnabled {
+                try? lockScreenCoordinator.activate()
+            }
+            throw error
+        }
+        return store.status()
+    }
+
+    func removeLockScreenProgram() throws -> TerminalWallpaperStatus {
+        lockScreenOperationLock.lock()
+        defer { lockScreenOperationLock.unlock() }
+        var next = store.loadConfig()
+        guard next.lockScreenProgram != nil else { return store.status() }
+        let previous = next
+        next.lockScreenProgram = nil
+        do {
+            try store.saveConfig(next)
+            if store.processIsAlive(pid: store.loadPID()) {
+                try send(.update, config: next)
+                if store.lockScreenPlaybackEnabled { try lockScreenCoordinator.activate() }
+            }
+        } catch {
+            try? store.saveConfig(previous)
+            try? send(.update, config: previous)
+            throw error
+        }
+        return store.status()
     }
 
     func update(config: TerminalWallpaperConfig) throws -> TerminalWallpaperStatus {
         lockScreenOperationLock.lock()
         defer { lockScreenOperationLock.unlock() }
-        let normalized = try validated(config)
+        let normalized = try validated(keepingLockScreenProgram(config))
         let previous = store.loadConfig()
         try store.saveConfig(normalized)
         if store.processIsAlive(pid: store.loadPID()) {
@@ -433,10 +531,21 @@ final class NativeTerminalWallpaperController: TerminalWallpaperControlling, @un
         lockScreenOperationLock.lock()
         defer { lockScreenOperationLock.unlock() }
         var current = store.loadConfig()
-        guard current.command == command, TerminalNativeSpeed.profile(for: command) != nil,
-              store.processIsAlive(pid: store.loadPID()) else {
+        guard TerminalNativeSpeed.profile(for: command) != nil, store.processIsAlive(pid: store.loadPID()) else {
             return store.status()
         }
+        if current.command != command, var program = current.lockScreenProgram, program.command == command {
+            // The separate Lock Screen animation in the preview.
+            let previousProgram = program
+            program.nativeSpeed = speed
+            current.lockScreenProgram = program
+            current = current.normalized()
+            guard current.lockScreenProgram != previousProgram else { return store.status() }
+            try store.saveConfig(current)
+            try send(.update, config: current)
+            return store.status()
+        }
+        guard current.command == command else { return store.status() }
         let previousSpeed = current.nativeSpeed
         current.nativeSpeed = speed
         current = current.normalized()
@@ -449,7 +558,7 @@ final class NativeTerminalWallpaperController: TerminalWallpaperControlling, @un
     func resize(config: TerminalWallpaperConfig) throws -> TerminalWallpaperStatus {
         lockScreenOperationLock.lock()
         defer { lockScreenOperationLock.unlock() }
-        let normalized = try validated(config)
+        let normalized = try validated(keepingLockScreenProgram(config))
         try store.saveConfig(normalized)
         if store.processIsAlive(pid: store.loadPID()) {
             try send(.resize, config: normalized)
