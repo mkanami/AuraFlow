@@ -33,6 +33,24 @@ extension TerminalLockScreenCoordinating {
     func restoreUserWallpaper() throws { try restore() }
 }
 
+/// The Lock Screen route of a runtime store that is not the user's own (a
+/// test fixture): it must never reach the system wallpaper store or the
+/// screen-saver selection.
+final class IsolatedTerminalLockScreenCoordinator: TerminalLockScreenCoordinating, @unchecked Sendable {
+    func activate() throws {}
+    func restore() throws {}
+}
+
+enum TerminalLockScreenCoordinatorDefaults {
+    /// Only the user's own Terminal runtime store drives the system route.
+    static func coordinator(for store: TerminalWallpaperRuntimeStore) -> any TerminalLockScreenCoordinating {
+        store.appSupportURL.standardizedFileURL
+            == TerminalWallpaperRuntimeStore.defaultAppSupportURL().standardizedFileURL
+            ? SystemTerminalLockScreenCoordinator(store: store)
+            : IsolatedTerminalLockScreenCoordinator()
+    }
+}
+
 private final class SystemTerminalLockScreenCoordinator: TerminalLockScreenCoordinating, @unchecked Sendable {
     private let installer = LockScreenSaverInstaller()
     private let store: TerminalWallpaperRuntimeStore
@@ -162,7 +180,8 @@ final class NativeTerminalWallpaperController: TerminalWallpaperControlling, @un
             return videoStore.loadConfig().show_on_lock_screen != false
                 && videoStore.loadLockScreenOnlySource() != nil
         }
-        self.lockScreenCoordinator = lockScreenCoordinator ?? SystemTerminalLockScreenCoordinator(store: store)
+        self.lockScreenCoordinator = lockScreenCoordinator
+            ?? TerminalLockScreenCoordinatorDefaults.coordinator(for: store)
         self.lockScreenFrameReadinessWaiter = lockScreenFrameReadinessWaiter ?? {
             [store] startedAt, previousRevision in
             Self.waitForLockScreenFrame(

@@ -382,3 +382,29 @@ func engineStartRemoveAndFailureKeepSelectedPreviewAlive() async throws {
     #expect(selection.kind == .web)
     #expect(model.previewConfiguration?.generation == previewGeneration)
 }
+
+@Test @MainActor
+func engineReportsStartRemoveAndFailureToTheMainWindow() async throws {
+    let f = try EngineFixture(), project = try f.library.importProject(at: f.project())
+    let selection = WallpaperPreviewSelectionStore(selectionURL: f.root.appendingPathComponent("selection.json"))
+    let model = WallpaperEngineViewModel(selection: selection, library: f.library)
+    var running = false, failStart = false
+    var successes: [String] = [], failures: [String] = []
+    model.onRuntimeSuccess = { successes.append($0) }
+    model.onRuntimeFailure = { failures.append($0) }
+    model.runtimeIsActive = { running }; model.refreshRuntime()
+    model.startWallpaper = { _ in
+        if failStart { throw WallpaperEngineError.invalid("The Web wallpaper helper is not bundled.") }
+        running = true
+    }
+    model.removeWallpaper = { running = false }
+    model.select(project)
+
+    model.start(); while model.isBusy { await Task.yield() }
+    #expect(successes == ["\(project.title) is playing on the Desktop."])
+    model.remove(); while model.isBusy { await Task.yield() }
+    #expect(successes.last == "Wallpaper removed.")
+    failStart = true
+    model.start(); while model.isBusy { await Task.yield() }
+    #expect(failures == ["Wallpaper Engine could not start: The Web wallpaper helper is not bundled."])
+}

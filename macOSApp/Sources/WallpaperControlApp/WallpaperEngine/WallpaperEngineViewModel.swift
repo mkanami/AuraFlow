@@ -32,6 +32,9 @@ final class WallpaperEngineViewModel: ObservableObject {
     @Published private(set) var runningProject: WallpaperEngineProject?
     @Published var error: String?
     @Published var message: String?
+    /// The main window reports Start and Remove: they run from its panel.
+    var onRuntimeSuccess: (String) -> Void = { _ in }
+    var onRuntimeFailure: (String) -> Void = { _ in }
     @Published private(set) var values: [String: ProjectValue] = [:]
     private let library: WallpaperEngineLibrary
     let selection: WallpaperPreviewSelectionStore
@@ -323,17 +326,29 @@ final class WallpaperEngineViewModel: ObservableObject {
             do {
                 try await startWallpaper(config)
                 message = "Web wallpaper started. Lock Screen uses a still frame."
-            } catch { self.error = UserFacingErrorMessage.describe(error) }
-            refreshRuntime(); isBusy = false
+                refreshRuntime(); isBusy = false
+                onRuntimeSuccess("\(config.project.title) is playing on the Desktop.")
+                return
+            } catch {
+                self.error = UserFacingErrorMessage.describe(error)
+                refreshRuntime(); isBusy = false
+                onRuntimeFailure("Wallpaper Engine could not start: \(self.error ?? "unknown error")")
+            }
         }
     }
     func remove() {
         guard !isBusy else { return }
         isBusy = true; error = nil
         Task {
-            do { try await removeWallpaper() }
-            catch { self.error = UserFacingErrorMessage.describe(error) }
-            refreshRuntime(); isBusy = false
+            do {
+                try await removeWallpaper()
+                refreshRuntime(); isBusy = false
+                onRuntimeSuccess("Wallpaper removed.")
+            } catch {
+                self.error = UserFacingErrorMessage.describe(error)
+                refreshRuntime(); isBusy = false
+                onRuntimeFailure("Wallpaper Engine could not be removed: \(self.error ?? "unknown error")")
+            }
         }
     }
     func refreshRuntime() {

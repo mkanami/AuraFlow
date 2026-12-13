@@ -3637,6 +3637,8 @@ final class AppViewModel: ObservableObject {
     func connectTerminalScaleControls(_ model: TerminalWallpaperViewModel) {
         terminalScaleSubscriptions.removeAll()
         terminalScaleModel = model
+        model.onRuntimeSuccess = { [weak self] message in self?.showSuccessBanner(message) }
+        model.onRuntimeFailure = { [weak self] message in self?.alertMessage = message }
         model.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }.store(in: &terminalScaleSubscriptions)
@@ -3788,6 +3790,8 @@ final class AppViewModel: ObservableObject {
             return terminal.running && !terminal.config.behavior.lockScreenOnly
         }
         wallpaperEngine.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &featureViewModelCancellables)
+        wallpaperEngine.onRuntimeSuccess = { [weak self] message in self?.showSuccessBanner(message) }
+        wallpaperEngine.onRuntimeFailure = { [weak self] message in self?.alertMessage = message }
         optimizationHardwareAV1DecodeAvailable = optimizer.supportsHardwareAV1Decode()
         applyOptimizationSettings(optimizationStore.load())
         restoreInitialPreviewFromSavedConfig()

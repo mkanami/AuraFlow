@@ -3447,3 +3447,13 @@ private final class MenuIdleTerminal: TerminalWallpaperControlling, @unchecked S
     // The one playing there can still move to the Desktop.
     #expect(viewModel.mainSecondaryDestination == .desktopAndLockScreen)
 }
+
+@MainActor
+@Test func theMainWindowShowsWallpaperEngineResults() async throws {
+    let (viewModel, _, _, _, cleanup) = mainPanelModel("web-banners")
+    defer { cleanup() }
+    viewModel.wallpaperEngine.onRuntimeSuccess("Ocean is playing on the Desktop.")
+    #expect(viewModel.successBannerMessage == "Ocean is playing on the Desktop.")
+    viewModel.wallpaperEngine.onRuntimeFailure("Wallpaper Engine could not start: helper missing")
+    #expect(viewModel.alertMessage == "Wallpaper Engine could not start: helper missing")
+}

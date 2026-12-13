@@ -1032,3 +1032,25 @@ func applyingATerminalWhileAVideoPlaysOnlyOnTheLockScreenSetsItOnTheDesktop() as
     #expect(!controller.currentStatus.config.behavior.lockScreenOnly, "Apply puts the animation on the Desktop")
     #expect(video.clearCallCount == 1)
 }
+
+@Test @MainActor
+func theMainWindowReportsTerminalStartsRemovalsAndFailures() async throws {
+    let (model, _, terminal, controller, selection, _, cleanup) = try crossKindFixture("terminal-banners")
+    defer { cleanup() }
+    selection.selectTerminal(.init(command: .init(executable: "/usr/bin/printf", arguments: ["terminal wallpaper"])))
+
+    model.performMainPrimaryAction()
+    try await settleCrossKind(model, terminal) { terminal.status.running && model.successBannerMessage != nil }
+    #expect(model.successBannerMessage == "Terminal Wallpaper started.")
+
+    model.clearWallpaper()
+    try await settleCrossKind(model, terminal) { !terminal.status.running }
+    #expect(model.successBannerMessage == "Terminal Wallpaper stopped.")
+
+    // A failed start is not silent in the main window.
+    controller.rejectStart = true
+    model.alertMessage = nil
+    model.performMainPrimaryAction()
+    try await settleCrossKind(model, terminal) { model.alertMessage != nil }
+    #expect(model.alertMessage == TerminalWallpaperControllerError.videoWallpaperAlreadyRunning.localizedDescription)
+}

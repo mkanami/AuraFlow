@@ -688,3 +688,13 @@ func terminalDeferredUpgradeWaitsForOwnedStartupHealth(invalid: String) throws {
     #expect(coordinator.restorations == restorationsBefore)
     #expect(app.loadLockScreenOwner() == .video)
 }
+
+@Test func aFixtureTerminalControllerNeverDrivesTheSystemLockScreenRoute() throws {
+    let fixture = try TerminalControllerFixture("isolated-route")
+    defer { fixture.cleanup() }
+    // Old tests build the controller without a coordinator: theirs must be
+    // the isolated one, never the system wallpaper store.
+    #expect(TerminalLockScreenCoordinatorDefaults.coordinator(for: fixture.store) is IsolatedTerminalLockScreenCoordinator)
+    #expect(!(TerminalLockScreenCoordinatorDefaults.coordinator(for: TerminalWallpaperRuntimeStore())
+        is IsolatedTerminalLockScreenCoordinator), "The user's own store keeps the real route")
+}

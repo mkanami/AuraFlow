@@ -116,6 +116,10 @@ final class TerminalWallpaperViewModel: ObservableObject {
     @Published private(set) var status: TerminalWallpaperStatus
     @Published private(set) var isBusy = false
     @Published var statusMessage: String?
+    /// The main window reports Start, Lock Screen Only and Remove: they run
+    /// from its panel, not only from Terminal settings.
+    var onRuntimeSuccess: (String) -> Void = { _ in }
+    var onRuntimeFailure: (String) -> Void = { _ in }
     @Published var errorMessage: String?
     @Published private(set) var installHelpURL: URL?
     @Published private(set) var availability: [String: TerminalAnimationAvailability] = [:]
@@ -1035,9 +1039,19 @@ final class TerminalWallpaperViewModel: ObservableObject {
         if action == .start { configuration.behavior.lockScreenOnly = false }
         if action == .lockScreenOnly { configuration.behavior.lockScreenOnly = true }
         let config = configuration
+        // Terminal settings show no confirmation for Start; the main window,
+        // where Start now runs, does.
         let message = action == .lockScreenOnly ? "Terminal Wallpaper applied to Lock Screen only."
             : (action == .stop ? "Terminal Wallpaper stopped." : nil)
-        perform(successMessage: message, onCompletion: onCompletion) {
+        let mainWindowMessage = action == .start ? "Terminal Wallpaper started." : message
+        let reportsRuntime = action != .restart
+        perform(successMessage: message, onCompletion: { [weak self] succeeded in
+            if let self, reportsRuntime {
+                if succeeded, let mainWindowMessage { self.onRuntimeSuccess(mainWindowMessage) }
+                if !succeeded, let failure = self.errorMessage { self.onRuntimeFailure(failure) }
+            }
+            onCompletion?(succeeded)
+        }) {
             switch action {
             case .start: return try controller.start(config: config)
             case .lockScreenOnly: return try controller.startLockScreenOnly(config: config)

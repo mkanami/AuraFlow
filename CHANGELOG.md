@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- The main window again confirms Terminal and Wallpaper Engine wallpapers when they start, move to the Lock Screen or are removed, and shows why when they fail. These messages had stayed inside Terminal settings and the Wallpaper Engine library after Apply moved to the main window.
 - Terminal and Wallpaper Engine wallpapers now keep your Desktop wallpaper the same way: after starting, stopping or removing them, or moving them to or from the Lock Screen, AuraFlow puts back your exact Desktop wallpaper if macOS left its stock placeholder while restarting the wallpaper service.
 - Apply always sets the new wallpaper on the Desktop and the Lock Screen. Before, while a wallpaper played on the Lock Screen only, Apply put every new choice there too and the Desktop never changed. Lock Screen Only next to Apply still replaces only the Lock Screen wallpaper.
 - Switching from Lock Screen only to Desktop + Lock Screen no longer replaces your Desktop wallpaper with the stock macOS picture. macOS can swap in that placeholder while AuraFlow restarts its wallpaper service; AuraFlow now puts back the exact wallpaper you had (appearance and options included) before it continues, and after a failed Start, Lock Screen Only or Remove. Before, Start then failed with "no complete backup of your previous wallpaper" and left the stock picture on the Desktop.
