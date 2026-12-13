@@ -7,6 +7,7 @@ import Foundation
 import Metal
 import OSLog
 
+@MainActor
 final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
     private let logger = Logger(
         subsystem: "com.andrijvergeles.auraflow",
@@ -18,13 +19,10 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
     private var lockScreenPresentation: TerminalLockScreenPresentation?
     private let metalDevice = MTLCreateSystemDefaultDevice()
     private var config: TerminalWallpaperConfig
-    private var parser: VTParser?
     private var parserSize: (columns: Int, rows: Int)?
     private let parserQueue = DispatchQueue(label: "com.andrijvergeles.auraflow.terminal-parser", qos: .userInitiated)
-    private let parserDirtyLock = NSLock()
-    private var parserHasPendingData = false
-    private var parserGeneration: UInt64 = 0 // Accessed only on parserQueue.
-    private var publishedParserRevision: UInt64? // Accessed only on parserQueue.
+    /// The parser and its bookkeeping live on `parserQueue`.
+    private let parserState = TerminalParserState()
     private var childGeneration: UInt64 = 0
     private var displayGeneration: UInt64 = 0
     private var snapshotRequestInFlight = false
@@ -103,11 +101,13 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
         startFrameTimer()
         startFullscreenMonitoring()
         commandTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            self?.pollCommand()
+            MainActor.assumeIsolated { self?.pollCommand() }
         }
         healthTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            if let self, self.displayRecoveryPending, !self.screensProvider().isEmpty { self.screensChanged() }
-            self?.writeHealth()
+            MainActor.assumeIsolated {
+                if let self, self.displayRecoveryPending, !self.screensProvider().isEmpty { self.screensChanged() }
+                self?.writeHealth()
+            }
         }
         writeHealth()
         DistributedNotificationCenter.default().post(
@@ -270,9 +270,7 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
     private func rebuildRuntime(restartChild: Bool = true, preserveWindows: Bool = false) {
         if !preserveWindows { displayGeneration &+= 1 }
         snapshotRequestInFlight = false
-        parserDirtyLock.lock()
-        parserHasPendingData = false
-        parserDirtyLock.unlock()
+        _ = parserState.takePendingData()
         guard !config.command.executable.isEmpty else {
             lastError = "No executable configured."
             childGeneration &+= 1
@@ -294,18 +292,21 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
             // Retained windows reject older revisions. A new child must begin
             // after the last displayed snapshot, even though its grid is new.
             let initialRevision = preserveWindows ? (latestSnapshot?.revision ?? 0) &+ 1 : 0
-            parserQueue.sync {
-                parserGeneration = childGeneration
-                parser = VTParser(columns: geometry.columns, rows: geometry.rows, initialRevision: initialRevision)
-                if !preserveWindows { latestSnapshot = parser?.grid.snapshot() }
-                publishedParserRevision = parser?.grid.currentRevision
+            let state = parserState, generation = childGeneration
+            let snapshot = parserQueue.sync { () -> TerminalGridSnapshot? in
+                state.generation = generation
+                state.parser = VTParser(columns: geometry.columns, rows: geometry.rows, initialRevision: initialRevision)
+                state.publishedRevision = state.parser?.grid.currentRevision
+                return state.parser?.grid.snapshot()
             }
+            if !preserveWindows { latestSnapshot = snapshot }
             parserSize = geometry
         } else if parserSize?.columns != geometry.columns || parserSize?.rows != geometry.rows {
-            parserQueue.sync {
-                parser?.resize(columns: geometry.columns, rows: geometry.rows)
-                latestSnapshot = parser?.grid.snapshot()
-                publishedParserRevision = parser?.grid.currentRevision
+            let state = parserState
+            latestSnapshot = parserQueue.sync { () -> TerminalGridSnapshot? in
+                state.parser?.resize(columns: geometry.columns, rows: geometry.rows)
+                state.publishedRevision = state.parser?.grid.currentRevision
+                return state.parser?.grid.snapshot()
             }
             if session.childPID != nil {
                 try? session.resize(columns: geometry.columns, rows: geometry.rows)
@@ -353,14 +354,13 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func consume(_ data: Data, generation: UInt64) {
-        parserQueue.async { [weak self] in
-            guard let self, self.parserGeneration == generation else { return }
-            self.parser?.feed(data)
+        let state = parserState
+        parserQueue.async {
+            guard state.generation == generation else { return }
+            state.parser?.feed(data)
             // Do not let the timer consume the dirty flag before the bytes
             // have entered the parser (a single static chunk may be the last).
-            self.parserDirtyLock.lock()
-            self.parserHasPendingData = true
-            self.parserDirtyLock.unlock()
+            state.markPendingData()
         }
     }
 
@@ -370,7 +370,7 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
         guard !producerPlaybackIsPaused else { return }
         let interval = 1.0 / Double(max(config.render.maxFPS, 1))
         frameTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
-            self?.publishLatestSnapshot()
+            MainActor.assumeIsolated { self?.publishLatestSnapshot() }
         }
         frameTimer?.tolerance = interval * 0.1
     }
@@ -378,21 +378,17 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
     private func publishLatestSnapshot() {
         requestDesktopSeedIfNeeded()
         guard !terminating, !snapshotRequestInFlight else { return }
-        parserDirtyLock.lock()
-        let hasPendingData = parserHasPendingData
-        parserHasPendingData = false
-        parserDirtyLock.unlock()
-        guard hasPendingData else { return }
+        guard parserState.takePendingData() else { return }
         snapshotRequestInFlight = true
         let generation = displayGeneration
         let requestedChildGeneration = childGeneration
+        let state = parserState
         parserQueue.async { [weak self] in
-            guard let self else { return }
             var snapshot: TerminalGridSnapshot?
-            if let parser = self.parser,
-               parser.grid.currentRevision != self.publishedParserRevision {
+            if let parser = state.parser,
+               parser.grid.currentRevision != state.publishedRevision {
                 snapshot = parser.grid.snapshot()
-                self.publishedParserRevision = snapshot?.revision
+                state.publishedRevision = snapshot?.revision
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.displayGeneration == generation,
@@ -420,9 +416,11 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
         // EOF follows all PTY data. Drain the parser before deciding whether
         // this is a successful static wallpaper, even if no timer has fired.
         let previousRevision = latestSnapshot?.revision
-        parserQueue.sync {
-            latestSnapshot = parser?.grid.snapshot()
-            publishedParserRevision = latestSnapshot?.revision
+        let state = parserState
+        latestSnapshot = parserQueue.sync { () -> TerminalGridSnapshot? in
+            let snapshot = state.parser?.grid.snapshot()
+            state.publishedRevision = snapshot?.revision
+            return snapshot
         }
         if let latestSnapshot { outputPublication.receive(latestSnapshot) }
         if latestSnapshot?.revision != previousRevision { frames += 1 }
@@ -606,7 +604,7 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
     private func startFullscreenMonitoring() {
         fullscreenTimer?.invalidate()
         let timer = Timer(timeInterval: fullscreenPollingInterval, repeats: true) { [weak self] _ in
-            self?.updateFullscreenPausePolicy()
+            MainActor.assumeIsolated { self?.updateFullscreenPausePolicy() }
         }
         timer.tolerance = fullscreenPollingInterval * 0.1
         fullscreenTimer = timer
@@ -730,5 +728,28 @@ struct AuraTerminalWallpaperAgentMain {
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
         app.run()
+    }
+}
+
+/// The terminal parser and its bookkeeping. Everything but the pending-data
+/// flag is used only on the agent's parser queue; the flag has its own lock
+/// because the main thread's frame timer consumes it.
+private final class TerminalParserState: @unchecked Sendable {
+    var parser: VTParser?
+    var generation: UInt64 = 0
+    var publishedRevision: UInt64?
+    private let pendingLock = NSLock()
+    private var pendingData = false
+
+    func markPendingData() {
+        pendingLock.lock(); pendingData = true; pendingLock.unlock()
+    }
+
+    /// Returns whether bytes arrived since the last call, and clears it.
+    func takePendingData() -> Bool {
+        pendingLock.lock(); defer { pendingLock.unlock() }
+        let pending = pendingData
+        pendingData = false
+        return pending
     }
 }

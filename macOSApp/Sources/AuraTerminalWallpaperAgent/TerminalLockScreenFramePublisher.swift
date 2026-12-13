@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 /// Encodes the same rasterized frame used by the desktop Metal view for the
 /// ScreenSaver process. At most one encode is in flight; intermediate animation
 /// frames are dropped rather than queued behind PNG compression.
+@MainActor
 final class TerminalLockScreenFramePublisher {
     private let store: TerminalWallpaperRuntimeStore
     private let queue = DispatchQueue(label: "com.andrijvergeles.auraflow.terminal-lock-frame", qos: .utility)
@@ -145,7 +146,7 @@ final class TerminalLockScreenFramePublisher {
         store.removeLockScreenPublication()
     }
 
-    static func encodePNG(_ bytes: Data, width: Int, height: Int) -> Data? {
+    nonisolated static func encodePNG(_ bytes: Data, width: Int, height: Int) -> Data? {
         guard bytes.count == width * height * 4,
               let provider = CGDataProvider(data: bytes as CFData),
               let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),

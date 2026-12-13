@@ -52,7 +52,16 @@ final class TerminalLockScreenPresentation {
         var presentations: [AnyObject] = []
         var hosts: [TerminalNativeWallpaperSurfaceHost] = []
     }
-    private lazy var presentationQueue: LockScreenPresentationQueue<PresentationSurface> = {
+    // Created on first use, like a lazy property: a lazy initializer that
+    // captures self is rejected in a main-actor class under Swift 6.
+    private var presentationQueueStorage: LockScreenPresentationQueue<PresentationSurface>?
+    private var presentationQueue: LockScreenPresentationQueue<PresentationSurface> {
+        if let queue = presentationQueueStorage { return queue }
+        let queue = makePresentationQueue()
+        presentationQueueStorage = queue
+        return queue
+    }
+    private func makePresentationQueue() -> LockScreenPresentationQueue<PresentationSurface> {
         let queue = LockScreenPresentationQueue<PresentationSurface> { [weak self] request, previous in
             guard let self else { throw CancellationError() }
             if let presentationPreparer = self.presentationPreparer {
@@ -73,7 +82,7 @@ final class TerminalLockScreenPresentation {
             self.logger.error("Terminal native presentation failed; retrying: \(error.localizedDescription, privacy: .public)")
         }
         return queue
-    }()
+    }
     private var activity: NSObjectProtocol?
     private var observer: NSObjectProtocol?
     private var workspaceObservers: [NSObjectProtocol] = []
