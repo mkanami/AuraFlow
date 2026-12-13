@@ -3287,7 +3287,7 @@ final class AppViewModel: ObservableObject {
         switch mainPrimaryAction {
         case .apply:
             if isPreviewingReplacementThroughRemove || isReplacingWallpaper { return canReplaceThroughRemove }
-            return isLockScreenOnlyActive ? canApplyLockScreenOnly : canStart
+            return canStart
         case .pause, .resume: return canTogglePlayback
         case .setWallpaper: return canStart
         }
@@ -3297,10 +3297,13 @@ final class AppViewModel: ObservableObject {
         guard canPerformMainPrimaryAction else { return }
         switch mainPrimaryAction {
         case .apply:
+            // Apply sets the wallpaper: Desktop and Lock Screen. Lock Screen
+            // Only is the separate button, also while one plays only there;
+            // otherwise Apply would leave the Desktop unchanged every time.
             if isPreviewingReplacementThroughRemove {
-                replaceThroughRemove(lockScreenOnly: isLockScreenOnlyActive && previewSupportsLockScreenOnly())
+                replaceThroughRemove(lockScreenOnly: false)
             } else {
-                isLockScreenOnlyActive ? applyLockScreenOnly() : start()
+                start()
             }
         case .pause, .resume: togglePlayback()
         case .setWallpaper: start()
@@ -3315,7 +3318,10 @@ final class AppViewModel: ObservableObject {
             // otherwise the way back is one wallpaper on both.
             return isPreviewingReplacement || placesPreviewBesideDesktop ? .lockScreenOnly : .desktopAndLockScreen
         }
-        if isLockScreenOnlyActive { return .desktopAndLockScreen }
+        // Lock Screen only: another wallpaper in the preview can replace the
+        // Lock Screen one (Apply sets it on both); the playing one moves to
+        // the Desktop too.
+        if isLockScreenOnlyActive { return isPreviewingReplacement ? .lockScreenOnly : .desktopAndLockScreen }
         // With its own Lock Screen video, the way back is one wallpaper on
         // both; another preview can still go to the Lock Screen only.
         if separateLockScreenVideoURL != nil, !isPreviewingReplacement { return .desktopAndLockScreen }

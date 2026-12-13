@@ -1015,3 +1015,20 @@ func aPlayingVideoCanBePausedOrKeptWhileATerminalAnimationIsInThePreview() async
     #expect(model.nowPlaying.phase == .playing && !model.nowPlaying.detail.contains("Previewing"))
     #expect(video.startCallCount == 1 && video.clearCallCount == 0 && controller.startCount == 0)
 }
+
+@Test @MainActor
+func applyingATerminalWhileAVideoPlaysOnlyOnTheLockScreenSetsItOnTheDesktop() async throws {
+    let (model, video, terminal, controller, selection, videoURL, cleanup) = try crossKindFixture("lock-video-to-terminal")
+    defer { cleanup() }
+    model.selectLocalVideoForPreview(videoURL)
+    model.applyLockScreenOnly()
+    try await settleCrossKind(model, terminal) { model.isLockScreenOnlyActive }
+
+    selection.selectTerminal(.init(command: .init(executable: "/usr/bin/printf", arguments: ["terminal wallpaper"])))
+    #expect(model.mainPrimaryAction == .apply && model.canPerformMainPrimaryAction)
+    model.performMainPrimaryAction()
+    try await settleCrossKind(model, terminal) { terminal.status.running }
+    #expect(controller.startCount == 1)
+    #expect(!controller.currentStatus.config.behavior.lockScreenOnly, "Apply puts the animation on the Desktop")
+    #expect(video.clearCallCount == 1)
+}

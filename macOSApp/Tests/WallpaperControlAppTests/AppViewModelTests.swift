@@ -3410,3 +3410,40 @@ private final class MenuIdleTerminal: TerminalWallpaperControlling, @unchecked S
     await waitForLifecycle(viewModel) { controller.clearCallCount == 1 && !web.runtimeActive }
     #expect(!webRunning && controller.clearCallCount == 1)
 }
+
+@MainActor
+@Test func applyWhileAWallpaperPlaysOnlyOnTheLockScreenSetsTheNewOneOnTheDesktop() async throws {
+    let (viewModel, controller, first, second, cleanup) = mainPanelModel("lock-only-apply-desktop")
+    defer { cleanup() }
+    viewModel.selectLocalVideoForPreview(first)
+    viewModel.applyLockScreenOnly()
+    await waitForLifecycle(viewModel) { viewModel.isLockScreenOnlyActive }
+    #expect(controller.lockCallCount == 1 && controller.startCallCount == 0)
+
+    // Another wallpaper: Apply sets it on the Desktop and the Lock Screen;
+    // the other button keeps the choice of the Lock Screen only.
+    viewModel.selectLocalVideoForPreview(second)
+    #expect(viewModel.mainPrimaryAction == .apply && viewModel.canPerformMainPrimaryAction)
+    #expect(viewModel.mainSecondaryDestination == .lockScreenOnly && viewModel.canPerformMainSecondaryAction)
+    viewModel.performMainPrimaryAction()
+    await waitForLifecycle(viewModel) { controller.startCallCount == 1 }
+    #expect(controller.lockCallCount == 1, "Apply must not go to the Lock Screen only again")
+    #expect(!viewModel.isLockScreenOnlyActive && viewModel.isRunning)
+    #expect(viewModel.nowPlaying.detail.hasPrefix("Desktop + Lock Screen"))
+}
+
+@MainActor
+@Test func lockScreenOnlyStillReplacesOnlyTheLockScreenFromTheOtherButton() async throws {
+    let (viewModel, controller, first, second, cleanup) = mainPanelModel("lock-only-replace-lock")
+    defer { cleanup() }
+    viewModel.selectLocalVideoForPreview(first)
+    viewModel.applyLockScreenOnly()
+    await waitForLifecycle(viewModel) { viewModel.isLockScreenOnlyActive }
+    viewModel.selectLocalVideoForPreview(second)
+    viewModel.performMainSecondaryAction()
+    await waitForLifecycle(viewModel) { controller.lockCallCount == 2 }
+    #expect(controller.startCallCount == 0 && viewModel.isLockScreenOnlyActive)
+    #expect(viewModel.lockScreenOnlyVideoURL == second.standardizedFileURL)
+    // The one playing there can still move to the Desktop.
+    #expect(viewModel.mainSecondaryDestination == .desktopAndLockScreen)
+}
