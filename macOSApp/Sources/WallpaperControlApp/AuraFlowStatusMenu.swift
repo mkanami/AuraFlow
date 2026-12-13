@@ -18,6 +18,12 @@ struct AuraFlowStatusMenuState: Equatable {
     var canPerformPrimary: Bool
     var destinationTitle: String
     var canChangeDestination: Bool
+    /// "Pause Current Wallpaper" or "Resume Current Wallpaper" while another
+    /// wallpaper is in the preview; nil hides the item.
+    var currentPlaybackTitle: String? = nil
+    var canToggleCurrentPlayback = false
+    /// Shown while another wallpaper is in the preview.
+    var canKeepCurrent = false
     var canChooseWallpaper: Bool
     var canOpenSettings: Bool
     var canOpenPerformance: Bool
@@ -25,7 +31,7 @@ struct AuraFlowStatusMenuState: Equatable {
 }
 
 enum AuraFlowStatusMenuAction: Equatable {
-    case openWindow, primary, destination, catalog, downloaded, terminal, chooseVideo
+    case openWindow, primary, destination, currentPlayback, keepCurrent, catalog, downloaded, terminal, chooseVideo
     case settings, performance, remove, quit
 
     /// Opening the window and quitting work at once. The other items ignore a
@@ -123,6 +129,8 @@ final class AuraFlowStatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(item("Set Wallpaper", .primary))
         menu.addItem(item("Lock Screen Only", .destination))
+        menu.addItem(item("Pause Current Wallpaper", .currentPlayback))
+        menu.addItem(item("Keep Current Wallpaper", .keepCurrent))
         menu.addItem(.separator())
         menu.addItem(heading("Choose Wallpaper"))
         menu.addItem(item("Wallpaper Catalog", .catalog))
@@ -166,6 +174,13 @@ final class AuraFlowStatusMenu: NSObject, NSMenuDelegate {
             case .destination:
                 item.title = state.destinationTitle
                 item.isEnabled = state.canChangeDestination
+            case .currentPlayback:
+                item.isHidden = state.currentPlaybackTitle == nil
+                item.title = state.currentPlaybackTitle ?? "Pause Current Wallpaper"
+                item.isEnabled = state.canToggleCurrentPlayback
+            case .keepCurrent:
+                item.isHidden = !state.canKeepCurrent
+                item.isEnabled = state.canKeepCurrent
             case .catalog, .downloaded, .chooseVideo: item.isEnabled = state.canChooseWallpaper
             case .settings: item.isEnabled = state.canOpenSettings
             case .performance: item.isEnabled = state.canOpenPerformance

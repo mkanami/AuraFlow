@@ -2958,6 +2958,59 @@ final class AppViewModel: ObservableObject {
         mainSecondaryDestination == .lockScreenOnly ? applyLockScreenOnly() : start()
     }
 
+    /// While another wallpaper is in the preview, Apply takes the main
+    /// button's place. The playing wallpaper can still be paused or resumed
+    /// from this one; nil when there is nothing to pause (no preview of
+    /// another wallpaper, or a Web wallpaper, which has no pause).
+    var currentPlaybackAction: MainPanelPrimaryAction? {
+        guard isPreviewingReplacement, !isReplacingWallpaper,
+              let installed = installedWallpaperKind, installed != .web,
+              !isStaticWallpaperForControls || installed == .terminal
+        else { return nil }
+        return isPlaybackPausedForControls ? .resume : .pause
+    }
+
+    var canToggleCurrentPlayback: Bool {
+        currentPlaybackAction != nil && canTogglePlayback
+    }
+
+    func toggleCurrentPlayback() {
+        guard canToggleCurrentPlayback else { return }
+        togglePlayback()
+    }
+
+    /// The preview shows another wallpaper than the playing one, and the
+    /// user can put the playing one back in the preview instead of applying.
+    var canKeepCurrentWallpaper: Bool {
+        isPreviewingReplacement && !isReplacingWallpaper
+    }
+
+    /// Puts the playing wallpaper back in the preview, so the main button
+    /// controls it again. Nothing that plays changes.
+    func keepCurrentWallpaper() {
+        guard canKeepCurrentWallpaper, let installed = installedWallpaperKind else { return }
+        switch installed {
+        case .video:
+            guard let url = (appliedVideoURL ?? activeWallpaperURLForControls)?.standardizedFileURL else { return }
+            let title = catalogViewModel.downloadedWallpapers
+                .first { $0.localURL.standardizedFileURL == url }?.title
+            previewSelectionStore?.selectVideo()
+            cancelPreviewPreparation()
+            previewViewModel.clearPendingVideo()
+            previewViewModel.setPoster(url: nil, refererURL: nil,
+                                       title: title ?? url.deletingPathExtension().lastPathComponent)
+            if previewPlayerURL != url { configurePreview(for: url) }
+            savePreviewSeed(for: url)
+        case .terminal:
+            guard let config = terminalScaleModel?.status.config else { return }
+            previewSelectionStore?.selectTerminal(config)
+        case .web:
+            wallpaperEngine.previewRunningProject()
+        }
+        statusMessage = nil
+        alertMessage = nil
+    }
+
     /// The name of what the preview shows, whatever its kind.
     private var previewDisplayTitle: String {
         switch previewSelectionStore?.kind ?? .video {

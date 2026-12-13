@@ -3256,6 +3256,11 @@ private final class MenuIdleTerminal: TerminalWallpaperControlling, @unchecked S
     // Changing the wallpaper offers Apply in the menu bar too.
     viewModel.selectLocalVideoForPreview(second)
     #expect(menu().primaryTitle == "Apply" && menu().canPerformPrimary)
+    #expect(menu().currentPlaybackTitle == "Pause Current Wallpaper" && menu().canToggleCurrentPlayback)
+    #expect(menu().canKeepCurrent)
+    viewModel.keepCurrentWallpaper()
+    #expect(menu().primaryTitle == "Pause" && menu().currentPlaybackTitle == nil && !menu().canKeepCurrent)
+    viewModel.selectLocalVideoForPreview(second)
     viewModel.performMainPrimaryAction()
     await waitForLifecycle(viewModel) { controller.startCallCount == 2 }
     #expect(controller.lastConfiguredVideoURL == second && controller.clearCallCount == 0)

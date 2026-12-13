@@ -170,6 +170,10 @@ private final class StubTerminalWallpaperController: TerminalWallpaperControllin
         return currentStatus
     }
     func terminate() throws -> TerminalWallpaperStatus { try stop() }
+    func setPlaybackPaused(_ paused: Bool) throws -> TerminalWallpaperStatus {
+        currentStatus.paused = paused
+        return currentStatus
+    }
     func restart(config: TerminalWallpaperConfig) throws -> TerminalWallpaperStatus {
         currentStatus = TerminalWallpaperStatus(running: true, config: config)
         return currentStatus
@@ -897,4 +901,70 @@ func applyReplacesAPlayingTerminalAnimationWithAVideoAndKeepsLockScreenOnly() as
     #expect(video.lockCallCount == 1 && video.startCallCount == 0)
     #expect(model.isLockScreenOnlyActive)
     #expect(model.mainSecondaryDestination == .desktopAndLockScreen)
+}
+
+@Test @MainActor
+func aPausedTerminalAnimationCanBeResumedOrKeptWhileAVideoIsInThePreview() async throws {
+    let (model, video, terminal, controller, selection, videoURL, cleanup) = try crossKindFixture("keep-terminal")
+    defer { cleanup() }
+    let running = TerminalWallpaperConfig(command: .init(executable: "/usr/bin/printf", arguments: ["terminal wallpaper"]))
+
+    selection.selectTerminal(running)
+    model.performMainPrimaryAction()
+    try await settleCrossKind(model, terminal) { terminal.status.running }
+    model.togglePlayback()
+    try await settleCrossKind(model, terminal) { terminal.status.paused }
+    #expect(model.mainPrimaryAction == .resume)
+    // Without a preview of another wallpaper there are no extra controls.
+    #expect(model.currentPlaybackAction == nil && !model.canKeepCurrentWallpaper)
+
+    model.selectLocalVideoForPreview(videoURL)
+    #expect(model.mainPrimaryAction == .apply)
+    #expect(model.currentPlaybackAction == .resume && model.canToggleCurrentPlayback)
+    #expect(model.canKeepCurrentWallpaper)
+
+    // Resuming the playing animation leaves the preview and Apply alone.
+    model.toggleCurrentPlayback()
+    try await settleCrossKind(model, terminal) { !terminal.status.paused }
+    #expect(terminal.status.running && !terminal.status.paused)
+    #expect(model.currentPlaybackAction == .pause && model.mainPrimaryAction == .apply)
+    #expect(selection.kind == .video)
+
+    // Keep Current puts the animation back in the preview; nothing restarts.
+    model.keepCurrentWallpaper()
+    #expect(selection.kind == .terminal && selection.terminalConfiguration?.command == running.command)
+    #expect(!model.isPreviewingReplacement && model.currentPlaybackAction == nil)
+    #expect(model.mainPrimaryAction == .pause)
+    #expect(controller.startCount == 1 && terminal.status.running)
+    #expect(video.startCallCount == 0 && video.clearCallCount == 0 && video.lockCallCount == 0)
+}
+
+@Test @MainActor
+func aPlayingVideoCanBePausedOrKeptWhileATerminalAnimationIsInThePreview() async throws {
+    let (model, video, terminal, controller, selection, videoURL, cleanup) = try crossKindFixture("keep-video")
+    defer { cleanup() }
+
+    model.selectLocalVideoForPreview(videoURL)
+    model.performMainPrimaryAction()
+    try await settleCrossKind(model, terminal) { model.isRunning }
+
+    selection.selectTerminal(.init(command: .init(executable: "/usr/bin/printf", arguments: ["terminal wallpaper"])))
+    #expect(model.mainPrimaryAction == .apply)
+    #expect(model.currentPlaybackAction == .pause && model.canToggleCurrentPlayback)
+
+    model.toggleCurrentPlayback()
+    try await settleCrossKind(model, terminal) { model.isPlaybackPaused }
+    #expect(video.stopCallCount == 1 && model.isPlaybackPaused)
+    #expect(model.currentPlaybackAction == .resume && model.mainPrimaryAction == .apply)
+    #expect(selection.kind == .terminal)
+
+    model.toggleCurrentPlayback()
+    try await settleCrossKind(model, terminal) { !model.isPlaybackPaused }
+    #expect(video.resumeCallCount == 1 && model.isRunning)
+
+    model.keepCurrentWallpaper()
+    #expect(selection.kind == .video && model.pendingPreviewVideoURL == nil)
+    #expect(!model.isPreviewingReplacement && model.mainPrimaryAction == .pause)
+    #expect(model.nowPlaying.phase == .playing && !model.nowPlaying.detail.contains("Previewing"))
+    #expect(video.startCallCount == 1 && video.clearCallCount == 0 && controller.startCount == 0)
 }

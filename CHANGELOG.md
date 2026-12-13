@@ -3,6 +3,7 @@
 ## Unreleased
 - The main window now says what is playing and where, offers one main button (Set Wallpaper, Apply, Pause or Resume) and a button to move the wallpaper between the Desktop and the Lock Screen only. Choosing another wallpaper while one plays replaces it with Apply, without Remove first. Performance and Remove (now with a confirmation) are under “⋯”.
 - Apply also replaces a playing wallpaper with one of another kind (a video, a terminal animation or a Wallpaper Engine project) or with another terminal program or project: AuraFlow removes the playing one and starts the new one in one step.
+- While another wallpaper is in the preview, the playing one stays in reach: pause or resume it next to Apply, or press Keep Current to put it back in the preview without applying anything. The menu bar menu offers the same.
 - The menu bar menu follows the main window: what is playing and where, Set Wallpaper, Apply, Pause or Resume, the Lock Screen Only or Desktop + Lock Screen choice, the wallpaper sources, Settings, Performance, and Remove Wallpaper…, which asks first.
 - Settings are split into General, Playback, Effects and Videos & Storage tabs, and clearing downloads asks first.
 - Terminal Wallpaper settings are split into Programs, Appearance, Behavior and Status tabs in the same style as Settings. Apply Changes appears only when there is something to apply, with Discard next to it.

@@ -74,6 +74,17 @@ struct MainControlPanelTests {
         #expect(frames[1].maxX + 8 <= frames[2].minX)
     }
 
+    @Test(arguments: [676.0, 900, 1396])
+    func previewExtrasSitAfterTheDestinationWithoutCoveringMoreOrSettings(width: Double) {
+        // Pause Current (icon) and Keep Current, while another wallpaper is in the preview.
+        let frames = MainControlRowLayout(row: .actions).frames(width: width, idealWidths: [118, 104, 20, 120, 32, 92])
+        #expect(frames.count == 6)
+        #expect(frames.allSatisfy { $0.minX >= 0 && $0.maxX <= width + 0.01 })
+        for pair in zip(frames, frames.dropFirst()) { #expect(pair.0.maxX + 8 <= pair.1.minX + 0.01) }
+        #expect(frames[2].width == 32 && frames[3].width == 120)
+        #expect(frames[4].width == 32 && frames[5].maxX == width)
+    }
+
     @Test(arguments: [22.0, 23, 24])
     func hostedGlassButtonsStayInTwoRowsAndMatchLayoutDuringResize(height: Double) async throws {
         let state = PanelState()

@@ -32,6 +32,12 @@ struct ControlPanel: View {
             MainControlRowLayout(row: .actions, height: buttonHeight) {
                 primaryButton
                 destinationButton
+                if let action = viewModel.currentPlaybackAction {
+                    currentPlaybackButton(action)
+                }
+                if viewModel.canKeepCurrentWallpaper {
+                    keepCurrentButton
+                }
                 moreMenu
                 settingsButton
             }
@@ -98,6 +104,28 @@ struct ControlPanel: View {
                                      id: "destination", help: destination.help,
                                      enabled: viewModel.canPerformMainSecondaryAction) {
             viewModel.performMainSecondaryAction()
+        }
+    }
+
+    /// Pauses or resumes the playing wallpaper while Apply waits for the
+    /// one in the preview.
+    private func currentPlaybackButton(_ action: MainPanelPrimaryAction) -> some View {
+        let pausing = action == .pause
+        return MainPanelActionButton(pausing ? "Pause Current" : "Resume Current",
+                                     icon: pausing ? "pause.fill" : "play.fill", id: "currentPlayback",
+                                     help: pausing ? "Pause the wallpaper that is playing now"
+                                         : "Resume the wallpaper that is playing now",
+                                     enabled: viewModel.canToggleCurrentPlayback, iconOnly: true) {
+            viewModel.toggleCurrentPlayback()
+        }
+    }
+
+    private var keepCurrentButton: some View {
+        MainPanelActionButton(compactTitles ? "Keep" : "Keep Current", icon: "arrow.uturn.backward",
+                              id: "keepCurrent",
+                              help: "Leave the playing wallpaper as it is and close the preview of the other one",
+                              accessibilityTitle: "Keep Current") {
+            viewModel.keepCurrentWallpaper()
         }
     }
 

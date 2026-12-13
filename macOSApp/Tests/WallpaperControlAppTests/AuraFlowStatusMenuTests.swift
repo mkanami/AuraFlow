@@ -45,7 +45,7 @@ struct AuraFlowStatusMenuTests {
         open(statusMenu)
         #expect(recorder.stateReads == 1 && recorder.opened == 1)
         let menu = statusMenu.menu
-        #expect(menu.items.filter { $0.representedObject != nil }.map(\.title) == Self.actionTitles)
+        #expect(menu.items.filter { $0.representedObject != nil && !$0.isHidden }.map(\.title) == Self.actionTitles)
         // First what plays and where, then the actions.
         let header = menu.items[0]
         #expect(header.title.hasPrefix("Sakura") && !header.isEnabled)
@@ -61,9 +61,15 @@ struct AuraFlowStatusMenuTests {
         recorder.state.destinationTitle = "Lock Screen Only"
         recorder.state.canChangeDestination = true
         recorder.state.canRemove = true
+        recorder.state.currentPlaybackTitle = "Resume Current Wallpaper"
+        recorder.state.canToggleCurrentPlayback = true
+        recorder.state.canKeepCurrent = true
         #expect(recorder.stateReads == 1)
         open(statusMenu)
         #expect(recorder.stateReads == 2)
+        // The playing wallpaper stays in reach while another one is in the preview.
+        #expect(Array(menu.items.filter { $0.representedObject != nil && !$0.isHidden }.map(\.title).prefix(4))
+                == ["Apply", "Lock Screen Only", "Resume Current Wallpaper", "Keep Current Wallpaper"])
         #expect(menu.items[0].attributedTitle?.string.hasPrefix("Ocean\nDesktop + Lock Screen") == true)
         #expect(enabled("Apply") == true && enabled("Lock Screen Only") == true && enabled("Remove Wallpaper…") == true)
         #expect(!menu.autoenablesItems)
@@ -116,7 +122,7 @@ struct AuraFlowStatusMenuTests {
         open(statusMenu)
 
         recorder.now += 0.1
-        for action in [AuraFlowStatusMenuAction.primary, .destination, .catalog, .downloaded, .terminal,
+        for action in [AuraFlowStatusMenuAction.primary, .destination, .currentPlayback, .keepCurrent, .catalog, .downloaded, .terminal,
                        .chooseVideo, .settings, .performance, .remove] {
             statusMenu.choose(action)
         }
@@ -142,7 +148,7 @@ struct AuraFlowStatusMenuTests {
             _ = (item.target as? NSObject)?.perform(item.action, with: item)
         }
         for item in statusMenu.menu.items where item.representedObject != nil { click(item) }
-        #expect(recorder.performed == [.primary, .destination, .catalog, .downloaded, .terminal, .chooseVideo,
+        #expect(recorder.performed == [.primary, .destination, .currentPlayback, .keepCurrent, .catalog, .downloaded, .terminal, .chooseVideo,
                                        .openWindow, .settings, .performance, .remove, .quit])
     }
 

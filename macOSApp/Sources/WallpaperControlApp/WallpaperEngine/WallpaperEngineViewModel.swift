@@ -290,6 +290,14 @@ final class WallpaperEngineViewModel: ObservableObject {
         if project.type == .video { videoPreview?(project) }
         else { selection.selectWeb(project.id); reloadValues() }
     }
+    /// Puts the running project back in the preview without the "Use Start"
+    /// hint: it is already applied.
+    func previewRunningProject() {
+        refreshRuntime()
+        guard let project = runningProject else { return }
+        error = nil; message = nil
+        selection.selectWeb(project.id); reloadValues()
+    }
     private func reloadValues() {
         values = selectedProject.map { library.values(for: $0) } ?? [:]
         objectWillChange.send()

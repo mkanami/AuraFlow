@@ -32,7 +32,7 @@ extension EnvironmentValues {
 }
 
 /// Two stable rows below the status line.
-/// - actions: main action, destination | more menu, Settings
+/// - actions: main action, destination, optional extras | more menu, Settings
 /// - sources: optional label, then four equal source buttons
 struct MainControlRowLayout: Layout {
     enum Row { case actions, sources }
@@ -57,16 +57,28 @@ struct MainControlRowLayout: Layout {
         let spacing = Self.spacing
         switch row {
         case .actions:
-            guard idealWidths.count == 4 else { return [] }
-            let settingsWidth = max(idealWidths[3], 96)
+            guard idealWidths.count >= 4 else { return [] }
+            let count = idealWidths.count
+            let settingsWidth = max(idealWidths[count - 1], 96)
             let trailing = Self.moreButtonWidth + spacing + settingsWidth
-            let leadingSpace = max(0, width - trailing - spacing * 2)
+            // Extras (shown while another wallpaper is in the preview) keep
+            // their own width, at least an icon button's, after the destination.
+            let extras = idealWidths[2..<(count - 2)].map { max($0, Self.moreButtonWidth) }
+            let extrasSpace = extras.reduce(0) { $0 + $1 + spacing }
+            let leadingSpace = max(0, width - trailing - spacing * 2 - extrasSpace)
             // The two leading actions share one comfortable width.
             let preferred = max(140, idealWidths[0], idealWidths[1])
             let actionWidth = min(preferred, max(0, (leadingSpace - spacing) / 2))
-            return [
+            var frames = [
                 CGRect(x: 0, y: 0, width: actionWidth, height: height),
                 CGRect(x: actionWidth + spacing, y: 0, width: actionWidth, height: height),
+            ]
+            var x = (actionWidth + spacing) * 2
+            for extra in extras {
+                frames.append(CGRect(x: x, y: 0, width: extra, height: height))
+                x += extra + spacing
+            }
+            return frames + [
                 CGRect(x: width - trailing, y: 0, width: Self.moreButtonWidth, height: height),
                 CGRect(x: width - settingsWidth, y: 0, width: settingsWidth, height: height),
             ]
