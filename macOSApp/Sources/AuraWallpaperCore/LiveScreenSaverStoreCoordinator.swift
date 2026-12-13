@@ -129,7 +129,10 @@ public final class LiveScreenSaverStoreCoordinator {
             // WallpaperAgent may rewrite Index.plist while exiting. Build the
             // new Idle choice from the *post-exit* store, not the stale copy.
             let original = try readStore()
-            guard let (updated, journal) = try activationPlan(from: original, journal: existingJournal, includeDesktop: includeDesktop) else {
+            guard let (updated, journal) = try activationPlan(
+                from: original, journal: existingJournal, includeDesktop: includeDesktop,
+                repairsStrayDesktop: !routeRecovery.hasLockSessionPromotion
+            ) else {
                 // The desired route is already present. The deliberate stop /
                 // start above is still required to refresh WallpaperAgent.
                 return
@@ -180,7 +183,8 @@ public final class LiveScreenSaverStoreCoordinator {
     private func activationPlan(
         from original: Data,
         journal: Journal?,
-        includeDesktop: Bool
+        includeDesktop: Bool,
+        repairsStrayDesktop: Bool = false
     ) throws -> (Data, Journal)? {
         var root = try dictionary(original)
         var saved = journal?.routes ?? []
@@ -193,6 +197,11 @@ public final class LiveScreenSaverStoreCoordinator {
                 return result
             }
             let savedIndex = saved.firstIndex(where: { $0.path == path })
+            if !includeDesktop, repairsStrayDesktop,
+               let desktop = strayDesktop(result, saved: savedIndex.map { saved[$0] }) {
+                result["Desktop"] = desktop
+                changed = true
+            }
             if isSelected(result["Idle"]), result["Linked"] == nil,
                !includeDesktop || isSelected(result["Desktop"]) {
                 if includeDesktop, savedIndex.map({ sharedOriginalIsRestorable(saved[$0]) }) != true {
@@ -248,6 +257,17 @@ public final class LiveScreenSaverStoreCoordinator {
         }
         guard !missingOriginalWallpaper else { throw StoreError.missingOriginalWallpaper }
         return changed ? (try encodedPlist(root), Journal(routes: saved)) : nil
+    }
+
+    /// The user's Desktop descriptor for a route whose Desktop still shows
+    /// the saver although this runtime never owned it: WallpaperAgent's exit
+    /// flush can write back a lock-session promotion after unlock restored
+    /// the Desktop. The exact saved descriptor comes back, never a guess.
+    private func strayDesktop(_ route: [String: Any], saved: SavedRoute?) -> Any? {
+        guard route["Linked"] == nil, isSelected(route["Desktop"]), let saved, saved.sharedDesktop != true,
+              let data = saved.desktop ?? saved.linked, let desktop = propertyList(data),
+              WallpaperDesktopSupport.isUserWallpaperMode(desktop) else { return nil }
+        return desktop
     }
 
     private func sharedOriginalIsRestorable(_ route: SavedRoute) -> Bool {
@@ -306,7 +326,12 @@ public final class LiveScreenSaverStoreCoordinator {
                 changed = true
                 return result
             }
-            guard ownsIdle else { return container }
+            // Removing the runtime also takes a stray saver off the Desktop.
+            if ownsDesktop, let desktop = strayDesktop(result, saved: journal.routes.first(where: { $0.path == path })) {
+                result["Desktop"] = desktop
+                changed = true
+            }
+            guard ownsIdle else { return result }
             if preferCurrentDesktop, let desktop = result["Desktop"], WallpaperDesktopSupport.isUserWallpaperMode(desktop) {
                 result["Idle"] = desktop
                 result["Type"] = "individual"

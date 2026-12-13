@@ -28,6 +28,8 @@ public final class ScreenSaverRouteRecovery {
     }
     private var suspensionURL: URL { journalURL.appendingPathExtension("suspended") }
     private var lockSessionURL: URL { journalURL.appendingPathExtension("lock-session") }
+    /// The saver is on the Desktop for a confirmed lock and comes off on unlock.
+    public var hasLockSessionPromotion: Bool { FileManager.default.fileExists(atPath: lockSessionURL.path) }
     private let storeURL: URL
     private let journalURL: URL
     private let saverURL: URL

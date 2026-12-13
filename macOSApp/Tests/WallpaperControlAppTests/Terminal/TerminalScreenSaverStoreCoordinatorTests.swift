@@ -393,3 +393,49 @@ private final class TerminalSaverStoreFixture {
     #expect(try Data(contentsOf: fixture.storeURL) == original)
     #expect(fixture.stopCount == 0)
 }
+
+/// After unlock, WallpaperAgent's exit flush can write its cached lock-session
+/// Desktop (the saver) back over the restored Desktop. The Terminal runtime
+/// never owned the Desktop: activating or removing it puts back the user's
+/// exact Desktop, unless a lock is still in progress.
+@Test func terminalSaverTakesALeftoverLockSessionSaverOffTheDesktop() throws {
+    let fixture = try TerminalSaverStoreFixture()
+    defer { fixture.cleanup() }
+    let desktop = try fixture.mode(provider: "com.apple.wallpaper.choice.sequoia", config: ["values": [:]])
+    let oldIdle = try fixture.mode(provider: WallpaperPlatformConstants.aerialProviderID)
+    try fixture.save(["AllSpacesAndDisplays": ["Type": "individual", "Desktop": desktop, "Idle": oldIdle]])
+    let coordinator = fixture.coordinator()
+    try coordinator.activate()
+
+    func leaveSaverOnDesktop() throws {
+        var store = try fixture.load()
+        var all = store["AllSpacesAndDisplays"] as! [String: Any]
+        all["Desktop"] = all["Idle"]
+        store["AllSpacesAndDisplays"] = all
+        try fixture.save(store)
+    }
+    func desktopNow() throws -> NSDictionary? {
+        (try fixture.load()["AllSpacesAndDisplays"] as? [String: Any])?["Desktop"] as? NSDictionary
+    }
+
+    // During a lock the promotion stays.
+    try leaveSaverOnDesktop()
+    let lockSession = fixture.journalURL.appendingPathExtension("lock-session")
+    try Data("[]".utf8).write(to: lockSession)
+    try coordinator.activate()
+    #expect(fixture.provider(try desktopNow()) == WallpaperPlatformConstants.screenSaverProviderID)
+    try FileManager.default.removeItem(at: lockSession)
+
+    // Unlocked: the next activation puts the user's Desktop back, Idle stays ours.
+    try coordinator.activate()
+    #expect(try desktopNow()?.isEqual(desktop) == true)
+    let all = try fixture.load()["AllSpacesAndDisplays"] as! [String: Any]
+    #expect(fixture.provider(all["Idle"]) == WallpaperPlatformConstants.screenSaverProviderID)
+
+    // Removal does the same.
+    try leaveSaverOnDesktop()
+    try coordinator.restoreIfOwned()
+    #expect(try desktopNow()?.isEqual(desktop) == true)
+    let restored = try fixture.load()["AllSpacesAndDisplays"] as! [String: Any]
+    #expect(fixture.provider(restored["Idle"]) == WallpaperPlatformConstants.aerialProviderID)
+}
