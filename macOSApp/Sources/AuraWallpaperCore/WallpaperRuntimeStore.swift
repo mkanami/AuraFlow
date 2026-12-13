@@ -264,6 +264,36 @@ public final class WallpaperRuntimeStore {
         try? FileManager.default.removeItem(at: lockScreenOnlySourceURL)
     }
 
+    public func loadLockScreenOwner() -> LockScreenOwner? {
+        (try? fileStore.readJSON(LockScreenOwnerRecord.self, from: fileStore.lockScreenOwnerURL))?.owner
+    }
+
+    public func saveLockScreenOwner(_ owner: LockScreenOwner?) throws {
+        guard let owner else {
+            try? FileManager.default.removeItem(at: fileStore.lockScreenOwnerURL)
+            return
+        }
+        try ensureDirectories()
+        try fileStore.writeJSON(LockScreenOwnerRecord(owner: owner), to: fileStore.lockScreenOwnerURL)
+    }
+
+    /// Whether the video runtime may present on the Lock Screen: the user's
+    /// choice, unless the Terminal runtime owns the Lock Screen.
+    public func videoPresentsOnLockScreen(_ config: ControlConfig) -> Bool {
+        config.show_on_lock_screen != false && loadLockScreenOwner() != .terminal
+    }
+
+    /// The configuration the video agent plays: while the Terminal runtime
+    /// owns the Lock Screen, the agent behaves as if Lock Screen playback
+    /// were off (no rearm, repair, freeze or presentation there). The saved
+    /// preference is unchanged.
+    public func agentConfig(_ config: ControlConfig) -> ControlConfig {
+        guard !videoPresentsOnLockScreen(config), config.show_on_lock_screen != false else { return config }
+        var config = config
+        config.show_on_lock_screen = false
+        return config
+    }
+
     /// The Lock Screen plays this video while the Desktop agent plays
     /// `config.video_path`: two places, one agent, one pause.
     public func loadDesktopLockScreenSource() -> URL? {

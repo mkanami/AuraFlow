@@ -37,6 +37,10 @@ public final class RuntimeFileStore {
     public var lockScreenOnlySourceURL: URL {
         appSupportURL.appendingPathComponent("lock_screen_only_source.json")
     }
+    /// Which runtime presents on the Lock Screen when two run at once.
+    public var lockScreenOwnerURL: URL {
+        appSupportURL.appendingPathComponent("lock_screen_owner.json")
+    }
     /// The Lock Screen's own video while the Desktop agent plays another one.
     public var desktopLockScreenSourceURL: URL {
         appSupportURL.appendingPathComponent("lock_screen_source.json")

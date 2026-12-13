@@ -897,10 +897,57 @@ func applyReplacesAPlayingTerminalAnimationWithAVideoAndKeepsLockScreenOnly() as
     model.performMainSecondaryAction()
     try await settleCrossKind(model, terminal) { model.isLockScreenOnlyActive }
 
-    #expect(!terminal.status.running, "The terminal wallpaper is removed first")
-    #expect(video.lockCallCount == 1 && video.startCallCount == 0)
-    #expect(model.isLockScreenOnlyActive)
-    #expect(model.mainSecondaryDestination == .desktopAndLockScreen)
+    // The terminal animation keeps the Desktop; the video takes the Lock Screen.
+    #expect(terminal.status.running && controller.startCount == 1)
+    #expect(video.lockCallCount == 1 && video.startCallCount == 0 && video.clearCallCount == 0)
+    #expect(model.desktopWallpaperKind == .terminal && model.lockScreenOnlyKind == .video)
+    #expect(model.nowPlaying.detail.hasPrefix("Terminal · Desktop · Lock Screen: “cross-kind”"))
+    #expect(!model.isPreviewingReplacement && model.mainPrimaryAction == .pause)
+
+    // One Pause covers both runtimes.
+    #expect(model.canTogglePlayback)
+    model.togglePlayback()
+    try await settleCrossKind(model, terminal) { terminal.status.paused && model.isPlaybackPaused }
+    #expect(terminal.status.paused && video.stopCallCount == 1)
+    #expect(model.mainPrimaryAction == .resume && model.nowPlaying.detail.hasSuffix("Paused"))
+    model.togglePlayback()
+    try await settleCrossKind(model, terminal) { !terminal.status.paused && !model.isPlaybackPaused }
+    #expect(video.resumeCallCount == 1)
+
+    // Desktop + Lock Screen puts one wallpaper on both again.
+    #expect(model.mainSecondaryDestination == .desktopAndLockScreen && model.canPerformMainSecondaryAction)
+    model.performMainSecondaryAction()
+    try await settleCrossKind(model, terminal) { video.startCallCount == 1 }
+    #expect(!terminal.status.running && video.clearCallCount == 1)
+    #expect(model.lockScreenOnlyKind == nil && model.desktopWallpaperKind == .video)
+}
+
+@Test @MainActor
+func aTerminalAnimationGoesToTheLockScreenBesideADesktopVideo() async throws {
+    let (model, video, terminal, controller, selection, videoURL, cleanup) = try crossKindFixture("video-desktop-terminal-lock")
+    defer { cleanup() }
+
+    model.selectLocalVideoForPreview(videoURL)
+    model.performMainPrimaryAction()
+    try await settleCrossKind(model, terminal) { model.isRunning }
+
+    selection.selectTerminal(.init(command: .init(executable: "/usr/bin/printf", arguments: ["terminal wallpaper"])))
+    #expect(model.mainSecondaryDestination == .lockScreenOnly && model.placesPreviewBesideDesktop)
+    #expect(model.canPerformMainSecondaryAction)
+    model.performMainSecondaryAction()
+    try await settleCrossKind(model, terminal) { terminal.status.running }
+
+    // The Desktop video leaves the Lock Screen and keeps playing.
+    #expect(video.releaseLockScreenCallCount == 1 && video.clearCallCount == 0)
+    #expect(model.isRunning && controller.startCount == 1)
+    #expect(controller.currentStatus.config.behavior.lockScreenOnly)
+    #expect(model.desktopWallpaperKind == .video && model.lockScreenOnlyKind == .terminal)
+    #expect(model.nowPlaying.detail.hasPrefix("Desktop · Lock Screen: “"))
+
+    // Remove removes both.
+    model.clearWallpaper()
+    try await settleCrossKind(model, terminal) { !terminal.status.running && !model.isRunning }
+    #expect(!terminal.status.running && video.clearCallCount == 1)
 }
 
 @Test @MainActor

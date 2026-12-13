@@ -5,6 +5,7 @@ import os
 import Testing
 @testable import AuraWallpaperCore
 @testable import WallpaperControlApp
+import AuraTerminalWallpaperCore
 
 private struct NativeRuntimeFixture {
     let root: URL
@@ -3026,4 +3027,77 @@ func lockScreenReadinessFailuresNameTheCauseAndTheNextStep(reason: String, cause
     #expect(NativeWallpaperController.sharedLockScreenFailureIsFinal("lock-screen-rearm-failed: x"))
     #expect(!NativeWallpaperController.sharedLockScreenFailureIsFinal("native-lock-bridge-ready"))
     #expect(!NativeWallpaperController.sharedLockScreenFailureIsFinal("desktop-store-restoration-failed: x"))
+}
+
+@Test func aDesktopVideoLeavesTheLockScreenToATerminalAndTakesItBack() async throws {
+    let fixture = try NativeRuntimeFixture("lock-release-terminal")
+    defer { fixture.cleanup() }
+    let installer = RecordingLockScreenSaverInstaller()
+    let controller = try NativeWallpaperController(
+        store: fixture.store, helperURL: fixture.helperURL, lockScreenSaverInstaller: installer
+    )
+    let lockVideo = fixture.root.appendingPathComponent("lock-only.mp4")
+    try FileManager.default.copyItem(at: fixture.videoURL, to: lockVideo)
+    let started = try await controller.start(videoURL: fixture.videoURL, speed: nil)
+    let desktopPID = try #require(started.pid)
+    _ = try await controller.installLockScreenOnly(videoURL: lockVideo)
+
+    let released = try await controller.releaseLockScreenToTerminal()
+    // The Desktop video keeps playing; the terminal now owns the Lock Screen
+    // and the agent no longer presents there.
+    #expect(released.running && released.pid == desktopPID && fixture.store.processIsAlive(pid: desktopPID))
+    #expect(fixture.store.loadLockScreenOwner() == .terminal)
+    #expect(fixture.store.loadDesktopLockScreenSource() == nil && released.lock_screen_source == nil)
+    #expect(installer.preservingUninstallCallCount == 1)
+    #expect(fixture.store.loadCommand()?.action == .update)
+    let agentConfig = fixture.store.agentConfig(fixture.store.loadConfig())
+    #expect(agentConfig.show_on_lock_screen == false)
+    // The user's own Lock Screen preference is unchanged.
+    #expect(fixture.store.loadConfig().show_on_lock_screen != false)
+
+    _ = try await controller.reclaimLockScreen()
+    #expect(fixture.store.loadLockScreenOwner() == nil)
+    #expect(installer.installedVideoURL == fixture.videoURL)
+}
+
+@Test func aLockScreenVideoBesideATerminalDesktopTakesTheTerminalOffTheLockScreen() async throws {
+    let fixture = try NativeRuntimeFixture("lock-beside-terminal")
+    defer { fixture.cleanup() }
+    var terminalLock: [Bool] = []
+    let controller = try NativeWallpaperController(
+        store: fixture.store, helperURL: fixture.helperURL,
+        lockScreenSaverInstaller: RecordingLockScreenSaverInstaller(),
+        terminalRuntimeIsRunning: { true },
+        terminalLockScreenToggle: { terminalLock.append($0) }
+    )
+    let status = try await controller.installLockScreenOnly(videoURL: fixture.videoURL)
+    #expect(status.lock_screen_only == true)
+    #expect(terminalLock == [false])
+    #expect(fixture.store.loadLockScreenOwner() == .video)
+    let terminalStore = TerminalWallpaperRuntimeStore(
+        appSupportURL: fixture.store.appSupportURL.appendingPathComponent("terminal-wallpaper"))
+    #expect(terminalStore.lockScreenOwner == "video" && !terminalStore.lockScreenPlaybackEnabled)
+
+    // Remove gives the Lock Screen back to the terminal on the Desktop.
+    _ = try await controller.clearWallpaper()
+    #expect(terminalLock == [false, true])
+    #expect(fixture.store.loadLockScreenOwner() == nil)
+}
+
+@Test func aFailedLockScreenVideoBesideATerminalGivesTheTerminalTheLockScreenBack() async throws {
+    let fixture = try NativeRuntimeFixture("lock-beside-terminal-fail")
+    defer { fixture.cleanup() }
+    var terminalLock: [Bool] = []
+    let controller = try NativeWallpaperController(
+        store: fixture.store, helperURL: fixture.helperURL,
+        lockScreenSaverInstaller: RecordingLockScreenSaverInstaller(),
+        terminalRuntimeIsRunning: { true },
+        terminalLockScreenToggle: { terminalLock.append($0) }
+    )
+    let missing = fixture.root.appendingPathComponent("missing.mp4")
+    await #expect(throws: (any Error).self) {
+        _ = try await controller.installLockScreenOnly(videoURL: missing)
+    }
+    #expect(fixture.store.loadLockScreenOwner() == nil)
+    #expect(terminalLock.isEmpty || terminalLock == [false, true])
 }

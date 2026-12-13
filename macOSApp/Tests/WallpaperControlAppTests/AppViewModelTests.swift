@@ -2677,6 +2677,8 @@ final class MockNativeWallpaperController: WallpaperControlling, @unchecked Send
     var statusAfterSyncVideoURL: URL?
     var setVideoStatusOverride: ControlStatus?
     var lockCallCount = 0
+    var releaseLockScreenCallCount = 0
+    var reclaimLockScreenCallCount = 0
     var statusLockScreenSource: URL?
     var lockDelay: TimeInterval = 0
     var prepareLockScreenMediaCallCount = 0
@@ -2767,6 +2769,17 @@ final class MockNativeWallpaperController: WallpaperControlling, @unchecked Send
             paused: false,
             health: statusHealth
         )
+    }
+
+    func releaseLockScreenToTerminal() async throws -> ControlStatus {
+        releaseLockScreenCallCount += 1
+        statusLockScreenSource = nil
+        return statusPayload(running: statusRunning, paused: statusPaused, health: statusHealth)
+    }
+
+    func reclaimLockScreen() async throws -> ControlStatus {
+        reclaimLockScreenCallCount += 1
+        return statusPayload(running: statusRunning, paused: statusPaused, health: statusHealth)
     }
 
     func prepareLockScreenMedia(videoURL: URL) async throws {
@@ -3360,4 +3373,40 @@ private final class MenuIdleTerminal: TerminalWallpaperControlling, @unchecked S
     viewModel.keepCurrentWallpaper()
     #expect(viewModel.currentVideoURL?.standardizedFileURL == first.standardizedFileURL)
     #expect(!viewModel.isPreviewingReplacement && viewModel.mainPrimaryAction == .pause)
+}
+
+@MainActor
+@Test func aVideoGoesToTheLockScreenBesideAWallpaperEngineDesktop() async throws {
+    let (viewModel, controller, first, _, cleanup) = mainPanelModel("web-desktop-video-lock")
+    defer { cleanup() }
+    let web = viewModel.wallpaperEngine
+    var webRunning = true
+    web.runtimeIsActive = { webRunning }
+    web.runningProjectReader = { nil }
+    web.removeWallpaper = { webRunning = false }
+    web.refreshRuntime()
+    #expect(viewModel.desktopWallpaperKind == .web && viewModel.lockScreenOnlyKind == nil)
+
+    viewModel.selectLocalVideoForPreview(first)
+    #expect(viewModel.mainSecondaryDestination == .lockScreenOnly && viewModel.placesPreviewBesideDesktop)
+    #expect(viewModel.canPerformMainSecondaryAction)
+    viewModel.performMainSecondaryAction()
+    await waitForLifecycle(viewModel) { viewModel.isLockScreenOnlyActive }
+
+    // The Web wallpaper keeps the Desktop.
+    #expect(controller.lockCallCount == 1 && controller.startCallCount == 0 && webRunning)
+    #expect(viewModel.desktopWallpaperKind == .web && viewModel.lockScreenOnlyKind == .video)
+    #expect(viewModel.nowPlaying.detail.hasPrefix("Wallpaper Engine · Desktop · Lock Screen: “"))
+    #expect(!viewModel.isPreviewingReplacement && viewModel.mainPrimaryAction == .pause)
+
+    // Pause covers what can pause: the Lock Screen video.
+    #expect(viewModel.canTogglePlayback)
+    viewModel.togglePlayback()
+    await waitForLifecycle(viewModel) { viewModel.isPlaybackPaused }
+    #expect(controller.stopCallCount == 1 && webRunning)
+
+    // Remove removes both.
+    viewModel.clearWallpaper()
+    await waitForLifecycle(viewModel) { controller.clearCallCount == 1 && !web.runtimeActive }
+    #expect(!webRunning && controller.clearCallCount == 1)
 }

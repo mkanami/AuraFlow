@@ -454,7 +454,7 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
         self.lockScreenPlatformExecutor = LockScreenPlatformExecutor(
             platformBox: platformBox
         )
-        self.config = store.loadConfig()
+        self.config = Self.applyingLockScreenOwner(store.loadConfig(), store: store)
         self.lockScreenState = LockScreenStateMachine(
             isEnabled: self.config.show_on_lock_screen ?? false
         )
@@ -490,7 +490,7 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
         let previousCommand = store.loadCommand()
         lastCommandID = previousCommand?.id
         lastCommandOperationID = previousCommand?.operationID
-        config = store.loadConfig()
+        config = Self.applyingLockScreenOwner(store.loadConfig(), store: store)
         guard lockScreenOnlyMode || (!config.video_path.isEmpty && FileManager.default.fileExists(atPath: config.video_path)) else {
             terminationHealthReason = "missing-video"
             isTerminating = true
@@ -1444,7 +1444,7 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
         let blendWasEnabled = config.blend_interpolation == true
         let lockScreenWasEnabled = config.show_on_lock_screen == true
         if let newConfig = command.config {
-            config = store.normalized(newConfig)
+            config = Self.applyingLockScreenOwner(store.normalized(newConfig), store: store)
             publishRearmGuardState()
         }
         let wallpaperReloaded =
@@ -3057,6 +3057,10 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
             wallpaperRevision: wallpaperRevision,
             videoPath: effectiveLockScreenVideoURL()?.path ?? ""
         )
+    }
+
+    static func applyingLockScreenOwner(_ config: ControlConfig, store: WallpaperRuntimeStore) -> ControlConfig {
+        store.agentConfig(config)
     }
 
     private func effectiveLockScreenVideoURL() -> URL? {

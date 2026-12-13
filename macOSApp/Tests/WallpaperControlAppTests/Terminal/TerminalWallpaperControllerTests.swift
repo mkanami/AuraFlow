@@ -625,3 +625,66 @@ func terminalDeferredUpgradeWaitsForOwnedStartupHealth(invalid: String) throws {
     #expect(fixture.store.loadPID() == replacement && coordinator.activations == completedActivations)
     #expect(fixture.store.loadConfig().command.arguments == ["same source"])
 }
+
+@Test func terminalLockOnlyStartsBesideADesktopVideoThatLeftTheLockScreen() throws {
+    let fixture = try TerminalControllerFixture("lock-only-beside-video")
+    defer { fixture.cleanup() }
+    let app = WallpaperRuntimeStore(appSupportURL: fixture.root,
+        launchAgentURL: fixture.root.appendingPathComponent("LaunchAgents/video.plist"))
+    var shared = app.loadConfig()
+    shared.show_on_lock_screen = true
+    shared.login_wallpaper_runtime = .video
+    try app.saveConfig(shared)
+    let coordinator = MockTerminalLockScreenCoordinator()
+    let controller = try NativeTerminalWallpaperController(store: fixture.store, helperURL: fixture.helperURL,
+        videoRuntimeIsRunning: { true }, lockScreenVideoIsActive: { false }, lockScreenCoordinator: coordinator,
+        lockScreenFrameReadinessWaiter: { _, _ in true })
+    let config = TerminalWallpaperConfig(command: .init(executable: "/bin/echo", arguments: ["hello"]),
+        behavior: .init(lockScreenOnly: true))
+
+    // The Desktop video still owns the Lock Screen: refused.
+    #expect(throws: TerminalWallpaperControllerError.videoWallpaperAlreadyRunning) {
+        _ = try controller.startLockScreenOnly(config: config)
+    }
+    // A Desktop terminal animation is refused either way.
+    try app.saveLockScreenOwner(.terminal)
+    #expect(throws: TerminalWallpaperControllerError.videoWallpaperAlreadyRunning) {
+        _ = try controller.start(config: TerminalWallpaperConfig(command: .init(executable: "/bin/echo")))
+    }
+
+    let status = try controller.startLockScreenOnly(config: config)
+    #expect(status.running && status.config.behavior.lockScreenOnly)
+    #expect(coordinator.activations == 1)
+    // Launch at Login stays with the Desktop video.
+    #expect(app.loadConfig().login_wallpaper_runtime == .video)
+    #expect(fixture.store.lockScreenPlaybackEnabled)
+
+    // Removing the terminal gives the Lock Screen back to the video.
+    _ = try controller.stop()
+    #expect(app.loadLockScreenOwner() == nil)
+}
+
+@Test func terminalOnTheDesktopKeepsTheLockScreenRouteOfALockScreenVideo() throws {
+    let fixture = try TerminalControllerFixture("desktop-beside-lock-video")
+    defer { fixture.cleanup() }
+    let app = WallpaperRuntimeStore(appSupportURL: fixture.root,
+        launchAgentURL: fixture.root.appendingPathComponent("LaunchAgents/video.plist"))
+    var shared = app.loadConfig()
+    shared.show_on_lock_screen = true
+    try app.saveConfig(shared)
+    let coordinator = MockTerminalLockScreenCoordinator()
+    let controller = try NativeTerminalWallpaperController(store: fixture.store, helperURL: fixture.helperURL,
+        videoRuntimeIsRunning: { false }, lockScreenVideoIsActive: { false }, lockScreenCoordinator: coordinator,
+        lockScreenFrameReadinessWaiter: { _, _ in true })
+    _ = try controller.start(config: TerminalWallpaperConfig(command: .init(executable: "/bin/echo")))
+    #expect(fixture.store.lockScreenPlaybackEnabled)
+
+    // A video takes the Lock Screen: the terminal no longer plays there and
+    // stopping it leaves that route alone.
+    try app.saveLockScreenOwner(.video)
+    #expect(!fixture.store.lockScreenPlaybackEnabled)
+    let restorationsBefore = coordinator.restorations
+    _ = try controller.stop()
+    #expect(coordinator.restorations == restorationsBefore)
+    #expect(app.loadLockScreenOwner() == .video)
+}

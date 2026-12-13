@@ -352,10 +352,16 @@ enum WebWallpaperController {
     private static let lock = NSRecursiveLock()
     static func start(_ original: WebWallpaperConfiguration) throws {
         lock.lock(); defer { lock.unlock() }
+        let terminal = TerminalWallpaperRuntimeStore().status()
+        let lockScreenTakenByVideo = FileManager.default.fileExists(
+            atPath: WallpaperRuntimeStore.defaultAppSupportURL().appendingPathComponent("lock_screen_only_source.json").path)
+        let lockScreenTakenByTerminal = terminal.running && terminal.config.behavior.lockScreenOnly
+        // A video or terminal animation on the Lock Screen only keeps it;
+        // this wallpaper then takes the Desktop alone.
         guard !WallpaperRuntimeStore().status().running,
-              !TerminalWallpaperRuntimeStore().status().running,
-              !FileManager.default.fileExists(atPath: WallpaperRuntimeStore.defaultAppSupportURL().appendingPathComponent("lock_screen_only_source.json").path),
-              !WebWallpaperRuntime.active else { throw WallpaperEngineError.invalid("Remove the current wallpaper before starting Web wallpaper.") }
+              !terminal.running || lockScreenTakenByTerminal,
+              !WebWallpaperRuntime.active else { throw WallpaperEngineError.invalid("Remove the current Desktop wallpaper before starting Web wallpaper.") }
+        let ownsLockScreen = !lockScreenTakenByVideo && !lockScreenTakenByTerminal
         let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/AuraWebWallpaperAgent")
         guard FileManager.default.isExecutableFile(atPath: helper.path) else { throw WallpaperEngineError.invalid("The Web wallpaper helper is not bundled.") }
         var config = original; config.generation = UUID().uuidString
@@ -375,7 +381,7 @@ enum WebWallpaperController {
                 Thread.sleep(forTimeInterval: 0.1)
             }
             guard ready else { throw WallpaperEngineError.invalid("Web wallpaper did not produce its first Lock Screen frame.") }
-            try LockScreenSaverInstaller().activateForWeb()
+            if ownsLockScreen { try LockScreenSaverInstaller().activateForWeb() }
             try Data(config.generation.utf8).write(to: WebWallpaperRuntime.url("route-active"), options: .atomic)
         } catch {
             // Restore behind the helper's window; see `remove()`.

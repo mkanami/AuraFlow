@@ -247,6 +247,11 @@ protocol WallpaperControlling: AnyObject, Sendable {
     func clearWallpaper() async throws -> ControlStatus
     func setVideo(_ url: URL) async throws -> ControlStatus
     func installLockScreenOnly(videoURL: URL) async throws -> ControlStatus
+    /// Leaves the Lock Screen to the Terminal runtime while the Desktop video
+    /// keeps playing.
+    func releaseLockScreenToTerminal() async throws -> ControlStatus
+    /// Takes the Lock Screen back once the Terminal runtime left it.
+    func reclaimLockScreen() async throws -> ControlStatus
     func prepareLockScreenMedia(videoURL: URL) async throws
     func prepareLockScreenMedia(
         videoURL: URL,
@@ -281,6 +286,14 @@ extension WallpaperControlling {
 }
 
 extension WallpaperControlling {
+    func releaseLockScreenToTerminal() async throws -> ControlStatus {
+        throw NativeWallpaperControllerError.unavailable("Lock Screen hand-over is unavailable.")
+    }
+
+    func reclaimLockScreen() async throws -> ControlStatus {
+        try status()
+    }
+
     func installLockScreenOnly(videoURL: URL) async throws -> ControlStatus {
         throw NativeWallpaperControllerError.unavailable(
             "Lock Screen-only wallpaper is unavailable."
@@ -1133,6 +1146,7 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
             store.clearLockScreenOnlySource()
             // Start plays one wallpaper on the Desktop and the Lock Screen.
             store.clearDesktopLockScreenSource()
+            if !terminalRuntimeIsRunning() { try? store.saveLockScreenOwner(nil) }
 
             // Launch the Desktop route before preparing/installing the Lock
             // Screen asset. Preparing a newly downloaded video can take many
@@ -1413,14 +1427,27 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         store.clearLockScreenOnlySource()
         store.clearDesktopLockScreenSource()
         store.markLockScreenOnlyAgent(false)
+        let terminalKeepsDesktop = terminalRuntimeIsRunning()
+        if store.loadLockScreenOwner() != nil {
+            try? store.saveLockScreenOwner(nil)
+            // The terminal animation on the Desktop plays on the Lock Screen
+            // again, as the user's Lock Screen choice says.
+            if terminalKeepsDesktop, currentConfig.show_on_lock_screen != false {
+                do { try terminalLockScreenToggle(true) } catch {
+                    lockScreenLifecycleLogger.error(
+                        "Terminal did not take the Lock Screen back: \(error.localizedDescription, privacy: .public)"
+                    )
+                }
+            }
+        }
         // Remove clears the selected media, not the user's Lock Screen
         // preference. Keep an explicit true/false choice intact so opening
         // Settings after Remove does not silently invert the toggle.
         _ = try updateConfig { config in
             config.video_path = ""
-            config.login_wallpaper_runtime = .removed
+            config.login_wallpaper_runtime = terminalKeepsDesktop ? .terminal : .removed
         }
-        try autostartManager.selectRuntime(.removed)
+        try autostartManager.selectRuntime(terminalKeepsDesktop ? .terminal : .removed)
         if !removingLockScreenOnly, restoreStatus != .failed {
             store.removeManagedFallback()
         }
@@ -1447,6 +1474,44 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
             try send(.reload, config: config)
         }
         return store.status()
+    }
+
+    func releaseLockScreenToTerminal() async throws -> ControlStatus {
+        try await asyncLifecycleGate.acquire()
+        defer { Task { await asyncLifecycleGate.release() } }
+        guard daemonProcessManager.isRunning, !store.isLockScreenOnlyMode() else {
+            throw NativeWallpaperControllerError.unavailable(
+                "There is no Desktop video wallpaper to keep. Choose Set Wallpaper for the terminal animation instead."
+            )
+        }
+        let previousOwner = store.loadLockScreenOwner()
+        let previousSource = store.loadDesktopLockScreenSource()
+        let config = store.loadConfig()
+        do {
+            // Persist the owner first: the agent and pending callbacks read
+            // it before they touch the Lock Screen again.
+            try store.saveLockScreenOwner(.terminal)
+            try send(.update, config: config)
+            store.clearDesktopLockScreenSource()
+            try await lockScreenPlatform.uninstallLockScreenOnlyPreservingCurrentDesktopAsync()
+        } catch {
+            try? store.saveLockScreenOwner(previousOwner)
+            store.restoreDesktopLockScreenSource(previousSource)
+            try? send(.update, config: config)
+            throw error
+        }
+        lockScreenLifecycleLogger.notice("Lock Screen left to the Terminal runtime; Desktop video keeps playing")
+        return store.status()
+    }
+
+    func reclaimLockScreen() async throws -> ControlStatus {
+        if store.loadLockScreenOwner() == .terminal { try store.saveLockScreenOwner(nil) }
+        guard daemonProcessManager.isRunning, !store.isLockScreenOnlyMode(),
+              store.loadConfig().show_on_lock_screen != false
+        else {
+            return store.status()
+        }
+        return try await setShowOnLockScreen(true)
     }
 
     func installLockScreenOnly(videoURL: URL) async throws -> ControlStatus {
@@ -1477,6 +1542,34 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
            URL(fileURLWithPath: desktopConfig.video_path).standardizedFileURL != normalizedURL {
             return try await installLockScreenBesideDesktop(videoURL: normalizedURL, desktopConfig: desktopConfig)
         }
+        // A terminal animation on the Desktop keeps playing and leaves the
+        // Lock Screen to this video.
+        let terminalKeepsDesktop = terminalRuntimeIsRunning()
+        let previousOwner = store.loadLockScreenOwner()
+        if terminalKeepsDesktop {
+            try store.saveLockScreenOwner(.video)
+            do {
+                try terminalLockScreenToggle(false)
+            } catch {
+                try? store.saveLockScreenOwner(previousOwner)
+                throw error
+            }
+        }
+        do {
+            return try await installLockScreenOnlyRoute(
+                videoURL: normalizedURL,
+                keepsLoginRuntime: terminalKeepsDesktop
+            )
+        } catch {
+            if terminalKeepsDesktop {
+                try? store.saveLockScreenOwner(previousOwner)
+                try? terminalLockScreenToggle(true)
+            }
+            throw error
+        }
+    }
+
+    private func installLockScreenOnlyRoute(videoURL normalizedURL: URL, keepsLoginRuntime: Bool) async throws -> ControlStatus {
         let requestedSecureLockScreen =
             lockScreenPlatform.capabilities.supportsSecureLockScreen
         let platformName = lockScreenPlatform.capabilities.platformName
@@ -1572,7 +1665,9 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         // background; blocking the Lock button here made a successful install
         // look frozen for 6–8 seconds and duplicated the provider's own
         // bounded health check.
-        try autostartManager.selectRuntime(.video)
+        // Launch at Login follows the Desktop: a terminal animation there
+        // keeps its own selection.
+        if !keepsLoginRuntime { try autostartManager.selectRuntime(.video) }
         return store.status()
     }
 
@@ -1593,6 +1688,8 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         nextConfig.show_on_lock_screen = true
         lockScreenLifecycleLogger.notice("Lock Screen video set beside the Desktop wallpaper")
         do {
+            // The Desktop video's runtime takes the Lock Screen (again).
+            if store.loadLockScreenOwner() == .terminal { try store.saveLockScreenOwner(nil) }
             try store.saveDesktopLockScreenSource(videoURL)
             try store.saveConfig(nextConfig)
             // The still frame belongs to the Desktop's recovery path; keep it.
@@ -2783,7 +2880,10 @@ final class AppViewModel: ObservableObject {
     }
 
     var isPlaybackPausedForControls: Bool {
-        terminalIsActive?() == true ? terminalScaleModel?.status.paused == true : isPlaybackPaused
+        // The Desktop's runtime speaks for both places.
+        let terminalSpeaks = terminalIsActive?() == true
+            && (!hasInstalledWallpaperSessionForControls || !terminalPlaysOnLockScreenOnly)
+        return terminalSpeaks ? terminalScaleModel?.status.paused == true : isPlaybackPaused
     }
 
     var playbackButtonTitle: String {
@@ -2893,10 +2993,147 @@ final class AppViewModel: ObservableObject {
 
     /// Which runtime plays a wallpaper now, if any.
     private var installedWallpaperKind: WallpaperPreviewKind? {
+        desktopWallpaperKind ?? lockScreenOnlyKind
+    }
+
+    private var terminalPlaysOnLockScreenOnly: Bool {
+        terminalScaleModel?.status.config.behavior.lockScreenOnly == true
+    }
+
+    /// The runtime that plays on the Desktop, if any.
+    var desktopWallpaperKind: WallpaperPreviewKind? {
         if wallpaperEngine.runtimeActive { return .web }
-        if terminalIsActive?() == true { return .terminal }
-        if hasInstalledWallpaperSessionForControls { return .video }
+        if terminalIsActive?() == true, !terminalPlaysOnLockScreenOnly { return .terminal }
+        if hasInstalledWallpaperSessionForControls, !isLockScreenOnlyActive { return .video }
         return nil
+    }
+
+    /// A runtime that plays only on the Lock Screen, alone or beside another
+    /// runtime's Desktop wallpaper. A video beside a Desktop video is the
+    /// same runtime; see `separateLockScreenVideoURL`.
+    var lockScreenOnlyKind: WallpaperPreviewKind? {
+        if terminalIsActive?() == true, terminalPlaysOnLockScreenOnly { return .terminal }
+        if isLockScreenOnlyActive { return .video }
+        return nil
+    }
+
+    /// Two runtimes play at once: one on the Desktop, another on the Lock Screen.
+    var playsTwoRuntimes: Bool {
+        desktopWallpaperKind != nil && lockScreenOnlyKind != nil
+    }
+
+    private var previewKind: WallpaperPreviewKind { previewSelectionStore?.kind ?? .video }
+
+    /// The preview already plays on the Lock Screen.
+    private var previewPlaysOnLockScreen: Bool {
+        switch previewKind {
+        case .video:
+            guard let url = selectedVideoURL?.standardizedFileURL else { return false }
+            return url == lockScreenOnlyVideoURL || url == separateLockScreenVideoURL
+        case .terminal:
+            guard lockScreenOnlyKind == .terminal,
+                  let running = terminalScaleModel?.status.config.command,
+                  let previewed = previewSelectionStore?.terminalConfiguration?.command else { return false }
+            return running.executable == previewed.executable && running.arguments == previewed.arguments
+        case .web:
+            return false
+        }
+    }
+
+    /// Lock Screen Only puts the preview on the Lock Screen while another
+    /// runtime keeps the Desktop. A video beside a Desktop video is handled
+    /// by the video runtime itself.
+    var placesPreviewBesideDesktop: Bool {
+        guard let desktop = desktopWallpaperKind, previewSupportsLockScreenOnly(),
+              !previewPlaysOnLockScreen else { return false }
+        switch previewKind {
+        case .video: return desktop != .video && selectedVideoURL != nil
+        case .terminal:
+            return desktop != .terminal && terminalScaleModel != nil
+                && previewSelectionStore?.terminalConfiguration != nil
+        case .web: return false
+        }
+    }
+
+    private var canPlaceBesideDesktop: Bool {
+        placesPreviewBesideDesktop && !isReplacingWallpaper && isIdleForReplacement && isControllerAvailable
+    }
+
+    /// Frees the Lock Screen of another runtime if needed, then starts the
+    /// preview there; the Desktop wallpaper keeps playing.
+    func placeOnLockScreenBesideDesktop() {
+        guard canPlaceBesideDesktop, let desktop = desktopWallpaperKind else { return }
+        let target = previewKind
+        isReplacingWallpaper = true
+        replacementTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.replacementTask = nil }
+            @MainActor func waitUntilIdle(_ condition: @MainActor () -> Bool) async -> Bool {
+                await Task.yield()
+                for _ in 0..<600 {
+                    if condition(), self.isIdleForReplacement { return true }
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+                return false
+            }
+            // Another runtime on the Lock Screen leaves it first.
+            if let lock = self.lockScreenOnlyKind, lock != target || lock == .terminal {
+                if lock == .terminal { self.terminalRemoveAction?() } else { self.lifecycleViewModel.clearWallpaper() }
+                guard await waitUntilIdle({ self.lockScreenOnlyKind == nil }) else {
+                    self.isReplacingWallpaper = false
+                    self.alertMessage = "Could not switch the Lock Screen wallpaper: the one playing there did not stop. Choose Remove Wallpaper… under ⋯, then try again."
+                    return
+                }
+            }
+            guard self.previewKind == target else { self.isReplacingWallpaper = false; return }
+            switch target {
+            case .video:
+                self.isReplacingWallpaper = false
+                self.lifecycleViewModel.applyLockScreenOnly(selectedVideoURL: self.selectedVideoURL, replacing: true)
+            case .terminal:
+                if desktop == .video, let controller = self.controller {
+                    do {
+                        let status = try await Task.detached(priority: .userInitiated) {
+                            try await controller.releaseLockScreenToTerminal()
+                        }.value
+                        self.apply(status: status)
+                    } catch {
+                        self.isReplacingWallpaper = false
+                        self.alertMessage = "The Desktop video could not leave the Lock Screen: \(UserFacingErrorMessage.describe(error))"
+                        return
+                    }
+                }
+                self.isReplacingWallpaper = false
+                self.terminalScaleModel?.startLockScreenOnly { [weak self] succeeded in
+                    guard let self else { return }
+                    if succeeded {
+                        self.showOnLockScreenEnabled = true
+                        self.showSuccessBanner("Terminal Wallpaper plays on the Lock Screen; the Desktop keeps its wallpaper.")
+                    } else {
+                        self.alertMessage = self.terminalScaleModel?.errorMessage
+                        if desktop == .video { self.reclaimLockScreenForDesktopVideo() }
+                    }
+                }
+            case .web:
+                self.isReplacingWallpaper = false
+            }
+        }
+    }
+
+    /// A Desktop video takes the Lock Screen back after a terminal animation
+    /// left it.
+    func reclaimLockScreenForDesktopVideo() {
+        guard let controller, desktopWallpaperKind == .video else { return }
+        Task { @MainActor [weak self] in
+            do {
+                let status = try await Task.detached(priority: .userInitiated) {
+                    try await controller.reclaimLockScreen()
+                }.value
+                self?.apply(status: status)
+            } catch {
+                self?.statusMessage = "The Desktop video did not take the Lock Screen back: \(UserFacingErrorMessage.describe(error)). Turn Play on Lock Screen off and on in Settings."
+            }
+        }
     }
 
     /// The preview shows a wallpaper that the playing one's runtime cannot
@@ -2904,7 +3141,7 @@ final class AppViewModel: ObservableObject {
     /// terminal program or Web project. Apply removes the playing wallpaper,
     /// then starts the preview.
     var isPreviewingReplacementThroughRemove: Bool {
-        guard let installed = installedWallpaperKind else { return false }
+        guard let installed = installedWallpaperKind, !previewPlaysOnLockScreen else { return false }
         switch previewSelectionStore?.kind ?? .video {
         case .video:
             return installed != .video && selectedVideoURL != nil
@@ -2950,6 +3187,17 @@ final class AppViewModel: ObservableObject {
     /// then starts the preview where the user asked for it.
     func replaceThroughRemove(lockScreenOnly: Bool) {
         guard canReplaceThroughRemove else { return }
+        removeEverythingThenStartPreview(lockScreenOnly: lockScreenOnly)
+    }
+
+    /// Desktop + Lock Screen while two runtimes play: the preview replaces
+    /// both and plays on both places.
+    func replaceAllRuntimesWithPreview() {
+        guard playsTwoRuntimes, !isReplacingWallpaper, canClearWallpaper, isIdleForReplacement else { return }
+        removeEverythingThenStartPreview(lockScreenOnly: false)
+    }
+
+    private func removeEverythingThenStartPreview(lockScreenOnly: Bool) {
         let target = previewSelectionStore?.kind ?? .video
         isReplacingWallpaper = true
         clearWallpaper()
@@ -3017,6 +3265,11 @@ final class AppViewModel: ObservableObject {
     /// The other place the wallpaper can play: Lock Screen only, or back on
     /// the Desktop with the Lock Screen.
     var mainSecondaryDestination: MainPanelDestination {
+        if playsTwoRuntimes {
+            // Another wallpaper can go to the Lock Screen beside the Desktop's;
+            // otherwise the way back is one wallpaper on both.
+            return isPreviewingReplacement || placesPreviewBesideDesktop ? .lockScreenOnly : .desktopAndLockScreen
+        }
         if isLockScreenOnlyActive { return .desktopAndLockScreen }
         // With its own Lock Screen video, the way back is one wallpaper on
         // both; another preview can still go to the Lock Screen only.
@@ -3025,6 +3278,13 @@ final class AppViewModel: ObservableObject {
     }
 
     var canPerformMainSecondaryAction: Bool {
+        if mainSecondaryDestination == .lockScreenOnly, placesPreviewBesideDesktop {
+            return canPlaceBesideDesktop
+        }
+        if mainSecondaryDestination == .desktopAndLockScreen, playsTwoRuntimes {
+            // One wallpaper on both places again: replace both runtimes.
+            return !isReplacingWallpaper && canClearWallpaper && isIdleForReplacement
+        }
         if isPreviewingReplacementThroughRemove {
             return canReplaceThroughRemove
                 && (mainSecondaryDestination == .desktopAndLockScreen || previewSupportsLockScreenOnly())
@@ -3034,6 +3294,14 @@ final class AppViewModel: ObservableObject {
 
     func performMainSecondaryAction() {
         guard canPerformMainSecondaryAction else { return }
+        if mainSecondaryDestination == .lockScreenOnly, placesPreviewBesideDesktop {
+            placeOnLockScreenBesideDesktop()
+            return
+        }
+        if mainSecondaryDestination == .desktopAndLockScreen, playsTwoRuntimes {
+            replaceAllRuntimesWithPreview()
+            return
+        }
         if isPreviewingReplacementThroughRemove {
             replaceThroughRemove(lockScreenOnly: mainSecondaryDestination == .lockScreenOnly)
             return
@@ -3133,6 +3401,22 @@ final class AppViewModel: ObservableObject {
                 ? wallpaperDisplayTitle(for: activeWallpaperURLForControls) : previewDisplayTitle
             return NowPlayingSummary(title: title, detail: detail, phase: .working)
         }
+        if let desktop = desktopWallpaperKind, let lock = lockScreenOnlyKind {
+            let terminalTitle = TerminalPreviewAppearanceModel.title(for: terminalScaleModel?.status.config.command)
+                ?? "Terminal wallpaper"
+            let title: String
+            let place: String
+            switch desktop {
+            case .web: title = wallpaperEngine.runningProject?.title ?? "Wallpaper Engine"; place = "Wallpaper Engine · Desktop"
+            case .terminal: title = terminalTitle; place = "Terminal · Desktop"
+            case .video: title = wallpaperDisplayTitle(for: appliedVideoURL); place = "Desktop"
+            }
+            let lockTitle = lock == .terminal ? terminalTitle : wallpaperDisplayTitle(for: lockScreenOnlyVideoURL)
+            let paused = isPlaybackPausedForControls && canTogglePlayback
+            return NowPlayingSummary(title: title,
+                                     detail: "\(place) · Lock Screen: “\(lockTitle)” · " + (paused ? "Paused" : "Playing") + replacementNote,
+                                     phase: paused ? .paused : .playing)
+        }
         if wallpaperEngine.runtimeActive {
             return NowPlayingSummary(title: wallpaperEngine.runningProject?.title ?? "Wallpaper Engine",
                                      detail: "Wallpaper Engine · Desktop · Playing" + replacementNote, phase: .playing)
@@ -3188,12 +3472,16 @@ final class AppViewModel: ObservableObject {
                 || lifecycleViewModel.pendingIntentName == "lock")
     }
 
+    /// One Pause covers every runtime that plays; a Web wallpaper has none.
     var canTogglePlayback: Bool {
-        if wallpaperEngine.runtimeActive { return false }
-        if terminalIsActive?() == true {
-            return terminalScaleModel?.status.running == true && terminalScaleModel?.isBusy == false
-                && !isBusy && !isLifecycleBusy
+        let terminalPlays = terminalIsActive?() == true
+        let videoPlays = hasInstalledWallpaperSessionForControls
+        if terminalPlays {
+            guard terminalScaleModel?.status.running == true, terminalScaleModel?.isBusy == false,
+                  !isBusy, !isLifecycleBusy else { return false }
+            if !videoPlays { return true }
         }
+        guard videoPlays || !wallpaperEngine.runtimeActive else { return false }
         guard isControllerAvailable,
               !isBusy,
               !lifecycleViewModel.hasActiveOrPendingLifecycleOperation,
@@ -3439,8 +3727,15 @@ final class AppViewModel: ObservableObject {
         wallpaperEngine.videoPreview = { [weak self] project in
             self?.selectVideoForPreview(project.entryURL, summary: "Wallpaper Engine video is in preview. Use Start to apply.", posterURL: project.previewURL, posterTitle: project.title)
         }
-        wallpaperEngine.videoActive = { [weak self] in self?.hasInstalledWallpaperSessionForControls == true }
-        wallpaperEngine.terminalActive = { [weak self] in self?.terminalIsActive?() == true || TerminalWallpaperRuntimeStore().status().running }
+        // A video or terminal animation on the Lock Screen only leaves the
+        // Desktop to a Web wallpaper.
+        wallpaperEngine.videoActive = { [weak self] in self?.desktopWallpaperKind == .video }
+        wallpaperEngine.terminalActive = { [weak self] in
+            guard let self else { return false }
+            if self.terminalScaleModel != nil { return self.desktopWallpaperKind == .terminal }
+            let terminal = TerminalWallpaperRuntimeStore().status()
+            return terminal.running && !terminal.config.behavior.lockScreenOnly
+        }
         wallpaperEngine.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &featureViewModelCancellables)
         optimizationHardwareAV1DecodeAvailable = optimizer.supportsHardwareAV1Decode()
         applyOptimizationSettings(optimizationStore.load())
@@ -4476,7 +4771,12 @@ final class AppViewModel: ObservableObject {
 
     func togglePlayback() {
         guard canTogglePlayback else { return }
-        if terminalIsActive?() == true { terminalScaleModel?.togglePlayback(); return }
+        // Both places follow the one the controls show.
+        let pausing = !isPlaybackPausedForControls
+        if terminalIsActive?() == true, (terminalScaleModel?.status.paused == true) != pausing {
+            terminalScaleModel?.togglePlayback()
+        }
+        guard hasInstalledWallpaperSessionForControls, isPlaybackPaused != pausing else { return }
         if isPlaybackPaused {
             lifecycleViewModel.resume()
         } else {
@@ -4512,8 +4812,13 @@ final class AppViewModel: ObservableObject {
     }
 
     func clearWallpaper() {
-        if wallpaperEngine.runtimeActive { wallpaperEngine.remove(); return }
-        if terminalIsActive?() == true { terminalRemoveAction?(); return }
+        // Two runtimes can play at once (Desktop and Lock Screen); Remove
+        // removes both.
+        let videoInstalled = hasInstalledWallpaperSessionForControls
+        var removedOther = false
+        if wallpaperEngine.runtimeActive { wallpaperEngine.remove(); removedOther = true }
+        if terminalIsActive?() == true { terminalRemoveAction?(); removedOther = true }
+        if removedOther, !videoInstalled { return }
         // Preview selection starts a best-effort native Aerial cache warm-up
         // in the background. Remove must cancel that conversion first;
         // otherwise its installer mutation lock can make the button wait for

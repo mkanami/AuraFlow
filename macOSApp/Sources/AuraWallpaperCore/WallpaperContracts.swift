@@ -79,6 +79,21 @@ public enum WallpaperMediaKind: String, Codable, Equatable, Sendable {
     public var isStaticImage: Bool { self == .image }
 }
 
+/// The runtime that presents on the Lock Screen while another one keeps the
+/// Desktop. No record means whichever runtime plays also owns the Lock
+/// Screen, as when only one runs. The Terminal runtime reads the same file.
+public enum LockScreenOwner: String, Codable, Equatable, Sendable {
+    case video
+    case terminal
+
+    public static let fileName = "lock_screen_owner.json"
+}
+
+public struct LockScreenOwnerRecord: Codable, Equatable, Sendable {
+    public var owner: LockScreenOwner
+    public init(owner: LockScreenOwner) { self.owner = owner }
+}
+
 public struct ControlStatus: Codable, Equatable, Sendable {
     public var contract_version: Int?
     public var running: Bool

@@ -95,11 +95,33 @@ public final class TerminalWallpaperRuntimeStore: Sendable {
     // Both runtimes use the application's checkbox. Keep this outside the
     // terminal command config so an old saved preset cannot re-enable Lock.
     public var lockScreenPlaybackEnabled: Bool {
+        // The video runtime owns the Lock Screen while it plays there beside
+        // this one's Desktop.
+        guard lockScreenOwner != "video" else { return false }
         let url = appSupportURL.deletingLastPathComponent().appendingPathComponent("config.json")
         guard let data = try? Data(contentsOf: url),
               let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return true }
         return config["show_on_lock_screen"] as? Bool ?? true
+    }
+
+    /// "video", "terminal" or nil; shared with the video runtime.
+    public var lockScreenOwner: String? {
+        let url = appSupportURL.deletingLastPathComponent().appendingPathComponent("lock_screen_owner.json")
+        guard let data = try? Data(contentsOf: url),
+              let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        return record["owner"] as? String
+    }
+
+    public func setLockScreenOwner(_ owner: String?) throws {
+        let url = appSupportURL.deletingLastPathComponent().appendingPathComponent("lock_screen_owner.json")
+        guard let owner else {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: ["owner": owner]).write(to: url, options: .atomic)
     }
 
     public func ensureDirectories() throws {
