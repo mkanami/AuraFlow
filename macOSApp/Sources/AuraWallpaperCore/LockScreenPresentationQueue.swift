@@ -13,6 +13,9 @@ public final class LockScreenPresentationQueue<Surface> {
     }
 
     public private(set) var surface: Surface?
+    /// Whether the committed surface is the locked or the idle one; nil
+    /// before the first commit.
+    public private(set) var appliedLocked: Bool?
     public var onApplied: ((Request) -> Void)?
     public var onFailure: ((Request, Error) -> Void)?
     private let prepare: @MainActor (Request, Surface?) async throws -> Surface
@@ -22,6 +25,10 @@ public final class LockScreenPresentationQueue<Surface> {
     private var pending: Request?
     private var task: Task<Void, Never>?
     private var workerID: UInt64 = 0
+    /// The newest request, and whether it failed: an idle request that is
+    /// in flight or committed needs no second one.
+    private var latestLocked: Bool?
+    private var latestFailed = false
 
     public init(prepare: @escaping @MainActor (Request, Surface?) async throws -> Surface) {
         self.prepare = prepare
@@ -31,6 +38,8 @@ public final class LockScreenPresentationQueue<Surface> {
     public func request(locked: Bool, reloadRoute: Bool = false) -> UInt64 {
         if reloadRoute { routeRevision &+= 1 }
         generation &+= 1
+        latestLocked = locked
+        latestFailed = false
         pending = Request(id: generation, locked: locked, routeRevision: routeRevision,
                           reloadRoute: reloadRoute || preparedRouteRevision != routeRevision)
         guard task == nil else { return generation }
@@ -45,17 +54,31 @@ public final class LockScreenPresentationQueue<Surface> {
                     guard !Task.isCancelled, self.workerID == worker else { return }
                     guard self.isCurrent(request.id) else { continue }
                     self.surface = next
+                    self.appliedLocked = request.locked
                     self.preparedRouteRevision = request.routeRevision
                     self.onApplied?(request)
                 } catch {
                     guard !Task.isCancelled, self.workerID == worker else { return }
                     guard self.isCurrent(request.id) else { continue }
+                    self.latestFailed = true
                     self.onFailure?(request, error)
                 }
             }
             if self.workerID == worker { self.task = nil }
         }
         return generation
+    }
+
+    /// Requests the idle (unlocked) surface unless the newest request
+    /// already is an idle one that is in flight or committed. Unlock and the agent's
+    /// periodic health check both ask for it; taking a new system assertion
+    /// every time made WallpaperAgent re-present the wallpaper every two
+    /// seconds. Returns whether a request was made.
+    @discardableResult
+    public func requestUnlockedIfNeeded() -> Bool {
+        if latestLocked == false, !latestFailed { return false }
+        request(locked: false)
+        return true
     }
 
     public func isCurrent(_ requestID: UInt64) -> Bool { generation == requestID }
@@ -67,6 +90,9 @@ public final class LockScreenPresentationQueue<Surface> {
         task = nil
         pending = nil
         surface = nil
+        appliedLocked = nil
+        latestLocked = nil
+        latestFailed = false
         preparedRouteRevision = routeRevision
     }
 }

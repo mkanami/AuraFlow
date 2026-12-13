@@ -264,6 +264,40 @@ public final class WallpaperRuntimeStore {
         try? FileManager.default.removeItem(at: lockScreenOnlySourceURL)
     }
 
+    /// The Lock Screen plays this video while the Desktop agent plays
+    /// `config.video_path`: two places, one agent, one pause.
+    public func loadDesktopLockScreenSource() -> URL? {
+        guard let source = try? fileStore.readJSON(
+            LockScreenOnlySource.self,
+            from: fileStore.desktopLockScreenSourceURL
+        ) else {
+            return nil
+        }
+        let path = source.path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: path).standardizedFileURL
+    }
+
+    public func saveDesktopLockScreenSource(_ url: URL) throws {
+        try ensureDirectories()
+        try fileStore.writeJSON(
+            LockScreenOnlySource(path: url.standardizedFileURL.path),
+            to: fileStore.desktopLockScreenSourceURL
+        )
+    }
+
+    public func clearDesktopLockScreenSource() {
+        try? FileManager.default.removeItem(at: fileStore.desktopLockScreenSourceURL)
+    }
+
+    public func restoreDesktopLockScreenSource(_ url: URL?) {
+        guard let url else {
+            clearDesktopLockScreenSource()
+            return
+        }
+        try? saveDesktopLockScreenSource(url)
+    }
+
     public func restoreLockScreenOnlySource(_ url: URL?) {
         guard let url else {
             clearLockScreenOnlySource()
@@ -359,6 +393,11 @@ public final class WallpaperRuntimeStore {
            FileManager.default.fileExists(atPath: lockScreenOnlySource.path) {
             return VideoFrameBlendCache(appSupportURL: appSupportURL)
                 .playbackURL(for: lockScreenOnlySource, enabled: config.blend_interpolation == true)
+        }
+        if let desktopLockScreenSource = loadDesktopLockScreenSource(),
+           FileManager.default.fileExists(atPath: desktopLockScreenSource.path) {
+            return VideoFrameBlendCache(appSupportURL: appSupportURL)
+                .playbackURL(for: desktopLockScreenSource, enabled: config.blend_interpolation == true)
         }
         let path = config.video_path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !path.isEmpty else { return nil }
@@ -482,6 +521,9 @@ public final class WallpaperRuntimeStore {
             wallpaper: wallpaper,
             health: health,
             lock_screen_only: lockScreenOnly,
+            lock_screen_source: lockScreenOnly
+                ? loadLockScreenOnlySource()?.path
+                : loadDesktopLockScreenSource()?.path,
             autostart_plist_exists: launchAgent.plistExists,
             autostart_service_loaded: launchAgent.serviceLoaded,
             autostart_service_running: launchAgent.serviceRunning

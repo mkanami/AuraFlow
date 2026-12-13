@@ -731,6 +731,72 @@ func runtimeNativeBridgeCancellationKeepsSecureRoute(reason: String) throws {
     #expect(fixture.store.loadLaunchAgentExecutableURL() == legacyHelperURL)
 }
 
+@Test func lockScreenOnlyWithAnotherVideoKeepsTheDesktopAgentPlaying() async throws {
+    let fixture = try NativeRuntimeFixture("lock-beside-desktop")
+    defer { fixture.cleanup() }
+    let installer = RecordingLockScreenSaverInstaller()
+    let controller = try NativeWallpaperController(
+        store: fixture.store,
+        helperURL: fixture.helperURL,
+        lockScreenSaverInstaller: installer
+    )
+    let lockVideo = fixture.root.appendingPathComponent("lock-only.mp4")
+    try FileManager.default.copyItem(at: fixture.videoURL, to: lockVideo)
+
+    let started = try await controller.start(videoURL: fixture.videoURL, speed: nil)
+    let desktopPID = try #require(started.pid)
+
+    let status = try await controller.installLockScreenOnly(videoURL: lockVideo)
+
+    // The Desktop keeps playing its video in the same agent.
+    #expect(status.running && status.lock_screen_only == false)
+    #expect(status.pid == desktopPID && fixture.store.processIsAlive(pid: desktopPID))
+    #expect(!fixture.store.isLockScreenOnlyAgent() && fixture.store.loadLockScreenOnlySource() == nil)
+    #expect(fixture.store.loadConfig().video_path == fixture.videoURL.path)
+    // The Lock Screen gets its own video through the shared route: no
+    // promotion is needed when the Mac locks.
+    #expect(status.lock_screen_source == lockVideo.standardizedFileURL.path)
+    #expect(fixture.store.effectiveLockScreenSourceURL(for: fixture.store.loadConfig()) == lockVideo.standardizedFileURL)
+    #expect(installer.installedVideoURL == lockVideo.standardizedFileURL)
+    #expect(installer.installedLockScreenOnlyVideoURL == nil)
+    #expect(fixture.store.loadCommand()?.action == .rearmLockScreen)
+
+    // Pausing pauses both places; the Lock Screen keeps its own video.
+    _ = try controller.stop()
+    #expect(fixture.store.isPaused())
+    #expect(fixture.store.effectiveLockScreenSourceURL(for: fixture.store.loadConfig()) == lockVideo.standardizedFileURL)
+    _ = try controller.resume()
+
+    // Start plays one wallpaper on both places again.
+    let restarted = try await controller.start(videoURL: fixture.videoURL, speed: nil)
+    #expect(restarted.lock_screen_source == nil && fixture.store.loadDesktopLockScreenSource() == nil)
+    #expect(installer.installedVideoURL == fixture.videoURL)
+}
+
+@Test func lockScreenOnlyWithTheDesktopVideoMovesItAndClearsASeparateLockVideo() async throws {
+    let fixture = try NativeRuntimeFixture("lock-move-desktop")
+    defer { fixture.cleanup() }
+    let installer = RecordingLockScreenSaverInstaller()
+    let controller = try NativeWallpaperController(
+        store: fixture.store,
+        helperURL: fixture.helperURL,
+        lockScreenSaverInstaller: installer
+    )
+    let lockVideo = fixture.root.appendingPathComponent("lock-only.mp4")
+    try FileManager.default.copyItem(at: fixture.videoURL, to: lockVideo)
+    _ = try await controller.start(videoURL: fixture.videoURL, speed: nil)
+    _ = try await controller.installLockScreenOnly(videoURL: lockVideo)
+    #expect(fixture.store.loadDesktopLockScreenSource() != nil)
+
+    // The Desktop's own video goes to the Lock Screen only, as before.
+    let status = try await controller.installLockScreenOnly(videoURL: fixture.videoURL)
+    #expect(status.lock_screen_only == true && !status.running)
+    #expect(fixture.store.isLockScreenOnlyAgent())
+    #expect(fixture.store.loadDesktopLockScreenSource() == nil)
+    // The status names what the Lock Screen plays.
+    #expect(status.lock_screen_source == fixture.videoURL.standardizedFileURL.path)
+}
+
 @Test func nativeStartWritesConfigAndLaunchesMockHelper() async throws {
     let fixture = try NativeRuntimeFixture("start")
     defer { fixture.cleanup() }

@@ -2677,6 +2677,7 @@ final class MockNativeWallpaperController: WallpaperControlling, @unchecked Send
     var statusAfterSyncVideoURL: URL?
     var setVideoStatusOverride: ControlStatus?
     var lockCallCount = 0
+    var statusLockScreenSource: URL?
     var lockDelay: TimeInterval = 0
     var prepareLockScreenMediaCallCount = 0
     var prepareLockScreenMediaCancellationCount = 0
@@ -2700,6 +2701,7 @@ final class MockNativeWallpaperController: WallpaperControlling, @unchecked Send
         statusRunning = true
         statusPaused = false
         statusLockScreenOnly = false
+        statusLockScreenSource = nil
         statusShowOnLockScreen = true
         statusHealth = nil
         return statusPayload(running: true, paused: false, health: nil)
@@ -2732,6 +2734,7 @@ final class MockNativeWallpaperController: WallpaperControlling, @unchecked Send
         lastConfiguredVideoURL = nil
         statusHealth = nil
         statusLockScreenOnly = false
+        statusLockScreenSource = nil
         return statusPayload(running: false, paused: false, health: nil)
     }
 
@@ -2740,6 +2743,15 @@ final class MockNativeWallpaperController: WallpaperControlling, @unchecked Send
         if lockDelay > 0 {
             Thread.sleep(forTimeInterval: lockDelay)
         }
+        // As the native controller: another video while the Desktop plays
+        // goes to the Lock Screen beside it.
+        if statusRunning || statusPaused == true, !statusLockScreenOnly,
+           let desktop = configuredVideoURL, desktop.standardizedFileURL != videoURL.standardizedFileURL {
+            statusLockScreenSource = videoURL.standardizedFileURL
+            statusShowOnLockScreen = true
+            return statusPayload(running: statusRunning, paused: statusPaused, health: statusHealth)
+        }
+        statusLockScreenSource = videoURL.standardizedFileURL
         statusRunning = false
         statusPaused = false
         statusLockScreenOnly = true
@@ -2858,6 +2870,7 @@ final class MockNativeWallpaperController: WallpaperControlling, @unchecked Send
             paused: paused ?? !running,
             health: health,
             lock_screen_only: statusLockScreenOnly,
+            lock_screen_source: statusLockScreenSource?.path,
             autostart_plist_exists: statusAutostartPlistExists,
             autostart_service_loaded: statusAutostartServiceLoaded,
             autostart_service_running: statusAutostartServiceRunning
@@ -3274,4 +3287,77 @@ private final class MenuIdleTerminal: TerminalWallpaperControlling, @unchecked S
     viewModel.confirmRemoveWallpaper()
     await waitForLifecycle(viewModel) { controller.clearCallCount == 1 }
     #expect(controller.clearCallCount == 1 && !viewModel.isRemoveConfirmationPresented)
+}
+
+@MainActor
+@Test func lockOnlyWithAnotherWallpaperKeepsTheDesktopAndOnePauseCoversBoth() async throws {
+    let (viewModel, controller, first, second, cleanup) = mainPanelModel("lock-beside-desktop")
+    defer { cleanup() }
+
+    viewModel.selectLocalVideoForPreview(first)
+    viewModel.performMainPrimaryAction()
+    await waitForLifecycle(viewModel) { viewModel.isRunning }
+
+    // Another wallpaper in the preview goes to the Lock Screen only.
+    viewModel.selectLocalVideoForPreview(second)
+    #expect(viewModel.mainSecondaryDestination == .lockScreenOnly && viewModel.canPerformMainSecondaryAction)
+    viewModel.performMainSecondaryAction()
+    await waitForLifecycle(viewModel) { viewModel.separateLockScreenVideoURL != nil }
+
+    #expect(controller.lockCallCount == 1 && controller.clearCallCount == 0 && controller.startCallCount == 1)
+    #expect(viewModel.isRunning && !viewModel.isLockScreenOnlyActive, "The Desktop keeps playing")
+    #expect(viewModel.separateLockScreenVideoURL == second.standardizedFileURL)
+    #expect(!viewModel.isPreviewingReplacement, "The preview already plays on the Lock Screen")
+    #expect(viewModel.mainPrimaryAction == .pause)
+    #expect(viewModel.nowPlaying.detail.contains("Lock Screen: “"))
+    #expect(viewModel.nowPlaying.detail.hasSuffix("Playing"))
+
+    // One Pause covers both places.
+    viewModel.performMainPrimaryAction()
+    await waitForLifecycle(viewModel) { viewModel.isPlaybackPaused }
+    #expect(controller.stopCallCount == 1 && viewModel.mainPrimaryAction == .resume)
+    #expect(viewModel.separateLockScreenVideoURL == second.standardizedFileURL)
+    viewModel.performMainPrimaryAction()
+    await waitForLifecycle(viewModel) { !viewModel.isPlaybackPaused }
+    #expect(controller.resumeCallCount == 1 && viewModel.isRunning)
+
+    // Desktop + Lock Screen plays the preview on both places again.
+    #expect(viewModel.mainSecondaryDestination == .desktopAndLockScreen && viewModel.canPerformMainSecondaryAction)
+    viewModel.performMainSecondaryAction()
+    await waitForLifecycle(viewModel) { controller.startCallCount == 2 }
+    #expect(viewModel.separateLockScreenVideoURL == nil)
+    #expect(controller.lastConfiguredVideoURL?.standardizedFileURL == second.standardizedFileURL)
+    #expect(viewModel.mainSecondaryDestination == .lockScreenOnly)
+}
+
+@MainActor
+@Test func lockScreenOnlyComparesThePreviewWithTheLockScreenVideoNotTheDesktopOne() async throws {
+    let (viewModel, controller, first, second, cleanup) = mainPanelModel("lock-only-preview")
+    defer { cleanup() }
+
+    // Desktop + Lock with the first, then the second on the Lock Screen only
+    // after the Desktop was removed.
+    viewModel.selectLocalVideoForPreview(first)
+    viewModel.performMainPrimaryAction()
+    await waitForLifecycle(viewModel) { viewModel.isRunning }
+    viewModel.selectLocalVideoForPreview(second)
+    viewModel.applyLockScreenOnly()
+    await waitForLifecycle(viewModel) { viewModel.separateLockScreenVideoURL != nil }
+    viewModel.selectLocalVideoForPreview(first)
+    viewModel.applyLockScreenOnly()
+    await waitForLifecycle(viewModel) { viewModel.isLockScreenOnlyActive }
+    #expect(controller.lockCallCount == 2)
+    #expect(viewModel.lockScreenOnlyVideoURL == first.standardizedFileURL)
+
+    // The Lock Screen's own wallpaper in the preview is not "another one".
+    #expect(!viewModel.isPreviewingReplacement && viewModel.mainPrimaryAction == .pause)
+    #expect(!viewModel.nowPlaying.detail.contains("Previewing"))
+    #expect(viewModel.nowPlaying.detail.hasPrefix("Lock Screen only"))
+
+    // Another one is, and Keep Current brings the Lock Screen's back.
+    viewModel.selectLocalVideoForPreview(second)
+    #expect(viewModel.isPreviewingReplacement && viewModel.mainPrimaryAction == .apply)
+    viewModel.keepCurrentWallpaper()
+    #expect(viewModel.currentVideoURL?.standardizedFileURL == first.standardizedFileURL)
+    #expect(!viewModel.isPreviewingReplacement && viewModel.mainPrimaryAction == .pause)
 }

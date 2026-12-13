@@ -91,6 +91,9 @@ public struct ControlStatus: Codable, Equatable, Sendable {
     public var wallpaper: String?
     public var health: DaemonHealth?
     public var lock_screen_only: Bool?
+    /// The Lock Screen's video when it is not `config.video_path`: the
+    /// Lock Screen-only source, or its own video beside the Desktop's.
+    public var lock_screen_source: String?
     public var autostart_plist_exists: Bool?
     public var autostart_service_loaded: Bool?
     public var autostart_service_running: Bool?
@@ -107,6 +110,7 @@ public struct ControlStatus: Codable, Equatable, Sendable {
         wallpaper: String? = nil,
         health: DaemonHealth? = nil,
         lock_screen_only: Bool? = nil,
+        lock_screen_source: String? = nil,
         autostart_plist_exists: Bool? = nil,
         autostart_service_loaded: Bool? = nil,
         autostart_service_running: Bool? = nil
@@ -122,6 +126,7 @@ public struct ControlStatus: Codable, Equatable, Sendable {
         self.wallpaper = wallpaper
         self.health = health
         self.lock_screen_only = lock_screen_only
+        self.lock_screen_source = lock_screen_source
         self.autostart_plist_exists = autostart_plist_exists
         self.autostart_service_loaded = autostart_service_loaded
         self.autostart_service_running = autostart_service_running

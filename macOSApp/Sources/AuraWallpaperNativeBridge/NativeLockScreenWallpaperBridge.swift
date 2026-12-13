@@ -470,7 +470,7 @@ final class NativeLockScreenWallpaperBridge {
         )
         window?.alphaValue = 0
         guard isReady else { return }
-        presentationQueue.request(locked: false)
+        presentationQueue.requestUnlockedIfNeeded()
     }
 
     private func cancelUnconfirmedShow() {

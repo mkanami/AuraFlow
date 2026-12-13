@@ -39,6 +39,59 @@ private final class PresentationQueueFixture {
 
 @Suite(.serialized)
 struct LockScreenPresentationQueueTests {
+    @Test @MainActor func repeatedUnlockedHealthChecksKeepTheCommittedIdleSurface() async throws {
+        let fixture = PresentationQueueFixture()
+        let queue = fixture.queue
+        defer { queue.stop() }
+        #expect(queue.requestUnlockedIfNeeded(), "The first idle surface is always requested")
+        try await fixture.waitUntil { fixture.requests.count == 1 }
+        fixture.succeed(fixture.requests[0].id)
+        try await fixture.waitUntil { fixture.applied.count == 1 }
+        #expect(queue.appliedLocked == false)
+
+        // The agent's two-second health check and repeated unlock callbacks
+        // must not take a new system assertion each time.
+        for _ in 0..<10 { #expect(!queue.requestUnlockedIfNeeded()) }
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(fixture.requests.count == 1)
+
+        // A real lock, sleep/wake or idle-saver transition commits the locked
+        // surface; the following unlock (manual or OS-initiated) restores the
+        // idle one once.
+        let locked = queue.request(locked: true)
+        try await fixture.waitUntil { fixture.requests.last?.id == locked }
+        fixture.succeed(locked)
+        try await fixture.waitUntil { fixture.applied.last == locked }
+        #expect(queue.requestUnlockedIfNeeded())
+        try await fixture.waitUntil { fixture.requests.count == 3 }
+        #expect(!queue.requestUnlockedIfNeeded(), "An unlock already in flight is not requested twice")
+        fixture.succeed(fixture.requests[2].id)
+        try await fixture.waitUntil { fixture.applied.count == 3 }
+        #expect(!queue.requestUnlockedIfNeeded())
+
+        // A delayed or missing notification can leave a lock request in
+        // flight: the unlock must still supersede it.
+        let lateLock = queue.request(locked: true)
+        try await fixture.waitUntil { fixture.requests.last?.id == lateLock }
+        #expect(queue.requestUnlockedIfNeeded())
+        fixture.succeed(lateLock)
+        try await fixture.waitUntil { fixture.requests.count == 5 }
+        fixture.succeed(fixture.requests[4].id)
+        try await fixture.waitUntil { queue.appliedLocked == false && fixture.applied.last == fixture.requests[4].id }
+
+        // A failed idle commit is retried by the next check, and a new
+        // route (a new wallpaper) always takes a fresh surface.
+        queue.request(locked: false, reloadRoute: true)
+        try await fixture.waitUntil { fixture.requests.count == 6 }
+        fixture.fail()
+        try await fixture.waitUntil { fixture.errors == 1 }
+        #expect(queue.requestUnlockedIfNeeded(), "The new route is not committed yet")
+        try await fixture.waitUntil { fixture.requests.count == 7 }
+        fixture.succeed(fixture.requests[6].id)
+        try await fixture.waitUntil { fixture.applied.last == fixture.requests[6].id }
+        #expect(!queue.requestUnlockedIfNeeded())
+    }
+
     @Test @MainActor func retainsCommittedSurfaceAcrossSlowAndFailedLidWakeRebind() async throws {
         let fixture = PresentationQueueFixture()
         let queue = fixture.queue

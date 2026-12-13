@@ -1061,6 +1061,7 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         let previousAgentWasAlive = daemonProcessManager.isRunning(pid: previousPID)
         let previousCommand = store.loadCommand()
         let previousHealth = store.loadHealth()
+        let previousDesktopLockScreenSource = store.loadDesktopLockScreenSource()
 
         // Resolve and validate the next configuration before touching the
         // running lock-only agent or any persistent runtime state. A failed
@@ -1130,6 +1131,8 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
 
             try store.saveConfig(nextConfig)
             store.clearLockScreenOnlySource()
+            // Start plays one wallpaper on the Desktop and the Lock Screen.
+            store.clearDesktopLockScreenSource()
 
             // Launch the Desktop route before preparing/installing the Lock
             // Screen asset. Preparing a newly downloaded video can take many
@@ -1190,6 +1193,7 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
                 previousCommand: previousCommand,
                 previousHealth: previousHealth
             )
+            store.restoreDesktopLockScreenSource(previousDesktopLockScreenSource)
             if !rollbackFailures.isEmpty {
                 throw NativeWallpaperControllerError.startRollbackFailed(cause: error, failures: rollbackFailures)
             }
@@ -1407,6 +1411,7 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
             store.removeHealth()
         }
         store.clearLockScreenOnlySource()
+        store.clearDesktopLockScreenSource()
         store.markLockScreenOnlyAgent(false)
         // Remove clears the selected media, not the user's Lock Screen
         // preference. Keep an explicit true/false choice intact so opening
@@ -1462,6 +1467,16 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
                 "Video file not found: \(normalizedURL.path)"
             )
         }
+        // Another video while the Desktop agent plays: the Lock Screen gets
+        // its own video and the Desktop keeps playing. The same video moves
+        // the wallpaper to the Lock Screen only, as before.
+        let desktopConfig = store.loadConfig()
+        if daemonProcessManager.isRunning,
+           !store.isLockScreenOnlyMode(),
+           !desktopConfig.video_path.isEmpty,
+           URL(fileURLWithPath: desktopConfig.video_path).standardizedFileURL != normalizedURL {
+            return try await installLockScreenBesideDesktop(videoURL: normalizedURL, desktopConfig: desktopConfig)
+        }
         let requestedSecureLockScreen =
             lockScreenPlatform.capabilities.supportsSecureLockScreen
         let platformName = lockScreenPlatform.capabilities.platformName
@@ -1502,6 +1517,8 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
             store.restoreLockScreenOnlySource(previousSource)
             throw error
         }
+        // The whole wallpaper moves to the Lock Screen: no separate video.
+        store.clearDesktopLockScreenSource()
         // The install can fall back to the screen saver, which needs no
         // dedicated agent. Decide from the route that was actually installed.
         let requiresDedicatedLockScreenAgent =
@@ -1555,6 +1572,55 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         // background; blocking the Lock button here made a successful install
         // look frozen for 6–8 seconds and duplicated the provider's own
         // bounded health check.
+        try autostartManager.selectRuntime(.video)
+        return store.status()
+    }
+
+    /// Puts `videoURL` on the Lock Screen while the Desktop agent keeps
+    /// playing its own video. The installed route stays shared, so locking
+    /// needs no route promotion: the agent covers the Desktop, and macOS
+    /// shows the Lock Screen's video. Pause and Resume act on both.
+    private func installLockScreenBesideDesktop(
+        videoURL: URL,
+        desktopConfig: ControlConfig
+    ) async throws -> ControlStatus {
+        let blendCache = VideoFrameBlendCache(appSupportURL: store.appSupportURL)
+        let blendEnabled = desktopConfig.blend_interpolation == true
+        if blendEnabled { _ = try await blendCache.prepare(videoURL) }
+        let playbackURL = blendCache.playbackURL(for: videoURL, enabled: blendEnabled)
+        let previousSource = store.loadDesktopLockScreenSource()
+        var nextConfig = desktopConfig
+        nextConfig.show_on_lock_screen = true
+        lockScreenLifecycleLogger.notice("Lock Screen video set beside the Desktop wallpaper")
+        do {
+            try store.saveDesktopLockScreenSource(videoURL)
+            try store.saveConfig(nextConfig)
+            // The still frame belongs to the Desktop's recovery path; keep it.
+            try await installLockScreenSaver(videoURL: playbackURL, ensureStillFrame: false, lockScreenOnly: false)
+            guard lockScreenPlatform.installationConfirmed else {
+                throw NativeWallpaperControllerError.unavailable(
+                    "macOS did not confirm the Lock Screen wallpaper configuration."
+                )
+            }
+        } catch {
+            store.restoreDesktopLockScreenSource(previousSource)
+            try? store.saveConfig(desktopConfig)
+            throw error
+        }
+        if lockScreenCapabilities.supportsSecureLockScreen {
+            store.markLockScreenAgentReady(false)
+            let rearmSentAt = Date()
+            try send(.rearmLockScreen, config: nextConfig)
+            if let failure = try await waitForSharedLockScreenReady(
+                operationID: nextRuntimeOperationID,
+                since: rearmSentAt,
+                retry: Self.startRetryAdvice
+            ) {
+                setLockScreenReadinessNotice(
+                    "The Desktop wallpaper keeps playing, but the new Lock Screen wallpaper is not ready: \(failure)"
+                )
+            }
+        }
         try autostartManager.selectRuntime(.video)
         return store.status()
     }
@@ -2730,7 +2796,7 @@ final class AppViewModel: ObservableObject {
 
     private var activeWallpaperURLForControls: URL? {
         if isLockScreenOnlyModeActiveForControls {
-            return selectedVideoURL ?? appliedVideoURL
+            return lockScreenOnlyVideoURL ?? selectedVideoURL ?? appliedVideoURL
         }
         return appliedVideoURL ?? selectedVideoURL
     }
@@ -2757,8 +2823,15 @@ final class AppViewModel: ObservableObject {
             // wallpaper back onto the Desktop. Never a resume in disguise.
             && (!hasInstalledWallpaperSessionForControls && !isLockScreenOnlyModeActiveForControls
                 || hasInstalledVideoSessionForControls
-                    && (isLockScreenOnlyActive && !isPlaybackPaused || isPreviewingVideoReplacement))
+                    && (isLockScreenOnlyActive && !isPlaybackPaused || isPreviewingVideoReplacement
+                        || separateLockScreenVideoURL != nil && !isPlaybackPaused))
     }
+
+    /// The Lock Screen's own video while the Desktop plays another one;
+    /// nil when one wallpaper plays on both (or only on the Lock Screen).
+    @Published private(set) var separateLockScreenVideoURL: URL?
+    /// What plays in Lock Screen-only mode, as the runtime reports it.
+    @Published private(set) var lockScreenOnlyVideoURL: URL?
 
     /// A video session that the native controller owns. Terminal and
     /// Wallpaper Engine sessions have their own runtimes and are replaced
@@ -2776,7 +2849,13 @@ final class AppViewModel: ObservableObject {
               hasInstalledVideoSessionForControls,
               let pending = pendingPreviewVideoURL?.standardizedFileURL
         else { return false }
+        // In Lock Screen-only mode the Desktop's video is not what plays.
+        if isLockScreenOnlyActive, let lockScreenOnlyVideoURL {
+            return pending != lockScreenOnlyVideoURL
+        }
+        // The Lock Screen's own video already plays there.
         return pending != appliedVideoURL?.standardizedFileURL
+            && pending != separateLockScreenVideoURL
     }
 
     var canApplyLockScreenOnly: Bool {
@@ -2938,7 +3017,11 @@ final class AppViewModel: ObservableObject {
     /// The other place the wallpaper can play: Lock Screen only, or back on
     /// the Desktop with the Lock Screen.
     var mainSecondaryDestination: MainPanelDestination {
-        isLockScreenOnlyActive ? .desktopAndLockScreen : .lockScreenOnly
+        if isLockScreenOnlyActive { return .desktopAndLockScreen }
+        // With its own Lock Screen video, the way back is one wallpaper on
+        // both; another preview can still go to the Lock Screen only.
+        if separateLockScreenVideoURL != nil, !isPreviewingReplacement { return .desktopAndLockScreen }
+        return .lockScreenOnly
     }
 
     var canPerformMainSecondaryAction: Bool {
@@ -2991,12 +3074,18 @@ final class AppViewModel: ObservableObject {
         guard canKeepCurrentWallpaper, let installed = installedWallpaperKind else { return }
         switch installed {
         case .video:
-            guard let url = (appliedVideoURL ?? activeWallpaperURLForControls)?.standardizedFileURL else { return }
+            let playing = isLockScreenOnlyActive ? lockScreenOnlyVideoURL : appliedVideoURL
+            guard let url = (playing ?? activeWallpaperURLForControls)?.standardizedFileURL else { return }
             let title = catalogViewModel.downloadedWallpapers
                 .first { $0.localURL.standardizedFileURL == url }?.title
             previewSelectionStore?.selectVideo()
             cancelPreviewPreparation()
-            previewViewModel.clearPendingVideo()
+            if url == appliedVideoURL?.standardizedFileURL {
+                previewViewModel.clearPendingVideo()
+            } else {
+                // Lock Screen-only: its video is not the Desktop's applied one.
+                previewViewModel.selectPendingVideo(url)
+            }
             previewViewModel.setPoster(url: nil, refererURL: nil,
                                        title: title ?? url.deletingPathExtension().lastPathComponent)
             if previewPlayerURL != url { configurePreview(for: url) }
@@ -3060,7 +3149,9 @@ final class AppViewModel: ObservableObject {
         if hasInstalledWallpaperSessionForControls {
             let place = isLockScreenOnlyActive
                 ? "Lock Screen only"
-                : (showOnLockScreenEnabled && lockScreenCapabilities.supportsLockScreen
+                : separateLockScreenVideoURL.map {
+                    "Desktop · Lock Screen: “\(wallpaperDisplayTitle(for: $0))”"
+                } ?? (showOnLockScreenEnabled && lockScreenCapabilities.supportsLockScreen
                     ? "Desktop + Lock Screen" : "Desktop")
             return NowPlayingSummary(title: wallpaperDisplayTitle(for: activeWallpaperURLForControls),
                                      detail: place + " · " + (isPlaybackPaused ? "Paused" : "Playing") + replacementNote,
@@ -5235,6 +5326,9 @@ final class AppViewModel: ObservableObject {
             &isLockScreenOnlyActive,
             to: lockScreenOnlyActive
         )
+        let lockScreenSource = status.lock_screen_source.map { URL(fileURLWithPath: $0).standardizedFileURL }
+        Self.setIfChanged(&separateLockScreenVideoURL, to: lockScreenOnlyActive ? nil : lockScreenSource)
+        Self.setIfChanged(&lockScreenOnlyVideoURL, to: lockScreenOnlyActive ? lockScreenSource : nil)
         Self.setIfChanged(&previewViewModel.playbackSpeed, to: status.config.playback_speed)
         if !isEditingVolume && volumeUpdateTask == nil {
             Self.setIfChanged(&wallpaperVolume, to: WallpaperAudioPolicy.normalized(status.config.volume ?? 0))
