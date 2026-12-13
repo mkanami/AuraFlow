@@ -3137,6 +3137,20 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    /// A terminal animation plays on the Desktop and another terminal program
+    /// is in the preview. One Terminal runtime plays one program, so the
+    /// preview cannot go to the Lock Screen beside it; Lock Screen Only
+    /// explains that instead of removing the Desktop animation.
+    var lockScreenOnlyNeedsSecondTerminal: Bool {
+        guard desktopWallpaperKind == .terminal, previewKind == .terminal,
+              !previewPlaysOnLockScreen, mainSecondaryDestination == .lockScreenOnly,
+              let running = terminalScaleModel?.status.config.command,
+              let previewed = previewSelectionStore?.terminalConfiguration?.command else { return false }
+        return running.executable != previewed.executable || running.arguments != previewed.arguments
+    }
+
+    static let secondTerminalUnavailableMessage = "Another Terminal animation can't play on the Lock Screen while one plays on the Desktop: AuraFlow runs one Terminal animation at a time. Apply replaces the Desktop animation with this one on the Desktop and the Lock Screen, or choose a video for the Lock Screen."
+
     private var canPlaceBesideDesktop: Bool {
         placesPreviewBesideDesktop && !isReplacingWallpaper && isIdleForReplacement && isControllerAvailable
     }
@@ -3366,6 +3380,8 @@ final class AppViewModel: ObservableObject {
     }
 
     var canPerformMainSecondaryAction: Bool {
+        // Stays clickable so that it can say why it does not apply.
+        if lockScreenOnlyNeedsSecondTerminal { return !isReplacingWallpaper && isIdleForReplacement }
         if mainSecondaryDestination == .lockScreenOnly, placesPreviewBesideDesktop {
             return canPlaceBesideDesktop
         }
@@ -3382,6 +3398,11 @@ final class AppViewModel: ObservableObject {
 
     func performMainSecondaryAction() {
         guard canPerformMainSecondaryAction else { return }
+        if lockScreenOnlyNeedsSecondTerminal {
+            // Never remove the Desktop animation for a Lock Screen-only choice.
+            alertMessage = Self.secondTerminalUnavailableMessage
+            return
+        }
         if mainSecondaryDestination == .lockScreenOnly, placesPreviewBesideDesktop {
             placeOnLockScreenBesideDesktop()
             return

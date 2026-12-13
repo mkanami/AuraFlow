@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Lock Screen Only no longer removes a Terminal animation playing on the Desktop when another Terminal animation is in the preview. AuraFlow plays one Terminal animation at a time, so it removed the Desktop one and put the new one on the Lock Screen alone; the button now explains this and leaves the Desktop playing. Apply still replaces it on both places.
 - Locking and unlocking with a Terminal wallpaper on the Desktop and the Lock Screen no longer flashes your own wallpaper or makes the animation jump. macOS animates these transitions from the system Desktop wallpaper, which stayed your own picture behind the Terminal window. While the animation plays on both, AuraFlow now selects its live saver for the Desktop as well; Lock Only and Remove put your exact Desktop wallpaper back.
 - Lock Only and Back on the Desktop move a playing Terminal wallpaper without restarting it. A restarted animation paused behind a full-screen app drew no fresh Lock Screen frame, so the move failed and left the wallpaper half moved; a failed move now leaves it where it played.
 - After unlocking, macOS could leave AuraFlow's Lock Screen saver in place of your Desktop wallpaper while a Terminal or Lock Screen-only wallpaper played. Covered by the Terminal window, it showed once the wallpaper moved to the Lock Screen only or was removed. Starting, moving or removing such a wallpaper now puts your exact Desktop wallpaper back; during a lock it is left alone.

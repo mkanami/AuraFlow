@@ -1087,6 +1087,37 @@ func aPlayingTerminalMovesToTheLockScreenOnlyAndBackOnTheDesktop() async throws 
     #expect(model.successBannerMessage == "Terminal Wallpaper plays on the Desktop and the Lock Screen again.")
 }
 
+/// One Terminal runtime plays one program. With an animation on the Desktop
+/// and another one in the preview, Lock Screen Only says so and leaves the
+/// Desktop animation playing; it never removes it.
+@Test @MainActor
+func lockScreenOnlyNeverRemovesTheDesktopTerminalForAnotherAnimation() async throws {
+    let (model, video, terminal, controller, selection, _, cleanup) = try crossKindFixture("terminal-second-program")
+    defer { cleanup() }
+    let pipes = TerminalCommandConfiguration(executable: "/usr/bin/printf", arguments: ["terminal wallpaper"])
+    selection.selectTerminal(.init(command: pipes))
+    model.performMainPrimaryAction()
+    try await settleCrossKind(model, terminal) { terminal.status.running }
+
+    selection.selectTerminal(.init(command: .init(executable: "/bin/echo", arguments: ["other"])))
+    #expect(model.mainSecondaryDestination == .lockScreenOnly && model.lockScreenOnlyNeedsSecondTerminal)
+    #expect(model.canPerformMainSecondaryAction)
+    model.alertMessage = nil
+    model.performMainSecondaryAction()
+    for _ in 0..<20 { await Task.yield() }
+    #expect(model.alertMessage == AppViewModel.secondTerminalUnavailableMessage)
+    #expect(terminal.status.running && controller.startCount == 1)
+    #expect(controller.currentStatus.config.command == pipes && !controller.currentStatus.config.behavior.lockScreenOnly)
+    #expect(model.desktopWallpaperKind == .terminal && !model.isReplacingWallpaper)
+    #expect(video.clearCallCount == 0)
+
+    // Apply still replaces it on both places.
+    #expect(model.mainPrimaryAction == .apply && model.canPerformMainPrimaryAction)
+    // The same animation in the preview moves as before.
+    selection.selectTerminal(.init(command: pipes))
+    #expect(!model.lockScreenOnlyNeedsSecondTerminal)
+}
+
 @Test @MainActor
 func aFailedMoveOfTheTerminalIsReportedInTheMainWindow() async throws {
     let (model, _, terminal, controller, selection, _, cleanup) = try crossKindFixture("terminal-move-fails")
