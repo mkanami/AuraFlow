@@ -325,3 +325,81 @@ func missingOrCorruptSaverBackupNeverSelectsAnUnrequestedSystemSaver(corrupt: Bo
     #expect(fixture.preferences.selectedModule == selected && fixture.preferences.idleTime == 0)
     #expect(try Data(contentsOf: movie) == Data("original-media".utf8))
 }
+
+private final class FailingWallpaperStore: TerminalScreenSaverStoreCoordinating {
+    var failActivate = false
+    var failRestore = false
+    private(set) var calls: [String] = []
+    func activate() throws {
+        calls.append("activate")
+        if failActivate { throw CocoaError(.fileWriteUnknown) }
+    }
+    func restoreIfOwned() throws {
+        calls.append("restore")
+        if failRestore { throw CocoaError(.fileWriteUnknown) }
+    }
+    func restoreCurrentDesktopIfOwned() throws { try restoreIfOwned() }
+}
+
+/// Terminal and Web wallpapers own only the Lock Screen route. Every change
+/// to it restarts WallpaperAgent, so each one ends by putting back the
+/// user's Desktop if the agent left its placeholder, success or failure.
+@Test(arguments: [false, true])
+func terminalAndWebLockScreenChangesPutBackTheUsersDesktop(failing: Bool) throws {
+    let fixture = try ScreenSaverSelectionFixture()
+    defer { fixture.cleanup() }
+    let template = fixture.root.appendingPathComponent("Template.saver", isDirectory: true)
+    try FileManager.default.createDirectory(at: template, withIntermediateDirectories: true)
+    let terminal = FailingWallpaperStore(), web = FailingWallpaperStore()
+    var captures = 0, restores = 0
+    let installer = LockScreenSaverInstaller(
+        fileManager: .default, templateURL: template, destinationURL: fixture.destinationURL,
+        preferences: fixture.preferences,
+        preferenceBackupURL: fixture.root.appendingPathComponent("video-backup.json"),
+        terminalPreferenceBackupURL: fixture.root.appendingPathComponent("terminal-backup.json"),
+        terminalWallpaperStore: terminal, signatureVerifier: { _ in }, webWallpaperStore: web,
+        captureDesktopDescriptors: { captures += 1; return { restores += 1; return true } })
+    for store in [terminal, web] {
+        store.failActivate = failing
+        store.failRestore = failing
+    }
+
+    let operations: [() throws -> Void] = [
+        { try installer.activateForTerminal() },
+        { try installer.restoreAfterTerminal() },
+        { try installer.restoreAfterTerminal(preferCurrentDesktop: true) },
+        { try installer.activateForWeb() },
+        { try installer.restoreAfterWeb() },
+    ]
+    for (index, operation) in operations.enumerated() {
+        if failing {
+            #expect(throws: (any Error).self) { try operation() }
+        } else {
+            try operation()
+        }
+        #expect(captures == index + 1 && restores == index + 1)
+    }
+    #expect(terminal.calls.contains("activate") && web.calls.contains("activate"))
+}
+
+@Test func theInstallerUsedByTestsNeverEditsTheSystemWallpaperStore() throws {
+    let fixture = try ScreenSaverSelectionFixture()
+    defer { fixture.cleanup() }
+    let template = fixture.root.appendingPathComponent("Template.saver", isDirectory: true)
+    try FileManager.default.createDirectory(at: template, withIntermediateDirectories: true)
+    // No injected guard: a fixture installer must not capture the real store.
+    let installer = LockScreenSaverInstaller(
+        fileManager: .default, templateURL: template, destinationURL: fixture.destinationURL,
+        preferences: fixture.preferences,
+        preferenceBackupURL: fixture.root.appendingPathComponent("video-backup.json"),
+        terminalPreferenceBackupURL: fixture.root.appendingPathComponent("terminal-backup.json"),
+        terminalWallpaperStore: NoopTerminalWallpaperStore(), signatureVerifier: { _ in },
+        webWallpaperStore: NoopTerminalWallpaperStore())
+    let systemStore = WallpaperPlatformConstants.wallpaperStoreURL(homeURL: FileManager.default.homeDirectoryForCurrentUser)
+    let before = try? Data(contentsOf: systemStore)
+    try installer.activateForTerminal()
+    try installer.restoreAfterTerminal()
+    try installer.activateForWeb()
+    try installer.restoreAfterWeb()
+    #expect((try? Data(contentsOf: systemStore)) == before)
+}

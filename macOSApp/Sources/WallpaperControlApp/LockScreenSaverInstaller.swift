@@ -247,8 +247,12 @@ final class LockScreenSaverInstaller: LockScreenSaverInstalling {
     private let terminalSelectionCoordinator: ScreenSaverSelectionCoordinator
     private let terminalWallpaperStore: any TerminalScreenSaverStoreCoordinating
     private let webSelectionCoordinator: ScreenSaverSelectionCoordinator
-    private let webWallpaperStore: TerminalScreenSaverStoreCoordinator
+    private let webWallpaperStore: any TerminalScreenSaverStoreCoordinating
     private let signatureVerifier: (URL) throws -> Void
+    /// Takes the user's native Desktop descriptors; the returned action puts
+    /// back any WallpaperAgent replaced with its placeholder. Tests inject a
+    /// fake: the real one edits the system wallpaper store.
+    private let captureDesktopDescriptors: () -> (() throws -> Bool)?
     private let operationLock = NSLock()
 
     init(
@@ -259,10 +263,20 @@ final class LockScreenSaverInstaller: LockScreenSaverInstalling {
         preferenceBackupURL: URL? = nil,
         terminalPreferenceBackupURL: URL? = nil,
         terminalWallpaperStore: (any TerminalScreenSaverStoreCoordinating)? = nil,
-        signatureVerifier: ((URL) throws -> Void)? = nil
+        signatureVerifier: ((URL) throws -> Void)? = nil,
+        webWallpaperStore: (any TerminalScreenSaverStoreCoordinating)? = nil,
+        captureDesktopDescriptors: (() -> (() throws -> Bool)?)? = nil
     ) {
         self.fileManager = fileManager
         self.templateURL = templateURL
+        // Only the production installer edits the real system store.
+        let usesSystemWallpaperStore = destinationURL == nil && terminalWallpaperStore == nil
+            && webWallpaperStore == nil && preferenceBackupURL == nil
+        self.captureDesktopDescriptors = captureDesktopDescriptors ?? {
+            guard usesSystemWallpaperStore, let snapshot = DesktopDescriptorSnapshot.capture(),
+                  !snapshot.isEmpty else { return nil }
+            return { try snapshot.restoreReplacedDesktops() }
+        }
         let resolvedDestinationURL = destinationURL
             ?? fileManager.homeDirectoryForCurrentUser
                 .appendingPathComponent("Library/Screen Savers", isDirectory: true)
@@ -294,7 +308,7 @@ final class LockScreenSaverInstaller: LockScreenSaverInstalling {
             fileManager: fileManager, preferences: preferences, destinationURL: resolvedDestinationURL,
             backupURL: webRoot.appendingPathComponent("screen-saver-selection-backup.json")
         )
-        self.webWallpaperStore = TerminalScreenSaverStoreCoordinator(
+        self.webWallpaperStore = webWallpaperStore ?? TerminalScreenSaverStoreCoordinator(
             journalURL: webRoot.appendingPathComponent("screen-saver-wallpaper-store-backup.json"), saverURL: resolvedDestinationURL
         )
     }
@@ -313,7 +327,33 @@ final class LockScreenSaverInstaller: LockScreenSaverInstalling {
         }
     }
 
+    /// Terminal and Web routes own only the Lock Screen. Each of their
+    /// changes restarts WallpaperAgent, whose exit flush can leave its
+    /// placeholder in place of the user's Desktop: put back the exact
+    /// descriptor afterwards, whether the change succeeded or not.
+    private func keepingUserDesktop(_ context: String, _ operation: () throws -> Void) throws {
+        let restore = captureDesktopDescriptors()
+        defer {
+            if let restore {
+                do {
+                    if try restore() {
+                        lockScreenSaverInstallerLogger.notice(
+                            "Desktop wallpaper restored after \(context, privacy: .public)")
+                    }
+                } catch {
+                    lockScreenSaverInstallerLogger.error(
+                        "Desktop wallpaper not restored after \(context, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                }
+            }
+        }
+        try operation()
+    }
+
     func activateForTerminal() throws {
+        try keepingUserDesktop("Terminal Lock Screen activation") { try activateForTerminalLocked() }
+    }
+
+    private func activateForTerminalLocked() throws {
         try withOperationLock {
             if isInstalled {
                 try refreshInstalledCompatibilityComponentLocked()
@@ -331,6 +371,12 @@ final class LockScreenSaverInstaller: LockScreenSaverInstalling {
     }
 
     func restoreAfterTerminal(preferCurrentDesktop: Bool = false) throws {
+        try keepingUserDesktop("Terminal Lock Screen removal") {
+            try restoreAfterTerminalLocked(preferCurrentDesktop: preferCurrentDesktop)
+        }
+    }
+
+    private func restoreAfterTerminalLocked(preferCurrentDesktop: Bool) throws {
         try withOperationLock {
             if preferCurrentDesktop {
                 try terminalWallpaperStore.restoreCurrentDesktopIfOwned()
@@ -342,6 +388,10 @@ final class LockScreenSaverInstaller: LockScreenSaverInstalling {
     }
 
     func activateForWeb() throws {
+        try keepingUserDesktop("Web wallpaper Lock Screen activation") { try activateForWebLocked() }
+    }
+
+    private func activateForWebLocked() throws {
         try withOperationLock {
             if isInstalled {
                 try refreshInstalledCompatibilityComponentLocked()
@@ -353,6 +403,10 @@ final class LockScreenSaverInstaller: LockScreenSaverInstalling {
     }
 
     func restoreAfterWeb() throws {
+        try keepingUserDesktop("Web wallpaper removal") { try restoreAfterWebLocked() }
+    }
+
+    private func restoreAfterWebLocked() throws {
         try withOperationLock {
             try webWallpaperStore.restoreIfOwned()
             try webSelectionCoordinator.restoreIfOwned()
