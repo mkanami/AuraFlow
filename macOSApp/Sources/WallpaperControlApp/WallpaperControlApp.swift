@@ -102,13 +102,21 @@ final class AuraFlowApplication {
             || viewModel.wallpaperEngine.isBusy
             || (removeTarget == .video && (!viewModel.canClearWallpaper || viewModel.isBusy || viewModel.isLifecycleBusy))
             || (removeTarget == .terminal && terminal.isBusy)
+        let nowPlaying = viewModel.nowPlaying
+        let primary = viewModel.mainPrimaryAction
+        let startsSomething = primary == .setWallpaper || primary == .apply
         return AuraFlowStatusMenuState(
-            canStart: viewModel.canStart && !terminal.isBusy,
-            canLock: viewModel.canApplyLockScreenOnly,
-            playbackTitle: viewModel.playbackButtonTitle,
-            canTogglePlayback: viewModel.canTogglePlayback,
-            canRemove: !removeDisabled,
-            canChangeWallpaper: viewModel.canClearWallpaper
+            nowPlayingTitle: nowPlaying.title,
+            nowPlayingDetail: nowPlaying.detail,
+            primaryTitle: primary.title,
+            canPerformPrimary: viewModel.canPerformMainPrimaryAction && !(startsSomething && terminal.isBusy),
+            destinationTitle: viewModel.mainSecondaryDestination == .lockScreenOnly
+                ? "Lock Screen Only" : "Desktop + Lock Screen",
+            canChangeDestination: viewModel.canPerformMainSecondaryAction && !terminal.isBusy,
+            canChooseWallpaper: viewModel.canClearWallpaper,
+            canOpenSettings: !viewModel.isBusy,
+            canOpenPerformance: viewModel.canOpenMonitoring,
+            canRemove: !removeDisabled
         )
     }
 
@@ -125,12 +133,15 @@ final class AuraFlowApplication {
         }
         switch action {
         case .openWindow: showMainWindow()
-        case .start: afterMenuCloses { viewModel.start() }
-        case .lock: afterMenuCloses { viewModel.applyLockScreenOnly() }
-        case .togglePlayback: afterMenuCloses { viewModel.togglePlayback() }
-        case .remove: afterMenuCloses { viewModel.clearWallpaper() }
+        case .primary: afterMenuCloses { viewModel.performMainPrimaryAction() }
+        case .destination: afterMenuCloses { viewModel.performMainSecondaryAction() }
         case .chooseVideo: inWindow { viewModel.chooseVideoFromMenuBar() }
         case .catalog: inWindow { viewModel.openCatalogFromMenuBar() }
+        case .downloaded: inWindow { viewModel.openDownloadedWallpapers() }
+        case .settings: inWindow { viewModel.openSettings() }
+        case .performance: inWindow { viewModel.openMonitoring() }
+        // Remove asks in the window first, as it does from the More button.
+        case .remove: inWindow { viewModel.requestRemoveWallpaper() }
         case .terminal:
             inWindow { viewModel.openTerminalWallpaper() }
             NSApp.activate(ignoringOtherApps: true)

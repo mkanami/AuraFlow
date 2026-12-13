@@ -806,3 +806,95 @@ func terminalApplyButtonAppearsOnlyWhileSettingsDifferFromTheAppliedOnes() async
     #expect(controller.currentStatus.config.render.fontSize == terminal.fontSize)
     #expect(controller.startCount == 0, "Apply changes the settings, not whether the wallpaper runs")
 }
+
+@MainActor
+private func crossKindFixture(_ name: String) throws -> (AppViewModel, MockNativeWallpaperController, TerminalWallpaperViewModel,
+                                                          StubTerminalWallpaperController, WallpaperPreviewSelectionStore, URL, () -> Void) {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("CrossKind-\(name)-\(UUID())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let selection = WallpaperPreviewSelectionStore(selectionURL: root.appendingPathComponent("selection.json"))
+    let controller = StubTerminalWallpaperController()
+    let terminal = TerminalWallpaperViewModel(controller: controller, previewSelectionStore: selection,
+        resolveExecutable: { _ in nil }, runtimeRecoveryInterval: 0)
+    terminal.executable = "/usr/bin/printf"
+    terminal.argumentsText = "terminal wallpaper"
+    let video = MockNativeWallpaperController()
+    let defaults = UserDefaults(suiteName: "CrossKind-\(name)")!
+    defaults.removePersistentDomain(forName: "CrossKind-\(name)")
+    let optimization = VideoOptimizationStore(defaults: defaults)
+    optimization.save(VideoOptimizationSettings(enabled: false, allowAV1PassthroughOnHardwareDecode: true,
+                                                transcodeH264ToHEVC: true, forceSoftwareAV1Encode: false, profile: .quality))
+    let model = AppViewModel(controller: video, optimizationStore: optimization,
+        catalogProvider: MockCatalogProvider(wallpapers: []), previewSelectionStore: selection)
+    model.connectTerminalScaleControls(terminal)
+    model.terminalCanStart = { terminal.canStart }
+    model.terminalIsActive = { terminal.status.running }
+    model.terminalStartAction = { terminal.start() }
+    model.terminalRemoveAction = { terminal.stop() }
+    let videoURL = root.appendingPathComponent("cross-kind.mp4")
+    FileManager.default.createFile(atPath: videoURL.path, contents: Data(), attributes: nil)
+    return (model, video, terminal, controller, selection, videoURL, {
+        try? FileManager.default.removeItem(at: root)
+        defaults.removePersistentDomain(forName: "CrossKind-\(name)")
+    })
+}
+
+@MainActor
+private func settleCrossKind(_ model: AppViewModel, _ terminal: TerminalWallpaperViewModel,
+                             until condition: () -> Bool) async throws {
+    for _ in 0..<200 {
+        if condition(), !model.isReplacingWallpaper, !terminal.isBusy, !model.isLifecycleBusy,
+           !model.lifecycleViewModel.hasActiveOrPendingLifecycleOperation { return }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+}
+
+@Test @MainActor
+func applyReplacesAPlayingVideoWithATerminalAnimationWithoutRemoveFirst() async throws {
+    let (model, video, terminal, controller, selection, videoURL, cleanup) = try crossKindFixture("video-to-terminal")
+    defer { cleanup() }
+
+    model.selectLocalVideoForPreview(videoURL)
+    model.performMainPrimaryAction()
+    try await settleCrossKind(model, terminal) { model.isRunning }
+    #expect(model.isRunning && video.startCallCount == 1)
+
+    selection.selectTerminal(.init(command: .init(executable: "/usr/bin/printf", arguments: ["terminal wallpaper"])))
+    #expect(model.isPreviewingReplacement)
+    #expect(model.mainPrimaryAction == .apply && model.canPerformMainPrimaryAction)
+    #expect(model.nowPlaying.detail.contains("press Apply"))
+
+    model.performMainPrimaryAction()
+    #expect(model.isReplacingWallpaper && !model.canPerformMainPrimaryAction, "A second click must not start twice")
+    try await settleCrossKind(model, terminal) { controller.startCount == 1 }
+
+    #expect(video.clearCallCount == 1, "The video wallpaper is removed before the terminal one starts")
+    #expect(controller.startCount == 1 && terminal.status.running)
+    #expect(!controller.currentStatus.config.behavior.lockScreenOnly)
+    #expect(!model.isRunning && !model.isPreviewingReplacement)
+    #expect(model.mainPrimaryAction == .pause)
+}
+
+@Test @MainActor
+func applyReplacesAPlayingTerminalAnimationWithAVideoAndKeepsLockScreenOnly() async throws {
+    let (model, video, terminal, controller, selection, videoURL, cleanup) = try crossKindFixture("terminal-to-video")
+    defer { cleanup() }
+
+    selection.selectTerminal(.init(command: .init(executable: "/usr/bin/printf", arguments: ["terminal wallpaper"])))
+    model.performMainPrimaryAction()
+    try await settleCrossKind(model, terminal) { terminal.status.running }
+    #expect(terminal.status.running && controller.startCount == 1)
+    #expect(model.mainPrimaryAction == .pause)
+
+    model.selectLocalVideoForPreview(videoURL)
+    #expect(model.mainPrimaryAction == .apply && model.canPerformMainPrimaryAction)
+    // The destination button applies it to the Lock Screen only in one step.
+    #expect(model.mainSecondaryDestination == .lockScreenOnly && model.canPerformMainSecondaryAction)
+    model.performMainSecondaryAction()
+    try await settleCrossKind(model, terminal) { model.isLockScreenOnlyActive }
+
+    #expect(!terminal.status.running, "The terminal wallpaper is removed first")
+    #expect(video.lockCallCount == 1 && video.startCallCount == 0)
+    #expect(model.isLockScreenOnlyActive)
+    #expect(model.mainSecondaryDestination == .desktopAndLockScreen)
+}

@@ -1,3 +1,4 @@
+import AuraTerminalWallpaperCore
 import Testing
 import AVFoundation
 import AppKit
@@ -889,7 +890,7 @@ private func pngData(for image: CGImage) -> Data {
     #expect(viewModel.isRunning == false)
     #expect(
         viewModel.statusMessage
-            == "Wallpaper downloaded to preview. Press Start or Lock to apply."
+            == "Wallpaper downloaded to preview. Press Set Wallpaper to apply it."
     )
 }
 
@@ -3213,4 +3214,59 @@ private func waitForLifecycle(_ viewModel: AppViewModel, until condition: () -> 
     #expect(viewModel.nowPlaying.title == viewModel.wallpaperDisplayTitle(for: viewModel.currentVideoURL))
     #expect(viewModel.nowPlaying.title.isEmpty == false)
     #expect(viewModel.nowPlaying.detail == "Preview · not applied yet")
+}
+
+private final class MenuIdleTerminal: TerminalWallpaperControlling, @unchecked Sendable {
+    private let idle = TerminalWallpaperStatus(running: false, config: .defaultConfig)
+    func reconcileLockScreenIfRunning() throws {}
+    func reconcileDeferredRuntimeUpdateIfRunning() throws -> Bool { false }
+    func ensureCanStart() throws {}
+    func status() throws -> TerminalWallpaperStatus { idle }
+    func start(config: TerminalWallpaperConfig) throws -> TerminalWallpaperStatus { idle }
+    func startLockScreenOnly(config: TerminalWallpaperConfig) throws -> TerminalWallpaperStatus { idle }
+    func stop() throws -> TerminalWallpaperStatus { idle }
+    func setPlaybackPaused(_ paused: Bool) throws -> TerminalWallpaperStatus { idle }
+    func terminate() throws -> TerminalWallpaperStatus { idle }
+    func restart(config: TerminalWallpaperConfig) throws -> TerminalWallpaperStatus { idle }
+    func update(config: TerminalWallpaperConfig) throws -> TerminalWallpaperStatus { idle }
+    func updateScaleMode(_ mode: TerminalScaleMode) throws -> TerminalWallpaperStatus { idle }
+    func resize(config: TerminalWallpaperConfig) throws -> TerminalWallpaperStatus { idle }
+    func setLaunchAtLogin(_ enabled: Bool, config: TerminalWallpaperConfig) throws -> TerminalWallpaperStatus { idle }
+    func setPauseOnFullscreen(_ enabled: Bool, config: TerminalWallpaperConfig) throws -> TerminalWallpaperStatus { idle }
+}
+
+@MainActor
+@Test func menuBarOffersApplyForAnotherWallpaperAndAsksBeforeRemoving() async throws {
+    let (viewModel, controller, first, second, cleanup) = mainPanelModel("menu-bar")
+    defer { cleanup() }
+    let terminal = TerminalWallpaperViewModel(controller: MenuIdleTerminal(), resolveExecutable: { _ in nil },
+                                              runtimeRecoveryInterval: 0)
+    func menu() -> AuraFlowStatusMenuState {
+        AuraFlowApplication.statusMenuState(viewModel: viewModel, terminal: terminal)
+    }
+
+    viewModel.selectLocalVideoForPreview(first)
+    #expect(menu().primaryTitle == "Set Wallpaper" && menu().canPerformPrimary)
+    viewModel.performMainPrimaryAction()
+    await waitForLifecycle(viewModel) { viewModel.isRunning }
+    #expect(menu().primaryTitle == "Pause" && menu().canPerformPrimary)
+    #expect(menu().destinationTitle == "Lock Screen Only" && menu().canChangeDestination)
+    #expect(menu().nowPlayingDetail.hasSuffix("Playing"))
+
+    // Changing the wallpaper offers Apply in the menu bar too.
+    viewModel.selectLocalVideoForPreview(second)
+    #expect(menu().primaryTitle == "Apply" && menu().canPerformPrimary)
+    viewModel.performMainPrimaryAction()
+    await waitForLifecycle(viewModel) { controller.startCallCount == 2 }
+    #expect(controller.lastConfiguredVideoURL == second && controller.clearCallCount == 0)
+
+    // Remove asks first, from the menu bar as from the More button.
+    #expect(menu().canRemove)
+    viewModel.requestRemoveWallpaper()
+    #expect(viewModel.isRemoveConfirmationPresented)
+    try? await Task.sleep(nanoseconds: 100_000_000)
+    #expect(controller.clearCallCount == 0)
+    viewModel.confirmRemoveWallpaper()
+    await waitForLifecycle(viewModel) { controller.clearCallCount == 1 }
+    #expect(controller.clearCallCount == 1 && !viewModel.isRemoveConfirmationPresented)
 }

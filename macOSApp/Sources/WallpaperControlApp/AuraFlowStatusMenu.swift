@@ -1,18 +1,32 @@
 import AppKit
 import Combine
 
-/// What the menu bar menu shows. It is read when the menu opens and while it stays open.
+private extension NSFont {
+    func withWeight(_ weight: NSFont.Weight) -> NSFont {
+        let descriptor = fontDescriptor.addingAttributes([.traits: [NSFontDescriptor.TraitKey.weight: weight]])
+        return NSFont(descriptor: descriptor, size: pointSize) ?? self
+    }
+}
+
+/// What the menu bar menu shows. It is read when the menu opens and while it
+/// stays open. It mirrors the main window: what plays and where, the one main
+/// action, where it plays, and where to find another wallpaper.
 struct AuraFlowStatusMenuState: Equatable {
-    var canStart: Bool
-    var canLock: Bool
-    var playbackTitle: String
-    var canTogglePlayback: Bool
+    var nowPlayingTitle: String
+    var nowPlayingDetail: String
+    var primaryTitle: String
+    var canPerformPrimary: Bool
+    var destinationTitle: String
+    var canChangeDestination: Bool
+    var canChooseWallpaper: Bool
+    var canOpenSettings: Bool
+    var canOpenPerformance: Bool
     var canRemove: Bool
-    var canChangeWallpaper: Bool
 }
 
 enum AuraFlowStatusMenuAction: Equatable {
-    case openWindow, start, lock, togglePlayback, remove, chooseVideo, catalog, terminal, quit
+    case openWindow, primary, destination, catalog, downloaded, terminal, chooseVideo
+    case settings, performance, remove, quit
 
     /// Opening the window and quitting work at once. The other items ignore a
     /// click that lands while the menu is still opening.
@@ -102,26 +116,30 @@ final class AuraFlowStatusMenu: NSObject, NSMenuDelegate {
 
     func rebuild() {
         menu.removeAllItems()
-        menu.addItem(item("Open AuraFlow", .openWindow))
+        let nowPlaying = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        nowPlaying.isEnabled = false
+        nowPlaying.identifier = Self.nowPlayingID
+        menu.addItem(nowPlaying)
         menu.addItem(.separator())
-        menu.addItem(item("Start", .start))
-        menu.addItem(item("Lock", .lock))
-        menu.addItem(item("Pause", .togglePlayback))
-        menu.addItem(item("Remove Wallpaper", .remove))
-
-        let change = NSMenuItem(title: "Change Wallpaper…", action: nil, keyEquivalent: "")
-        let submenu = NSMenu(title: "Change Wallpaper…")
-        submenu.autoenablesItems = false
-        submenu.addItem(item("Choose video or image…", .chooseVideo))
-        change.submenu = submenu
-        menu.addItem(change)
-
+        menu.addItem(item("Set Wallpaper", .primary))
+        menu.addItem(item("Lock Screen Only", .destination))
+        menu.addItem(.separator())
+        menu.addItem(heading("Choose Wallpaper"))
         menu.addItem(item("Wallpaper Catalog", .catalog))
-        menu.addItem(item("Terminal Wallpaper…", .terminal))
+        menu.addItem(item("Downloaded Wallpapers", .downloaded))
+        menu.addItem(item("Terminal Animations…", .terminal))
+        menu.addItem(item("Open File…", .chooseVideo))
+        menu.addItem(.separator())
+        menu.addItem(item("Open AuraFlow", .openWindow))
+        menu.addItem(item("Settings…", .settings))
+        menu.addItem(item("Performance", .performance))
+        menu.addItem(item("Remove Wallpaper…", .remove))
         menu.addItem(.separator())
         menu.addItem(item("Quit AuraFlow", .quit))
         apply(state())
     }
+
+    private static let nowPlayingID = NSUserInterfaceItemIdentifier("auraflow.nowPlaying")
 
     private func scheduleRefresh() {
         guard isOpen, !refreshScheduled else { return }
@@ -137,20 +155,44 @@ final class AuraFlowStatusMenu: NSObject, NSMenuDelegate {
 
     private func apply(_ state: AuraFlowStatusMenuState) {
         for item in menu.items {
-            if item.submenu != nil {
-                item.isEnabled = state.canChangeWallpaper
+            if item.identifier == Self.nowPlayingID {
+                item.attributedTitle = Self.nowPlayingTitle(state)
                 continue
             }
             switch (item.representedObject as? ActionBox)?.action {
-            case .start: item.isEnabled = state.canStart
-            case .lock: item.isEnabled = state.canLock
-            case .togglePlayback:
-                item.title = state.playbackTitle
-                item.isEnabled = state.canTogglePlayback
+            case .primary:
+                item.title = state.primaryTitle
+                item.isEnabled = state.canPerformPrimary
+            case .destination:
+                item.title = state.destinationTitle
+                item.isEnabled = state.canChangeDestination
+            case .catalog, .downloaded, .chooseVideo: item.isEnabled = state.canChooseWallpaper
+            case .settings: item.isEnabled = state.canOpenSettings
+            case .performance: item.isEnabled = state.canOpenPerformance
             case .remove: item.isEnabled = state.canRemove
             default: break
             }
         }
+    }
+
+    /// The wallpaper's name over where it plays, like the main window's status line.
+    private static func nowPlayingTitle(_ state: AuraFlowStatusMenuState) -> NSAttributedString {
+        let text = NSMutableAttributedString(string: state.nowPlayingTitle, attributes: [
+            .font: NSFont.menuFont(ofSize: 0).withWeight(.semibold),
+            .foregroundColor: NSColor.labelColor,
+        ])
+        text.append(NSAttributedString(string: "\n" + state.nowPlayingDetail, attributes: [
+            .font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize),
+            .foregroundColor: NSColor.secondaryLabelColor,
+        ]))
+        return text
+    }
+
+    private func heading(_ title: String) -> NSMenuItem {
+        if #available(macOS 14.0, *) { return NSMenuItem.sectionHeader(title: title) }
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.isEnabled = false
+        return item
     }
 
     /// Runs an item's action as a click on it does.

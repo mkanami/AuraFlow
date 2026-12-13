@@ -27,6 +27,9 @@ final class WallpaperEngineViewModel: ObservableObject {
     @Published private(set) var isImporting = false
     @Published private(set) var isBusy = false
     @Published private(set) var runtimeActive = WebWallpaperRuntime.active
+    /// The project the running Web wallpaper shows, which may differ from the
+    /// one in the preview.
+    @Published private(set) var runningProject: WallpaperEngineProject?
     @Published var error: String?
     @Published var message: String?
     @Published private(set) var values: [String: ProjectValue] = [:]
@@ -36,6 +39,9 @@ final class WallpaperEngineViewModel: ObservableObject {
     var videoActive: (() -> Bool)?
     var terminalActive: (() -> Bool)?
     var runtimeIsActive: () -> Bool = { WebWallpaperRuntime.active }
+    var runningProjectReader: () -> WallpaperEngineProject? = {
+        WebWallpaperRuntime.read(WebWallpaperConfiguration.self, from: "config.json")?.project
+    }
     var startWallpaper: @MainActor (WebWallpaperConfiguration) async throws -> Void = { config in
         try await Task.detached(priority: .userInitiated) { try WebWallpaperController.start(config) }.value
     }
@@ -325,6 +331,8 @@ final class WallpaperEngineViewModel: ObservableObject {
     func refreshRuntime() {
         let active = runtimeIsActive()
         if runtimeActive != active { runtimeActive = active }
+        let project = active ? runningProjectReader() : nil
+        if runningProject?.id != project?.id { runningProject = project }
         if let failure = WebWallpaperRuntime.status?.error, error != failure { error = failure }
         if !isBusy, FileManager.default.fileExists(atPath: WebWallpaperRuntime.url("route-active").path), WebWallpaperRuntime.agentPID == nil {
             error = "The Web wallpaper helper stopped. Use Remove to restore the previous wallpaper route, then try Start again."

@@ -2947,7 +2947,7 @@ func lockScreenReadinessFailuresNameTheCauseAndTheNextStep(reason: String, cause
     let message = NativeWallpaperController.sharedLockScreenReadinessFailure(
         healthReason: reason, timeout: 15)
     #expect(message.contains(cause))
-    #expect(message.contains("Press Start again"))
+    #expect(message.contains("Press Set Wallpaper again"))
     #expect(!message.contains(reason.split(separator: ":")[0]), "The raw health label stays in the log")
 }
 

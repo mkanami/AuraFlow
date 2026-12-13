@@ -2,6 +2,8 @@
 
 ## Unreleased
 - The main window now says what is playing and where, offers one main button (Set Wallpaper, Apply, Pause or Resume) and a button to move the wallpaper between the Desktop and the Lock Screen only. Choosing another wallpaper while one plays replaces it with Apply, without Remove first. Performance and Remove (now with a confirmation) are under “⋯”.
+- Apply also replaces a playing wallpaper with one of another kind (a video, a terminal animation or a Wallpaper Engine project) or with another terminal program or project: AuraFlow removes the playing one and starts the new one in one step.
+- The menu bar menu follows the main window: what is playing and where, Set Wallpaper, Apply, Pause or Resume, the Lock Screen Only or Desktop + Lock Screen choice, the wallpaper sources, Settings, Performance, and Remove Wallpaper…, which asks first.
 - Settings are split into General, Playback, Effects and Videos & Storage tabs, and clearing downloads asks first.
 - Terminal Wallpaper settings are split into Programs, Appearance, Behavior and Status tabs in the same style as Settings. Apply Changes appears only when there is something to apply, with Discard next to it.
 - Start no longer fails on a Mac without a free downloaded Aerial wallpaper. The Desktop wallpaper plays, the AuraFlow screen saver carries the Lock Screen, and a notice explains how to enable the native Lock Screen; the next Start retries it.

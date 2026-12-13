@@ -258,6 +258,13 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .center)
+            .confirmationDialog("Remove the wallpaper?", isPresented: $viewModel.isRemoveConfirmationPresented,
+                                titleVisibility: .visible) {
+                Button("Remove Wallpaper", role: .destructive) { viewModel.confirmRemoveWallpaper() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("AuraFlow stops it and puts back the Desktop and Lock Screen wallpaper you had before. Downloaded wallpapers stay in Downloaded.")
+            }
             .overlay {
                 if viewModel.isSettingsOpen {
                     SettingsPopupOverlay(viewModel: viewModel)

@@ -7,8 +7,11 @@ import Testing
 @Suite @MainActor
 struct AuraFlowStatusMenuTests {
     private final class Recorder {
-        var state = AuraFlowStatusMenuState(canStart: true, canLock: false, playbackTitle: "Pause",
-            canTogglePlayback: true, canRemove: false, canChangeWallpaper: true)
+        var state = AuraFlowStatusMenuState(
+            nowPlayingTitle: "Sakura", nowPlayingDetail: "Preview · not applied yet",
+            primaryTitle: "Set Wallpaper", canPerformPrimary: true,
+            destinationTitle: "Lock Screen Only", canChangeDestination: false,
+            canChooseWallpaper: true, canOpenSettings: true, canOpenPerformance: true, canRemove: false)
         var stateReads = 0
         var performed: [AuraFlowStatusMenuAction] = []
         var opened = 0
@@ -30,30 +33,40 @@ struct AuraFlowStatusMenuTests {
         statusMenu.menuWillOpen(statusMenu.menu)
     }
 
-    @Test func theMenuReadsTheAppStateOnlyWhenItOpens() {
+    private static let actionTitles = ["Set Wallpaper", "Lock Screen Only", "Wallpaper Catalog", "Downloaded Wallpapers",
+                                       "Terminal Animations…", "Open File…", "Open AuraFlow", "Settings…",
+                                       "Performance", "Remove Wallpaper…", "Quit AuraFlow"]
+
+    @Test func theMenuMirrorsTheMainWindowAndReadsTheAppStateOnlyWhenItOpens() {
         let recorder = Recorder()
         let statusMenu = makeMenu(recorder)
         #expect(recorder.stateReads == 0, "Nothing runs for the menu bar while the menu is closed")
 
         open(statusMenu)
         #expect(recorder.stateReads == 1 && recorder.opened == 1)
-        let titles = statusMenu.menu.items.map(\.title)
-        #expect(titles == ["Open AuraFlow", "", "Start", "Lock", "Pause", "Remove Wallpaper", "Change Wallpaper…",
-                           "Wallpaper Catalog", "Terminal Wallpaper…", "", "Quit AuraFlow"])
-        func enabled(_ title: String) -> Bool? { statusMenu.menu.items.first { $0.title == title }?.isEnabled }
-        #expect(enabled("Start") == true && enabled("Lock") == false && enabled("Pause") == true)
-        #expect(enabled("Remove Wallpaper") == false && enabled("Change Wallpaper…") == true)
-        #expect(statusMenu.menu.items.first { $0.title == "Change Wallpaper…" }?.submenu?.items.map(\.title)
-            == ["Choose video or image…"])
+        let menu = statusMenu.menu
+        #expect(menu.items.filter { $0.representedObject != nil }.map(\.title) == Self.actionTitles)
+        // First what plays and where, then the actions.
+        let header = menu.items[0]
+        #expect(header.title.hasPrefix("Sakura") && !header.isEnabled)
+        #expect(header.attributedTitle?.string == "Sakura\nPreview · not applied yet")
+        func enabled(_ title: String) -> Bool? { menu.items.first { $0.title == title }?.isEnabled }
+        #expect(enabled("Set Wallpaper") == true && enabled("Lock Screen Only") == false)
+        #expect(enabled("Remove Wallpaper…") == false && enabled("Wallpaper Catalog") == true)
 
-        recorder.state.canStart = false
-        recorder.state.playbackTitle = "Resume"
+        // Another wallpaper chosen while one plays: the main item applies it.
+        recorder.state.nowPlayingTitle = "Ocean"
+        recorder.state.nowPlayingDetail = "Desktop + Lock Screen · Playing · Previewing “Forest” — press Apply to switch"
+        recorder.state.primaryTitle = "Apply"
+        recorder.state.destinationTitle = "Lock Screen Only"
+        recorder.state.canChangeDestination = true
         recorder.state.canRemove = true
         #expect(recorder.stateReads == 1)
         open(statusMenu)
         #expect(recorder.stateReads == 2)
-        #expect(enabled("Start") == false && enabled("Resume") == true && enabled("Remove Wallpaper") == true)
-        #expect(!statusMenu.menu.autoenablesItems)
+        #expect(menu.items[0].attributedTitle?.string.hasPrefix("Ocean\nDesktop + Lock Screen") == true)
+        #expect(enabled("Apply") == true && enabled("Lock Screen Only") == true && enabled("Remove Wallpaper…") == true)
+        #expect(!menu.autoenablesItems)
     }
 
     @Test func anOpenMenuFollowsTheAppAndAClosedOneIgnoresIt() async throws {
@@ -72,18 +85,22 @@ struct AuraFlowStatusMenuTests {
         open(statusMenu)
         #expect(recorder.stateReads == 1 && statusMenu.isOpen)
         let items = statusMenu.menu.items
-        let (start, playback, remove) = (items[2], items[4], items[5])
-        #expect(start.title == "Start" && playback.title == "Pause" && remove.title == "Remove Wallpaper")
-        #expect(start.isEnabled && !remove.isEnabled)
+        let primary = try #require(items.first { $0.title == "Set Wallpaper" })
+        let destination = try #require(items.first { $0.title == "Lock Screen Only" })
+        let remove = try #require(items.first { $0.title == "Remove Wallpaper…" })
+        #expect(primary.isEnabled && !destination.isEnabled && !remove.isEnabled)
 
+        // The wallpaper starts while the menu is open.
+        recorder.state.primaryTitle = "Pause"
+        recorder.state.canChangeDestination = true
         recorder.state.canRemove = true
-        recorder.state.canStart = false
-        recorder.state.playbackTitle = "Resume"
+        recorder.state.nowPlayingDetail = "Desktop + Lock Screen · Playing"
         for _ in 0..<5 { changes.send(()) }
         try await settle()
         #expect(recorder.stateReads == 2, "A burst of changes updates the open menu once")
         #expect(statusMenu.menu.items.elementsEqual(items, by: ===), "The open menu is updated in place")
-        #expect(!start.isEnabled && remove.isEnabled && playback.title == "Resume")
+        #expect(primary.title == "Pause" && destination.isEnabled && remove.isEnabled)
+        #expect(items[0].attributedTitle?.string.hasSuffix("Playing") == true)
 
         statusMenu.menuDidClose(statusMenu.menu)
         #expect(!statusMenu.isOpen)
@@ -99,21 +116,22 @@ struct AuraFlowStatusMenuTests {
         open(statusMenu)
 
         recorder.now += 0.1
-        for action in [AuraFlowStatusMenuAction.start, .lock, .togglePlayback, .remove, .chooseVideo, .catalog, .terminal] {
+        for action in [AuraFlowStatusMenuAction.primary, .destination, .catalog, .downloaded, .terminal,
+                       .chooseVideo, .settings, .performance, .remove] {
             statusMenu.choose(action)
         }
         statusMenu.choose(.openWindow)
         #expect(recorder.performed == [.openWindow])
 
         recorder.now += 0.4
-        statusMenu.choose(.lock)
+        statusMenu.choose(.destination)
         statusMenu.choose(.quit)
-        #expect(recorder.performed == [.openWindow, .lock, .quit])
+        #expect(recorder.performed == [.openWindow, .destination, .quit])
     }
 
     @Test func everyItemRunsItsOwnAction() throws {
         let recorder = Recorder()
-        recorder.state.canLock = true
+        recorder.state.canChangeDestination = true
         recorder.state.canRemove = true
         let statusMenu = makeMenu(recorder)
         open(statusMenu)
@@ -123,11 +141,9 @@ struct AuraFlowStatusMenuTests {
         func click(_ item: NSMenuItem) {
             _ = (item.target as? NSObject)?.perform(item.action, with: item)
         }
-        let menu = statusMenu.menu
-        for item in menu.items where !item.isSeparatorItem && item.submenu == nil { click(item) }
-        let submenu = try #require(menu.items.first { $0.submenu != nil }?.submenu)
-        click(submenu.items[0])
-        #expect(recorder.performed == [.openWindow, .start, .lock, .togglePlayback, .remove, .catalog, .terminal, .quit, .chooseVideo])
+        for item in statusMenu.menu.items where item.representedObject != nil { click(item) }
+        #expect(recorder.performed == [.primary, .destination, .catalog, .downloaded, .terminal, .chooseVideo,
+                                       .openWindow, .settings, .performance, .remove, .quit])
     }
 
     @Test func theItemKeepsThePlaceAndVisibilityOfTheEarlierItem() {

@@ -11,7 +11,6 @@ struct ControlPanel: View {
     let panelWidth: CGFloat
     let isCompactBySize: Bool
     let isVeryCompactByHeight: Bool
-    @State private var confirmsRemoval = false
     @State private var showsMoreMenu = false
 
     private var horizontalInset: CGFloat { isCompactBySize ? 18 : 22 }
@@ -82,12 +81,6 @@ struct ControlPanel: View {
         .background(AuraPanelShadow(cornerRadius: 14, opacity: 0.18, radius: 4, y: 2))
         .environment(\.colorScheme, .dark)
         .environment(\.mainControlButtonHeight, buttonHeight)
-        .confirmationDialog("Remove the wallpaper?", isPresented: $confirmsRemoval, titleVisibility: .visible) {
-            Button("Remove Wallpaper", role: .destructive) { viewModel.clearWallpaper() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("AuraFlow stops it and puts back the Desktop and Lock Screen wallpaper you had before. Downloaded wallpapers stay in Downloaded.")
-        }
     }
 
     private var primaryButton: some View {
@@ -126,7 +119,7 @@ struct ControlPanel: View {
                 .accessibilityIdentifier("mainPanel.monitoring")
                 Button {
                     showsMoreMenu = false
-                    confirmsRemoval = true
+                    viewModel.requestRemoveWallpaper()
                 } label: {
                     Label("Remove Wallpaper…", systemImage: "trash")
                 }
