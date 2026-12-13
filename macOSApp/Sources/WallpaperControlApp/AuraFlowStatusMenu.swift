@@ -22,6 +22,10 @@ struct AuraFlowStatusMenuState: Equatable {
     /// wallpaper is in the preview; nil hides the item.
     var currentPlaybackTitle: String? = nil
     var canToggleCurrentPlayback = false
+    /// Shown while a wallpaper plays only on the Lock Screen and the Desktop
+    /// shows the user's own wallpaper.
+    var showsReturnToDesktop = false
+    var canReturnToDesktop = false
     /// Shown while another wallpaper is in the preview.
     var canKeepCurrent = false
     var canChooseWallpaper: Bool
@@ -31,7 +35,8 @@ struct AuraFlowStatusMenuState: Equatable {
 }
 
 enum AuraFlowStatusMenuAction: Equatable {
-    case openWindow, primary, destination, currentPlayback, keepCurrent, catalog, downloaded, terminal, chooseVideo
+    case openWindow, primary, destination, returnToDesktop, currentPlayback, keepCurrent, catalog, downloaded, terminal
+    case chooseVideo
     case settings, performance, remove, quit
 
     /// Opening the window and quitting work at once. The other items ignore a
@@ -129,6 +134,7 @@ final class AuraFlowStatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(item("Set Wallpaper", .primary))
         menu.addItem(item("Lock Screen Only", .destination))
+        menu.addItem(item("Back on the Desktop", .returnToDesktop))
         menu.addItem(item("Pause Current Wallpaper", .currentPlayback))
         menu.addItem(item("Keep Current Wallpaper", .keepCurrent))
         menu.addItem(.separator())
@@ -174,6 +180,9 @@ final class AuraFlowStatusMenu: NSObject, NSMenuDelegate {
             case .destination:
                 item.title = state.destinationTitle
                 item.isEnabled = state.canChangeDestination
+            case .returnToDesktop:
+                item.isHidden = !state.showsReturnToDesktop
+                item.isEnabled = state.canReturnToDesktop
             case .currentPlayback:
                 item.isHidden = state.currentPlaybackTitle == nil
                 item.title = state.currentPlaybackTitle ?? "Pause Current Wallpaper"

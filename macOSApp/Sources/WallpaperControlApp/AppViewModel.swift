@@ -3005,7 +3005,8 @@ final class AppViewModel: ObservableObject {
 
     var canApplyLockScreenOnly: Bool {
         if previewSelectionStore?.kind == .terminal {
-            return terminalScaleModel != nil && terminalCanStart?() == true && terminalIsActive?() != true
+            return terminalScaleModel != nil && terminalCanStart?() == true
+                && (terminalIsActive?() != true || movesPlayingTerminalToLockScreen)
                 && !hasInstalledWallpaperSessionForControls && !isBusy && !isLifecycleBusy
                 && !lifecycleViewModel.hasActiveOrPendingLifecycleOperation
                 && !wallpaperEngine.runtimeActive && !wallpaperEngine.isBusy
@@ -3019,6 +3020,42 @@ final class AppViewModel: ObservableObject {
             && (!hasInstalledWallpaperSessionForControls && !isLockScreenOnlyModeActiveForControls
                 || hasInstalledVideoSessionForControls
                     && (!isLockScreenOnlyActive && !isPlaybackPaused || isPreviewingVideoReplacement))
+    }
+
+    /// The terminal animation in the preview plays alone on the Desktop and
+    /// the Lock Screen: Lock Screen Only moves it there and gives the Desktop
+    /// back to the user's own wallpaper.
+    private var movesPlayingTerminalToLockScreen: Bool {
+        terminalIsActive?() == true && desktopWallpaperKind == .terminal && lockScreenOnlyKind == nil
+            && !isPreviewingReplacementThroughRemove && terminalScaleModel?.status.running == true
+    }
+
+    /// One wallpaper plays only on the Lock Screen and the Desktop shows the
+    /// user's own wallpaper: it can go back on the Desktop as well.
+    var showsReturnToDesktop: Bool {
+        guard desktopWallpaperKind == nil, let kind = lockScreenOnlyKind else { return false }
+        return kind == .terminal || lockScreenOnlyVideoURL != nil
+    }
+
+    var canReturnLockScreenWallpaperToDesktop: Bool {
+        guard showsReturnToDesktop, !isReplacingWallpaper, isIdleForReplacement else { return false }
+        if lockScreenOnlyKind == .terminal { return terminalScaleModel?.status.running == true }
+        return isControllerAvailable
+    }
+
+    /// Plays the Lock Screen wallpaper on the Desktop too. The preview, even
+    /// of another wallpaper, stays as it is.
+    func returnLockScreenWallpaperToDesktop() {
+        guard canReturnLockScreenWallpaperToDesktop else { return }
+        if lockScreenOnlyKind == .terminal {
+            terminalScaleModel?.movePlaying(toLockScreenOnly: false) { [weak self] succeeded in
+                guard succeeded else { return }
+                self?.showSuccessBanner("Terminal Wallpaper plays on the Desktop and the Lock Screen again.")
+            }
+            return
+        }
+        guard let url = lockScreenOnlyVideoURL else { return }
+        lifecycleViewModel.start(selectedVideoURL: url, hasPendingPreview: true)
     }
 
     // MARK: Main panel
@@ -3318,10 +3355,10 @@ final class AppViewModel: ObservableObject {
             // otherwise the way back is one wallpaper on both.
             return isPreviewingReplacement || placesPreviewBesideDesktop ? .lockScreenOnly : .desktopAndLockScreen
         }
-        // Lock Screen only: another wallpaper in the preview can replace the
-        // Lock Screen one (Apply sets it on both); the playing one moves to
-        // the Desktop too.
-        if isLockScreenOnlyActive { return isPreviewingReplacement ? .lockScreenOnly : .desktopAndLockScreen }
+        // Lock Screen only: this button stays Lock Screen Only (another
+        // preview can replace the Lock Screen wallpaper); the small Back on
+        // the Desktop button puts the playing one on the Desktop too.
+        if lockScreenOnlyKind != nil { return .lockScreenOnly }
         // With its own Lock Screen video, the way back is one wallpaper on
         // both; another preview can still go to the Lock Screen only.
         if separateLockScreenVideoURL != nil, !isPreviewingReplacement { return .desktopAndLockScreen }
@@ -4841,6 +4878,14 @@ final class AppViewModel: ObservableObject {
 
     func applyLockScreenOnly() {
         guard canApplyLockScreenOnly else { return }
+        if previewSelectionStore?.kind == .terminal, movesPlayingTerminalToLockScreen {
+            terminalScaleModel?.movePlaying(toLockScreenOnly: true) { [weak self] succeeded in
+                guard let self, succeeded else { return }
+                showOnLockScreenEnabled = true
+                showSuccessBanner("Terminal Wallpaper plays only on the Lock Screen; your Desktop wallpaper is back.")
+            }
+            return
+        }
         if previewSelectionStore?.kind == .terminal {
             terminalScaleModel?.startLockScreenOnly { [weak self] succeeded in
                 guard let self else { return }

@@ -117,6 +117,8 @@ final class AuraFlowApplication {
                 $0 == .pause ? "Pause Current Wallpaper" : "Resume Current Wallpaper"
             },
             canToggleCurrentPlayback: viewModel.canToggleCurrentPlayback,
+            showsReturnToDesktop: viewModel.showsReturnToDesktop,
+            canReturnToDesktop: viewModel.canReturnLockScreenWallpaperToDesktop && !terminal.isBusy,
             canKeepCurrent: viewModel.canKeepCurrentWallpaper,
             canChooseWallpaper: viewModel.canClearWallpaper,
             canOpenSettings: !viewModel.isBusy,
@@ -140,6 +142,7 @@ final class AuraFlowApplication {
         case .openWindow: showMainWindow()
         case .primary: afterMenuCloses { viewModel.performMainPrimaryAction() }
         case .destination: afterMenuCloses { viewModel.performMainSecondaryAction() }
+        case .returnToDesktop: afterMenuCloses { viewModel.returnLockScreenWallpaperToDesktop() }
         case .currentPlayback: afterMenuCloses { viewModel.toggleCurrentPlayback() }
         case .keepCurrent: afterMenuCloses { viewModel.keepCurrentWallpaper() }
         case .chooseVideo: inWindow { viewModel.chooseVideoFromMenuBar() }

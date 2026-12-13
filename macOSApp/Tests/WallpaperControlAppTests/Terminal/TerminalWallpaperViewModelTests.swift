@@ -1054,3 +1054,50 @@ func theMainWindowReportsTerminalStartsRemovalsAndFailures() async throws {
     try await settleCrossKind(model, terminal) { model.alertMessage != nil }
     #expect(model.alertMessage == TerminalWallpaperControllerError.videoWallpaperAlreadyRunning.localizedDescription)
 }
+
+@Test @MainActor
+func aPlayingTerminalMovesToTheLockScreenOnlyAndBackOnTheDesktop() async throws {
+    let (model, _, terminal, controller, selection, _, cleanup) = try crossKindFixture("terminal-lock-and-back")
+    defer { cleanup() }
+    let pipes = TerminalCommandConfiguration(executable: "/usr/bin/printf", arguments: ["terminal wallpaper"])
+    selection.selectTerminal(.init(command: pipes))
+    model.performMainPrimaryAction()
+    try await settleCrossKind(model, terminal) { terminal.status.running }
+    #expect(model.desktopWallpaperKind == .terminal && !model.showsReturnToDesktop)
+
+    // Playing on both places and in the preview: Lock Screen Only moves it.
+    #expect(model.mainSecondaryDestination == .lockScreenOnly && model.canPerformMainSecondaryAction)
+    model.performMainSecondaryAction()
+    try await settleCrossKind(model, terminal) { controller.currentStatus.config.behavior.lockScreenOnly }
+    #expect(controller.currentStatus.running && controller.startCount == 2)
+    #expect(model.desktopWallpaperKind == nil && model.lockScreenOnlyKind == .terminal)
+    #expect(model.successBannerMessage == "Terminal Wallpaper plays only on the Lock Screen; your Desktop wallpaper is back.")
+    #expect(!model.canPerformMainSecondaryAction, "It already plays only there")
+    #expect(model.showsReturnToDesktop && model.canReturnLockScreenWallpaperToDesktop)
+
+    // Another animation in the preview: the button still brings back the
+    // one on the Lock Screen, not the preview.
+    terminal.executable = "/bin/echo"
+    terminal.argumentsText = "other"
+    selection.selectTerminal(.init(command: .init(executable: "/bin/echo", arguments: ["other"])))
+    model.returnLockScreenWallpaperToDesktop()
+    try await settleCrossKind(model, terminal) { !controller.currentStatus.config.behavior.lockScreenOnly }
+    #expect(controller.currentStatus.running && controller.currentStatus.config.command.executable == "/usr/bin/printf")
+    #expect(model.desktopWallpaperKind == .terminal && !model.showsReturnToDesktop)
+    #expect(model.successBannerMessage == "Terminal Wallpaper plays on the Desktop and the Lock Screen again.")
+}
+
+@Test @MainActor
+func aFailedMoveOfTheTerminalIsReportedInTheMainWindow() async throws {
+    let (model, _, terminal, controller, selection, _, cleanup) = try crossKindFixture("terminal-move-fails")
+    defer { cleanup() }
+    selection.selectTerminal(.init(command: .init(executable: "/usr/bin/printf", arguments: ["terminal wallpaper"])))
+    model.performMainPrimaryAction()
+    try await settleCrossKind(model, terminal) { terminal.status.running }
+    controller.rejectStart = true
+    model.alertMessage = nil
+    model.performMainSecondaryAction()
+    try await settleCrossKind(model, terminal) { model.alertMessage != nil }
+    #expect(model.alertMessage == TerminalWallpaperControllerError.videoWallpaperAlreadyRunning.localizedDescription)
+    #expect(!controller.currentStatus.config.behavior.lockScreenOnly && model.desktopWallpaperKind == .terminal)
+}

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- A Terminal wallpaper playing on the Desktop and the Lock Screen can now move to the Lock Screen only with Lock Only, which gives the Desktop back to your own wallpaper. While a wallpaper plays only on the Lock Screen, a small Back on the Desktop button (also in the menu bar) puts that same wallpaper on the Desktop again, even while another one is in the preview.
 - The main window again confirms Terminal and Wallpaper Engine wallpapers when they start, move to the Lock Screen or are removed, and shows why when they fail. These messages had stayed inside Terminal settings and the Wallpaper Engine library after Apply moved to the main window.
 - Terminal and Wallpaper Engine wallpapers now keep your Desktop wallpaper the same way: after starting, stopping or removing them, or moving them to or from the Lock Screen, AuraFlow puts back your exact Desktop wallpaper if macOS left its stock placeholder while restarting the wallpaper service.
 - Apply always sets the new wallpaper on the Desktop and the Lock Screen. Before, while a wallpaper played on the Lock Screen only, Apply put every new choice there too and the Desktop never changed. Lock Screen Only next to Apply still replaces only the Lock Screen wallpaper.

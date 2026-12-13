@@ -3168,13 +3168,15 @@ private func waitForLifecycle(_ viewModel: AppViewModel, until condition: () -> 
     #expect(controller.clearCallCount == 0)
     #expect(viewModel.isLockScreenOnlyActive)
     #expect(viewModel.nowPlaying.detail.hasPrefix("Lock Screen only"))
-    #expect(viewModel.mainSecondaryDestination == .desktopAndLockScreen)
-    #expect(viewModel.canPerformMainSecondaryAction)
-    // Pressing the destination again does not reinstall the same route.
+    // Lock Screen Only stays where it is; the small button brings it back.
+    #expect(viewModel.mainSecondaryDestination == .lockScreenOnly)
+    #expect(!viewModel.canPerformMainSecondaryAction)
     #expect(viewModel.canApplyLockScreenOnly == false)
+    #expect(viewModel.showsReturnToDesktop && viewModel.canReturnLockScreenWallpaperToDesktop)
 
-    viewModel.performMainSecondaryAction()
-    await waitForLifecycle(viewModel) { viewModel.isRunning }
+    viewModel.returnLockScreenWallpaperToDesktop()
+    await waitForLifecycle(viewModel) { viewModel.isRunning && !viewModel.isLockScreenOnlyActive }
+    #expect(!viewModel.showsReturnToDesktop)
     #expect(controller.startCallCount == 2)
     #expect(controller.resumeCallCount == 0)
     #expect(controller.lastConfiguredVideoURL == first)
@@ -3444,8 +3446,14 @@ private final class MenuIdleTerminal: TerminalWallpaperControlling, @unchecked S
     await waitForLifecycle(viewModel) { controller.lockCallCount == 2 }
     #expect(controller.startCallCount == 0 && viewModel.isLockScreenOnlyActive)
     #expect(viewModel.lockScreenOnlyVideoURL == second.standardizedFileURL)
-    // The one playing there can still move to the Desktop.
-    #expect(viewModel.mainSecondaryDestination == .desktopAndLockScreen)
+    // The one playing there can still move to the Desktop, and the preview
+    // of another wallpaper does not take its place.
+    #expect(viewModel.mainSecondaryDestination == .lockScreenOnly)
+    viewModel.selectLocalVideoForPreview(first)
+    #expect(viewModel.canReturnLockScreenWallpaperToDesktop)
+    viewModel.returnLockScreenWallpaperToDesktop()
+    await waitForLifecycle(viewModel) { viewModel.isRunning && !viewModel.isLockScreenOnlyActive }
+    #expect(controller.lastConfiguredVideoURL == second.standardizedFileURL)
 }
 
 @MainActor

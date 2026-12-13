@@ -32,6 +32,9 @@ struct ControlPanel: View {
             MainControlRowLayout(row: .actions, height: buttonHeight) {
                 primaryButton
                 destinationButton
+                if viewModel.showsReturnToDesktop {
+                    returnToDesktopButton
+                }
                 if let action = viewModel.currentPlaybackAction {
                     currentPlaybackButton(action)
                 }
@@ -104,6 +107,16 @@ struct ControlPanel: View {
                                      id: "destination", help: destination.help,
                                      enabled: viewModel.canPerformMainSecondaryAction) {
             viewModel.performMainSecondaryAction()
+        }
+    }
+
+    /// Puts the wallpaper that plays only on the Lock Screen back on the
+    /// Desktop; it stays on the Lock Screen.
+    private var returnToDesktopButton: some View {
+        MainPanelActionButton("Back on the Desktop", icon: "arrow.uturn.backward", id: "returnToDesktop",
+                              help: "Play the Lock Screen wallpaper on the Desktop too; it stays on the Lock Screen",
+                              enabled: viewModel.canReturnLockScreenWallpaperToDesktop, iconOnly: true) {
+            viewModel.returnLockScreenWallpaperToDesktop()
         }
     }
 

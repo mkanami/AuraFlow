@@ -148,7 +148,7 @@ struct AuraFlowStatusMenuTests {
             _ = (item.target as? NSObject)?.perform(item.action, with: item)
         }
         for item in statusMenu.menu.items where item.representedObject != nil { click(item) }
-        #expect(recorder.performed == [.primary, .destination, .currentPlayback, .keepCurrent, .catalog, .downloaded, .terminal, .chooseVideo,
+        #expect(recorder.performed == [.primary, .destination, .returnToDesktop, .currentPlayback, .keepCurrent, .catalog, .downloaded, .terminal, .chooseVideo,
                                        .openWindow, .settings, .performance, .remove, .quit])
     }
 

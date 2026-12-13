@@ -547,6 +547,23 @@ final class TerminalWallpaperViewModel: ObservableObject {
     }
 
     func start() { applyRuntime(.start) }
+    /// Moves the playing animation between the Desktop with the Lock Screen
+    /// and the Lock Screen alone. It takes the applied configuration, not
+    /// unapplied edits or another animation in the preview.
+    func movePlaying(toLockScreenOnly lockScreenOnly: Bool, onCompletion: ((Bool) -> Void)? = nil) {
+        guard status.running, !isBusy else { onCompletion?(false); return }
+        var applied = status.config
+        applied.behavior.lockScreenOnly = lockScreenOnly
+        let config = applied
+        let controller = controller
+        perform(onCompletion: { [weak self] succeeded in
+            if let self, !succeeded, let failure = self.errorMessage { self.onRuntimeFailure(failure) }
+            onCompletion?(succeeded)
+        }) {
+            lockScreenOnly ? try controller.startLockScreenOnly(config: config) : try controller.start(config: config)
+        }
+    }
+
     func startLockScreenOnly(onCompletion: ((Bool) -> Void)? = nil) {
         applyRuntime(.lockScreenOnly, onCompletion: onCompletion)
     }
