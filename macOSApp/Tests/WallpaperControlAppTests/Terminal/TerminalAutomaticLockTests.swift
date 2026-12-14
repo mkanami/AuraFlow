@@ -25,7 +25,12 @@ struct TerminalAutomaticLockTests {
         try await Task.sleep(for: .milliseconds(10))
         #expect(starts == 0)
         locked = true
-        try await Task.sleep(for: .milliseconds(70))
+        // Await the presentation instead of a fixed delay: hosted CI runners
+        // coalesce timers well past 70 ms. Timing is covered separately below.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while (preparations.last != true || starts != (automatic ? 0 : 1)), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
         #expect(preparations.last == true)
         #expect(starts == (automatic ? 0 : 1))
         presentation.stop()
