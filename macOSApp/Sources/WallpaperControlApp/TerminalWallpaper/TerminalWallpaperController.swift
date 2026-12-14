@@ -125,7 +125,7 @@ enum TerminalWallpaperControllerError: LocalizedError, Equatable {
         case .lockScreenVideoAlreadyRunning:
             return "Stop the Lock Screen-only video before using Terminal Wallpaper on the Lock Screen."
         case .lockScreenFrameNotReady:
-            return "Terminal Wallpaper has not published a fresh Lock Screen frame yet. Check Runtime health and try Restart."
+            return "The Terminal animation did not draw its first Lock Screen frame within \(Int(NativeTerminalWallpaperController.lockScreenFrameTimeout)) seconds. Try again; if it keeps failing, choose the animation again in Terminal."
         case .guiApplicationNotSupported:
             return "A GUI .app cannot be rendered as a terminal wallpaper. Choose a command-line executable or TUI app."
         }
@@ -780,29 +780,42 @@ final class NativeTerminalWallpaperController: TerminalWallpaperControlling, @un
         }
     }
 
-    private static func waitForLockScreenFrame(
+    /// How long a Start waits for the helper's first Lock Screen frame. A
+    /// helper launched just now loads AppKit and Metal and starts its program
+    /// first; right after login or wake, beside a video that is starting too,
+    /// that takes well over the few seconds a running helper needs.
+    static let lockScreenFrameTimeout: TimeInterval = 20
+
+    static func waitForLockScreenFrame(
         in store: TerminalWallpaperRuntimeStore,
         startedAt: TimeInterval,
-        previousRevision: String?
+        previousRevision: String?,
+        timeout: TimeInterval = lockScreenFrameTimeout,
+        now: () -> Date = Date.init,
+        sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
     ) -> Bool {
-        let deadline = Date().addingTimeInterval(3.5)
+        let deadline = now().addingTimeInterval(timeout)
         repeat {
-            let now = Date().timeIntervalSince1970
-            let expectedPID = store.loadPID()
+            let time = now().timeIntervalSince1970
+            // No frame can come without a live helper.
+            guard let expectedPID = store.loadPID(), store.processIsAlive(pid: expectedPID) else { return false }
             let heartbeat = store.loadLockScreenHeartbeat()
             let revision = lockScreenFrameRevision(in: store)
-            if let expectedPID,
-               store.processIsAlive(pid: expectedPID),
-               heartbeat?.pid == expectedPID,
-               let heartbeat,
+            if let heartbeat,
+               heartbeat.pid == expectedPID,
                heartbeat.updatedAt > startedAt,
-               heartbeat.isFresh(at: now),
+               heartbeat.isFresh(at: time),
                revision != nil,
                revision != previousRevision {
                 return true
             }
-            Thread.sleep(forTimeInterval: 0.05)
-        } while Date() < deadline
+            // Nor after the helper reported that its program failed.
+            if let health = store.loadHealth(), health.agentPID == expectedPID,
+               health.updatedAt > startedAt, health.lastError != nil {
+                return false
+            }
+            sleep(0.05)
+        } while now() < deadline
         return false
     }
 

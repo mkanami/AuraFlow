@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A Terminal animation started on the Lock Screen right after login or wake, beside a Desktop video, gets up to 20 seconds for its first frame instead of failing after 3.5 seconds; the wait still ends at once when the helper quits or its program fails, and the message says what happened and what to try.
+- Stopping the Terminal Wallpaper helper, including after a failed start, lets it hand the Desktop and Lock Screen back to your own wallpaper instead of leaving a black screen.
+
 ## 1.3.6 — 2026-11-19
 
 - Refresh the existing 1.3.6 downloads on 2026-12-14 as **1.3.6 UX upgrade**, retaining version 1.3.6 and build 17:

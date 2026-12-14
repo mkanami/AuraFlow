@@ -806,6 +806,22 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+/// Turns the stop signals into an orderly quit on the main queue.
+enum TerminalAgentTermination {
+    static let signals: [Int32] = [SIGTERM, SIGINT]
+
+    static func install(signals: [Int32] = signals, queue: DispatchQueue = .main,
+                        _ quit: @escaping @Sendable () -> Void) -> [DispatchSourceSignal] {
+        signals.map { sig in
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: queue)
+            source.setEventHandler(handler: quit)
+            source.resume()
+            return source
+        }
+    }
+}
+
 @main
 struct AuraTerminalWallpaperAgentMain {
     static func main() {
@@ -821,7 +837,11 @@ struct AuraTerminalWallpaperAgentMain {
         let delegate = TerminalWallpaperAgentDelegate(configurationURL: configurationURL)
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
-        app.run()
+        // AuraFlow stops this helper with SIGTERM. Quit through AppKit so
+        // applicationWillTerminate hands the Desktop and Lock Screen back;
+        // dying on the signal would leave them on a surface nobody draws.
+        let signalSources = TerminalAgentTermination.install { Task { @MainActor in NSApp.terminate(nil) } }
+        withExtendedLifetime(signalSources) { app.run() }
     }
 }
 
