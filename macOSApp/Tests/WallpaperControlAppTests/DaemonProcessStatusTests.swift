@@ -169,3 +169,74 @@ private func stopStatusFixtureProcess(_ process: Process) {
     fixture.store.markLockScreenOnlyAgent(false)
     #expect(fixture.store.isLockScreenAgentReady() == false)
 }
+
+/// A new AuraFlow version installs its runtime helper over the running one
+/// with FileManager.replaceItemAt. macOS then stops resolving the running
+/// helper's path; before this was handled, the helper quit as if it had lost
+/// ownership and the app, seeing no helper, did not restart it, so updating
+/// AuraFlow stopped the wallpaper.
+@Test func theRunningHelperStaysOwnedAfterItsExecutableIsReplaced() throws {
+    let fixture = try makeDaemonStatusStore()
+    defer { try? FileManager.default.removeItem(at: fixture.root) }
+    let runtime = fixture.root.appendingPathComponent("Runtime", isDirectory: true)
+    try FileManager.default.createDirectory(at: runtime, withIntermediateDirectories: true)
+    let helper = runtime.appendingPathComponent("AuraWallpaperAgent")
+    try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/tail"), to: helper)
+    // A copied platform binary only runs outside /usr/bin once re-signed.
+    let sign = Process()
+    sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+    sign.arguments = ["--force", "--sign", "-", helper.path]
+    sign.standardOutput = FileHandle.nullDevice
+    sign.standardError = FileHandle.nullDevice
+    try sign.run()
+    sign.waitUntilExit()
+    try #require(sign.terminationStatus == 0)
+
+    let process = Process()
+    process.executableURL = helper
+    process.arguments = ["-f", "/dev/null"]
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    defer { stopStatusFixtureProcess(process) }
+    let manager = DaemonProcessManager(store: fixture.store)
+    var observed: ObservedDaemonProcess?
+    for _ in 0..<100 {
+        observed = manager.observedProcess(for: Int(process.processIdentifier))
+        if observed?.executablePath != nil { break }
+        usleep(10_000)
+    }
+    try #require(observed?.executablePath != nil)
+    try fixture.store.savePID(process.processIdentifier)
+    #expect(manager.processStatus == .owned)
+    #expect(fixture.store.ownsRuntimeProcess(process.processIdentifier))
+
+    let update = runtime.appendingPathComponent(".AuraWallpaperAgent.update.tmp")
+    try FileManager.default.copyItem(at: helper, to: update)
+    try Data("new version".utf8).write(to: update)
+    _ = try FileManager.default.replaceItemAt(helper, withItemAt: update)
+
+    let afterUpdate = manager.observedProcess(for: Int(process.processIdentifier))
+    #expect(afterUpdate?.processName == "AuraWallpaperAgent")
+    #expect(manager.processStatus == .owned, "The helper that is still running must not look gone")
+    #expect(manager.isRunning)
+    #expect(fixture.store.ownsRuntimeProcess(process.processIdentifier),
+            "The helper must not give up its wallpaper because a newer copy was installed")
+    #expect(manager.terminate(timeout: 2).succeeded, "The app can stop it to start the new version")
+}
+
+@Test func aReplacedExecutableIsMatchedOnlyByStartTimeAndName() {
+    let expected = DaemonProcessIdentity(
+        executablePath: "/Users/u/Library/Application Support/AuraFlow/Runtime/AuraWallpaperAgent",
+        startTimeMicros: 1_797_290_372_887_814)
+    func observed(_ path: String?, _ name: String, _ start: Int64 = 1_797_290_372_887_814) -> ObservedDaemonProcess {
+        ObservedDaemonProcess(executablePath: path, processName: name, startTimeMicros: start)
+    }
+    #expect(observed(expected.executablePath, "AuraWallpaperAgent").matches(expected))
+    #expect(observed(nil, "AuraWallpaperAgent").matches(expected))
+    #expect(observed(nil, "AuraWallpaperAge").matches(expected), "Short process names are truncated")
+    #expect(!observed(nil, "AuraWallpaperAgent", 1).matches(expected), "A reused PID started at another time")
+    #expect(!observed(nil, "tail").matches(expected))
+    #expect(!observed(nil, "").matches(expected))
+    #expect(!observed("/usr/bin/tail", "AuraWallpaperAgent").matches(expected), "A readable path must match")
+}

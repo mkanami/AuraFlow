@@ -6,6 +6,31 @@ struct DaemonProcessIdentity: Codable, Equatable {
     var startTimeMicros: Int64
 }
 
+/// What macOS reports about a live process. `executablePath` is nil once the
+/// running executable has been replaced on disk: `FileManager.replaceItemAt`
+/// swaps the new file in and deletes the old one, after which `proc_pidpath`
+/// fails for the process still running it. A new AuraFlow version installs its
+/// runtime helper exactly that way, so the helper must stay recognizable.
+struct ObservedDaemonProcess: Equatable {
+    var executablePath: String?
+    var processName: String
+    var startTimeMicros: Int64
+
+    /// The same PID, started at the same microsecond, running a program of
+    /// the recorded name is the recorded process; PID reuse cannot repeat
+    /// the start time. A readable path must still match exactly.
+    func matches(_ expected: DaemonProcessIdentity) -> Bool {
+        guard startTimeMicros == expected.startTimeMicros else { return false }
+        if let executablePath {
+            return executablePath == expected.executablePath
+        }
+        let expectedName = (expected.executablePath as NSString).lastPathComponent
+        return !processName.isEmpty
+            && (processName == expectedName
+                || (processName.count >= 15 && expectedName.hasPrefix(processName)))
+    }
+}
+
 /// Result of verifying the process represented by the persisted daemon PID.
 ///
 /// A PID is not sufficient evidence of ownership: the operating system can
@@ -229,22 +254,24 @@ public final class DaemonProcessManager {
             break
         }
 
-        guard let actual = processIdentity(for: pid) else {
+        guard let observed = observedProcess(for: pid) else {
             // An identity that cannot be read is not proof that the process
             // is foreign; it is simply not safe to call it AuraFlow-owned.
             return .unknown
         }
         if let expected = loadIdentity() {
-            return expected == actual ? .owned : .identityMismatch
+            return observed.matches(expected) ? .owned : .identityMismatch
         }
 
         // Native helpers from versions before identity persistence can still
         // be managed when proc_pidpath matches a path explicitly owned by
         // AuraFlow: the current helper, an old app-bundle helper, or the path
         // captured from AuraFlow's LaunchAgent before migration.
-        guard !expectedExecutablePaths.isEmpty else { return .unknown }
+        guard !expectedExecutablePaths.isEmpty, let executablePath = observed.executablePath else {
+            return .unknown
+        }
         if expectedExecutablePaths.contains(
-            Self.normalizedExecutablePath(actual.executablePath)
+            Self.normalizedExecutablePath(executablePath)
         ) {
             return .owned
         }
@@ -265,11 +292,11 @@ public final class DaemonProcessManager {
     public func ownsRuntimeProcess(_ pid: Int32 = getpid()) -> Bool {
         guard store.loadPID() == Int(pid),
               let expected = loadIdentity(),
-              let actual = processIdentity(for: Int(pid))
+              let observed = observedProcess(for: Int(pid))
         else {
             return false
         }
-        return expected == actual
+        return observed.matches(expected)
     }
 
     @discardableResult
@@ -530,20 +557,23 @@ public final class DaemonProcessManager {
         guard Self.isProcessAlive(pid: pid) else {
             return .alreadyExited
         }
-        guard let actual = processIdentity(for: pid) else {
+        guard let observed = observedProcess(for: pid) else {
             if reapExitedChildProcess(pid) {
                 return .alreadyExited
             }
             return .unavailable
         }
         if let expected = loadIdentity() {
-            return expected == actual ? .matched : .mismatch
+            return observed.matches(expected) ? .matched : .mismatch
         }
         guard !expectedExecutablePaths.isEmpty else {
             return .mismatch
         }
+        guard let executablePath = observed.executablePath else {
+            return .unavailable
+        }
         return expectedExecutablePaths.contains(
-            Self.normalizedExecutablePath(actual.executablePath)
+            Self.normalizedExecutablePath(executablePath)
         )
             ? .matched
             : .mismatch
@@ -561,12 +591,23 @@ public final class DaemonProcessManager {
         return try? JSONDecoder().decode(DaemonProcessIdentity.self, from: data)
     }
 
+    /// The identity recorded for a new helper; it needs the executable path.
     private func processIdentity(for pid: Int) -> DaemonProcessIdentity? {
-        guard pid > 0 else { return nil }
-        var path = [Int8](repeating: 0, count: 4_096)
-        guard proc_pidpath(pid_t(pid), &path, UInt32(path.count)) > 0 else {
+        guard let observed = observedProcess(for: pid),
+              let executablePath = observed.executablePath
+        else {
             return nil
         }
+        return DaemonProcessIdentity(
+            executablePath: executablePath,
+            startTimeMicros: observed.startTimeMicros
+        )
+    }
+
+    func observedProcess(for pid: Int) -> ObservedDaemonProcess? {
+        guard pid > 0 else { return nil }
+        var path = [Int8](repeating: 0, count: 4_096)
+        let pathLength = proc_pidpath(pid_t(pid), &path, UInt32(path.count))
 
         var processInfo = proc_bsdinfo()
         let infoSize = proc_pidinfo(
@@ -583,8 +624,12 @@ public final class DaemonProcessManager {
         let startTimeMicros = Int64(processInfo.pbi_start_tvsec) * 1_000_000
             + Int64(processInfo.pbi_start_tvusec)
         let pathBytes = path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
-        return DaemonProcessIdentity(
-            executablePath: String(decoding: pathBytes, as: UTF8.self),
+        let processName = withUnsafeBytes(of: processInfo.pbi_name) { raw in
+            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        return ObservedDaemonProcess(
+            executablePath: pathLength > 0 ? String(decoding: pathBytes, as: UTF8.self) : nil,
+            processName: processName,
             startTimeMicros: startTimeMicros
         )
     }
