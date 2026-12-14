@@ -1,0 +1,149 @@
+name: Verify published release
+
+# Checks the archives people actually download from GitHub Releases, on a real
+# Intel Mac and on Apple Silicon, and runs the Swift tests of the release's
+# source commit on Intel. GitHub retired its macOS 13 runners in December
+# 2025, so macOS 13 is covered by the deployment target of every binary and
+# library the app links, not by a macOS 13 machine.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to verify (empty for the latest release)
+        required: false
+        default: ''
+      run_intel_tests:
+        description: Also run the Swift test suite on Intel
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-release-${{ inputs.tag || github.event.release.tag_name || 'latest' }}
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+
+jobs:
+  archives:
+    name: Release archives on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # macos-15-intel is real x86_64 hardware; the arm64 runners also run
+        # the x86_64 slices under Rosetta.
+        os: [macos-15-intel, macos-15, macos-26]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download the published archives
+        shell: bash
+        run: |
+          sw_vers
+          uname -m
+          tag_args=()
+          [[ -n "$RELEASE_TAG" ]] && tag_args=("$RELEASE_TAG")
+          gh release download "${tag_args[@]}" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern AuraFlow.dmg --pattern AuraFlow.zip --pattern SHA256SUMS --pattern BUILD-METADATA.txt
+          (cd dist && shasum -a 256 -c SHA256SUMS)
+          cat dist/BUILD-METADATA.txt
+
+      - name: Unpack the ZIP and DMG and compare them
+        shell: bash
+        run: |
+          ditto -x -k dist/AuraFlow.zip "$RUNNER_TEMP/zip"
+          codesign --verify --deep --strict "$RUNNER_TEMP/zip/AuraFlow.app"
+          hdiutil verify dist/AuraFlow.dmg
+          mount_path="$RUNNER_TEMP/dmg"
+          mkdir -p "$mount_path"
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount_path" dist/AuraFlow.dmg
+          codesign --verify --deep --strict "$mount_path/AuraFlow.app"
+          diff -rq "$mount_path/AuraFlow.app" "$RUNNER_TEMP/zip/AuraFlow.app"
+          hdiutil detach "$mount_path"
+
+      - name: Install Rosetta for the x86_64 slices
+        if: runner.arch == 'ARM64'
+        run: sudo /usr/sbin/softwareupdate --install-rosetta --agree-to-license
+
+      - name: Check macOS 13 targets, linked libraries and the bundled ffmpeg
+        shell: bash
+        run: |
+          arch_args=(--arch x86_64)
+          [[ "$(uname -m)" == "arm64" ]] && arch_args+=(--arch arm64)
+          python3 .github/scripts/verify_release_bundle.py "$RUNNER_TEMP/zip/AuraFlow.app" "${arch_args[@]}" \
+            --video macOSApp/Tests/WallpaperControlAppTests/Fixtures/wallpaper-with-audio.mp4
+
+      - name: Launch the installed app and verify its resources
+        shell: bash
+        run: |
+          arch_args=(--arch x86_64)
+          [[ "$(uname -m)" == "arm64" ]] && arch_args+=(--arch arm64)
+          python3 scripts/packaged_app_smoke.py "$RUNNER_TEMP/zip/AuraFlow.app" "${arch_args[@]}" --launch
+
+  intel-tests:
+    name: Swift tests on Intel
+    if: github.event_name == 'release' || inputs.run_intel_tests
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    steps:
+      - name: Resolve the release source commit
+        id: source
+        shell: bash
+        run: |
+          tag_args=()
+          [[ -n "$RELEASE_TAG" ]] && tag_args=("$RELEASE_TAG")
+          gh release download "${tag_args[@]}" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/meta" \
+            --pattern BUILD-METADATA.txt
+          commit="$(awk -F': ' '/^Source commit:/ { print $2; exit }' "$RUNNER_TEMP/meta/BUILD-METADATA.txt")"
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No source commit in BUILD-METADATA.txt"; exit 1; }
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "Testing $commit on $(uname -m), macOS $(sw_vers -productVersion)"
+
+      - name: Checkout the release source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.source.outputs.commit }}
+
+      - name: Select Xcode toolchain
+        shell: bash
+        run: |
+          selected_record="$({
+            for candidate in /Applications/Xcode*.app; do
+              developer_dir="$candidate/Contents/Developer"
+              [[ -d "$developer_dir" ]] || continue
+              testing_module="$developer_dir/Platforms/MacOSX.platform/Developer/Library/Frameworks/Testing.framework/Modules/Testing.swiftmodule"
+              if [[ -d "$testing_module" ]]; then
+                version="$(DEVELOPER_DIR="$developer_dir" xcodebuild -version | awk '/^Xcode / { print $2; exit }')"
+                printf '%s\t%s\n' "$version" "$candidate"
+              fi
+            done
+          } | sort -nr | head -n 1)"
+          selected_app="${selected_record#*$'\t'}"
+          if [[ -z "$selected_record" || ! -d "$selected_app/Contents/Developer" ]]; then
+            echo "::error::No installed Xcode toolchain provides the Swift Testing module" >&2
+            exit 1
+          fi
+          echo "DEVELOPER_DIR=$selected_app/Contents/Developer" >> "${GITHUB_ENV}"
+          DEVELOPER_DIR="$selected_app/Contents/Developer" xcodebuild -version
+
+      - name: Install video test dependencies
+        shell: bash
+        run: |
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg
+          fi
+          ffmpeg -version | head -1
+
+      - name: Run Swift tests
+        shell: bash
+        run: ./scripts/test_macos_app.sh
