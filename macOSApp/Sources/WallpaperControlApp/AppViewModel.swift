@@ -1038,7 +1038,7 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
     /// Turns the agent's health label into the cause and next step shown to
     /// the user. The raw label stays in the log.
     static let startRetryAdvice =
-        "Press Set Wallpaper again to retry, or turn off Play on Lock Screen in Settings."
+        "Set the wallpaper again to retry, or turn off Play on Lock Screen in Settings > General."
 
     static func sharedLockScreenReadinessFailure(
         healthReason: String?,
@@ -1064,7 +1064,7 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         if let desktop = detail(after: "desktop-store-restoration-failed: ") {
             return "macOS did not finish restoring the Desktop wallpaper settings after preparing the Lock Screen. \(desktop) \(retry)"
         }
-        return "macOS did not finish preparing it within \(Int(timeout)) seconds. Lock the Mac to check it. If the old wallpaper still appears: \(retry)"
+        return "macOS has not finished preparing it after \(Int(timeout)) seconds, which can happen while the Mac is busy. This notice goes away once it is ready. If it stays: \(retry)"
     }
 
     func status() throws -> ControlStatus {
@@ -1522,7 +1522,7 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         defer { Task { await asyncLifecycleGate.release() } }
         guard daemonProcessManager.isRunning, !store.isLockScreenOnlyMode() else {
             throw NativeWallpaperControllerError.unavailable(
-                "There is no Desktop video wallpaper to keep. Choose Set Wallpaper for the terminal animation instead."
+                "There is no Desktop video wallpaper to keep. Use Set on Both for the terminal animation instead."
             )
         }
         let previousOwner = store.loadLockScreenOwner()
@@ -3338,7 +3338,7 @@ final class AppViewModel: ObservableObject {
             guard self.installedWallpaperKind == nil, self.isIdleForReplacement else {
                 self.isReplacingWallpaper = false
                 if self.alertMessage == nil {
-                    self.alertMessage = "Could not switch wallpapers: the playing wallpaper did not stop. Choose Remove Wallpaper… under ⋯, then Set Wallpaper."
+                    self.alertMessage = "Could not switch wallpapers: the playing wallpaper did not stop. Choose Remove Wallpaper… under ⋯, then set the wallpaper again."
                 }
                 return
             }
@@ -4697,7 +4697,7 @@ final class AppViewModel: ObservableObject {
                 closeDownloadedWallpapers()
                 selectVideoForPreview(
                     resolvedURL,
-                    summary: "Wallpaper loaded into preview. Press Set Wallpaper to apply it.",
+                    summary: "Wallpaper loaded into preview. Press Set on Both, Desktop or Lock Screen to apply it.",
                     posterURL: wallpaper.effectivePreviewURL,
                     posterRefererURL: wallpaper.sourcePageURL,
                     posterTitle: wallpaper.title
@@ -6575,7 +6575,7 @@ final class AppViewModel: ObservableObject {
         )
         selectVideoForPreview(
             localURL,
-            summary: "Wallpaper downloaded to preview. Press Set Wallpaper to apply it.",
+            summary: "Wallpaper downloaded to preview. Press Set on Both, Desktop or Lock Screen to apply it.",
             posterURL: wallpaper.previewImageURL,
             posterRefererURL: wallpaper.sourcePageURL,
             posterTitle: wallpaper.title
@@ -6592,7 +6592,7 @@ final class AppViewModel: ObservableObject {
         scheduleLocalWallpaperImport(for: normalizedURL)
         selectVideoForPreview(
             normalizedURL,
-            summary: "Video loaded into preview. Press Set Wallpaper to apply it.",
+            summary: "Video loaded into preview. Press Set on Both, Desktop or Lock Screen to apply it.",
             posterTitle: normalizedURL.deletingPathExtension().lastPathComponent
         )
     }

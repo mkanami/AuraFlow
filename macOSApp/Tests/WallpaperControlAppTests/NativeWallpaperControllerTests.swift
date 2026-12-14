@@ -3014,15 +3014,16 @@ func lockScreenReadinessFailuresNameTheCauseAndTheNextStep(reason: String, cause
     let message = NativeWallpaperController.sharedLockScreenReadinessFailure(
         healthReason: reason, timeout: 15)
     #expect(message.contains(cause))
-    #expect(message.contains("Press Set Wallpaper again"))
+    #expect(message.contains("Set the wallpaper again to retry"))
     #expect(!message.contains(reason.split(separator: ":")[0]), "The raw health label stays in the log")
 }
 
 @Test func lockScreenReadinessTimeoutExplainsWhatToCheck() {
     let message = NativeWallpaperController.sharedLockScreenReadinessFailure(
         healthReason: nil, timeout: 15)
-    #expect(message.contains("within 15 seconds"))
-    #expect(message.contains("Lock the Mac to check it"))
+    #expect(message.contains("after 15 seconds"))
+    #expect(message.contains("goes away once it is ready"))
+    #expect(!message.contains("Set Wallpaper"), "The main window has no Set Wallpaper button")
     #expect(NativeWallpaperController.sharedLockScreenFailureIsFinal("native-lock-bridge-not-ready"))
     #expect(NativeWallpaperController.sharedLockScreenFailureIsFinal("lock-screen-rearm-failed: x"))
     #expect(!NativeWallpaperController.sharedLockScreenFailureIsFinal("native-lock-bridge-ready"))

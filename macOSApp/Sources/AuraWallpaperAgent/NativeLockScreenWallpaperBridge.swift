@@ -48,6 +48,12 @@ final class NativeLockScreenWallpaperBridge: NativeLockScreenBridging, @unchecke
         category: "native-lock-screen-client"
     )
     private let requestTimeout: TimeInterval
+    /// Bound for the launch handshake (capabilities and prepare). A cold
+    /// bridge process on a busy Mac, or right after macOS restarted its
+    /// wallpaper service, can take several seconds before it answers at all;
+    /// failing it on the per-request bound left the Lock Screen unprepared
+    /// until the next Set.
+    private let launchTimeout: TimeInterval
 
     private let executableURL: URL?
     private let ioQueue = DispatchQueue(
@@ -67,9 +73,15 @@ final class NativeLockScreenWallpaperBridge: NativeLockScreenBridging, @unchecke
     private var requestTimeouts: [String: DispatchWorkItem] = [:]
     private var preparationWaiters: [@Sendable (Bool) -> Void] = []
 
-    init(executableURL: URL?, requestTimeout: TimeInterval = 5.0) {
+    init(executableURL: URL?, requestTimeout: TimeInterval = 5.0, launchTimeout: TimeInterval? = nil) {
         self.executableURL = executableURL
         self.requestTimeout = requestTimeout
+        self.launchTimeout = max(requestTimeout, launchTimeout ?? requestTimeout * 4)
+    }
+
+    /// How long one request may go unanswered before the transport fails.
+    func timeout(for action: NativeLockScreenBridgeAction) -> TimeInterval {
+        action == .capabilities || action == .prepare ? launchTimeout : requestTimeout
     }
 
     var isReady: Bool {
@@ -328,7 +340,7 @@ final class NativeLockScreenWallpaperBridge: NativeLockScreenBridging, @unchecke
             return false
         }
         ioQueue.asyncAfter(
-            deadline: .now() + requestTimeout,
+            deadline: .now() + self.timeout(for: action),
             execute: timeout
         )
         return true

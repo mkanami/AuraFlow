@@ -890,7 +890,7 @@ private func pngData(for image: CGImage) -> Data {
     #expect(viewModel.isRunning == false)
     #expect(
         viewModel.statusMessage
-            == "Wallpaper downloaded to preview. Press Set Wallpaper to apply it."
+            == "Wallpaper downloaded to preview. Press Set on Both, Desktop or Lock Screen to apply it."
     )
 }
 

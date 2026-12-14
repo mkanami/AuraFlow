@@ -105,7 +105,7 @@ their still frame on the Lock Screen, so they go on both places or on the Deskto
 
 | Tab | Contents |
 | --- | --- |
-| **General** | Launch at login, Pause for full-screen apps, Play AuraFlow on Lock Screen. |
+| **General** | Launch at login, Pause for full-screen apps, Play on Lock Screen. |
 | **Playback** | Blend Interpolation (60 fps) and Scale Algorithm. |
 | **Effects** | Wallpaper effects. |
 | **Videos & Storage** | Video Optimization for imported videos and Clear Cache & Downloads. |

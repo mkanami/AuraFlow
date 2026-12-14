@@ -44,7 +44,7 @@ public enum AerialLockScreenInstallerError: LocalizedError {
         case .wallpaperStoreUnavailable:
             return "The macOS wallpaper store is not available."
         case .aerialAssetUnavailable:
-            return "This Mac has no downloaded Aerial wallpaper that is free to carry the Lock Screen video, so AuraFlow uses its screen saver on the Lock Screen instead. To play it on the Lock Screen itself, download one Aerial in System Settings > Wallpaper, switch back to your wallpaper, then press Set Wallpaper again."
+            return "This Mac has no downloaded Aerial wallpaper that is free to carry the Lock Screen video, so AuraFlow uses its screen saver on the Lock Screen instead. To play it on the Lock Screen itself, download one Aerial in System Settings > Wallpaper, switch back to your wallpaper, then press Set on Both again."
         case .malformedWallpaperStore:
             return "The macOS wallpaper store could not be read safely."
         case .wallpaperStoreUpdateFailed:

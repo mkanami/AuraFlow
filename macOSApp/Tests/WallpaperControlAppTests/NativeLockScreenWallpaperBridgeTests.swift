@@ -7,6 +7,7 @@ private enum NativeBridgeFixtureMode {
     case responds
     case exitsDuringRequest
     case doesNotRespond
+    case slowColdStart(TimeInterval)
     case sendsMalformedJSON
     case rejectsPrepare
     case cancelsShow(String, Bool)
@@ -75,6 +76,10 @@ private final class NativeBridgeFixture {
             return "#!/bin/sh\nexit 0\n"
         case .doesNotRespond:
             return "#!/bin/sh\nwhile IFS= read -r line; do :; done\n"
+        case .slowColdStart(let delay):
+            // A cold process on a busy Mac answers nothing until it has loaded.
+            return "#!/bin/sh\nsleep \(delay)\n"
+                + responseLoop(exitOnShutdown: true).dropFirst("#!/bin/sh\n".count)
         case .sendsMalformedJSON:
             return "#!/bin/sh\nwhile IFS= read -r line; do printf '%s\\n' '{not-json}'; done\n"
         case .rejectsPrepare:
@@ -451,6 +456,34 @@ func nativeBridgeCancellationKeepsTransportReady(reason: String, structured: Boo
     #expect(await awaitBridgeResult { bridge.prepare(completion: $0) } == false)
     #expect(bridge.isReady == false)
     stopBridge(bridge, fixture: fixture)
+}
+
+@Test func nativeBridgeGivesAColdProcessLongerThanOneRequestToAnswer() async throws {
+    // The bridge relaunches after macOS restarts its wallpaper service, often
+    // while the Mac is busy. A first answer slower than one request bound
+    // must still prepare the Lock Screen instead of failing it until the
+    // next Set.
+    let fixture = try NativeBridgeFixture(.slowColdStart(0.8))
+    defer { fixture.cleanup() }
+    let bridge = NativeLockScreenWallpaperBridge(
+        executableURL: fixture.executableURL,
+        requestTimeout: 0.5
+    )
+    #expect(bridge.timeout(for: .capabilities) == 2)
+    #expect(bridge.timeout(for: .prepare) == 2)
+    #expect(bridge.timeout(for: .show) == 0.5)
+    #expect(await awaitBridgeResult { bridge.prepare(completion: $0) })
+    #expect(bridge.isReady)
+    stopBridge(bridge, fixture: fixture)
+}
+
+@Test func nativeBridgeLaunchBoundDefaultsToTwentySecondsAndNeverShrinks() {
+    let production = NativeLockScreenWallpaperBridge(executableURL: nil)
+    #expect(production.timeout(for: .capabilities) == 20)
+    #expect(production.timeout(for: .prepare) == 20)
+    #expect(production.timeout(for: .show) == 5)
+    let explicit = NativeLockScreenWallpaperBridge(executableURL: nil, requestTimeout: 5, launchTimeout: 1)
+    #expect(explicit.timeout(for: .capabilities) == 5)
 }
 
 @Test func nativeBridgeIgnoresMalformedJSONUntilTimeout() async throws {
