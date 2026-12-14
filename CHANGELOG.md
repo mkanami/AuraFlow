@@ -4,6 +4,7 @@
 
 - A Terminal animation started on the Lock Screen right after login or wake, beside a Desktop video, gets up to 20 seconds for its first frame instead of failing after 3.5 seconds; the wait still ends at once when the helper quits or its program fails, and the message says what happened and what to try.
 - Stopping the Terminal Wallpaper helper, including after a failed start, lets it hand the Desktop and Lock Screen back to your own wallpaper instead of leaving a black screen.
+- Video conversion, catalog previews and frame blending encode H.264 with the Mac's own VideoToolbox encoder instead of x264: several times faster, at the same measured quality with somewhat larger files. The bundled ffmpeg keeps only the formats and filters AuraFlow uses, which halves it (51 MB to 25 MB) and makes it LGPL instead of GPL.
 
 ## 1.3.6 — 2026-11-19
 

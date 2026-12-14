@@ -1,4 +1,5 @@
 import AVFoundation
+import AuraWallpaperCore
 import CoreGraphics
 import CoreMedia
 import CryptoKit
@@ -231,9 +232,7 @@ final class VideoOptimizer {
             "-sn",
             "-dn",
             "-pix_fmt", "yuv420p",
-            "-c:v", "libx264",
-            "-preset", "ultrafast",
-            "-crf", "28",
+        ] + H264EncoderArguments.arguments(for: .preview) + [
             "-vf", "scale=min(960\\,iw):min(540\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2",
             "-movflags", "+faststart",
             "-f", "mp4",
@@ -854,15 +853,13 @@ final class VideoOptimizer {
             "-dn",
             "-pix_fmt",
             "yuv420p",
-            "-c:v",
-            "libx264",
         ]
 
         switch settings.profile {
         case .quality:
-            args.append(contentsOf: ["-preset", "slow", "-crf", "17"])
+            args.append(contentsOf: H264EncoderArguments.arguments(for: .quality))
         case .balanced:
-            args.append(contentsOf: ["-preset", "medium", "-crf", "19"])
+            args.append(contentsOf: H264EncoderArguments.arguments(for: .balanced))
             args.append(
                 contentsOf: [
                     "-vf",

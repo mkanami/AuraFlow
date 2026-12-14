@@ -41,6 +41,7 @@ public struct VideoFrameBlendCache: Sendable {
             throw BlendError.failed("No video track for frame blending.")
         }
         let sourceFPS = Double(try await track.load(.nominalFrameRate))
+        let naturalSize = try await track.load(.naturalSize)
         let duration = CMTimeGetSeconds(try await asset.load(.duration))
         guard duration.isFinite, duration > 0 else { throw BlendError.failed("Invalid video duration.") }
         // Native 60+ fps video already supplies the target cadence. Avoid a
@@ -58,8 +59,10 @@ public struct VideoFrameBlendCache: Sendable {
         let args = ["-y", "-hide_banner", "-loglevel", "error", "-i", source.path,
                     "-map", "0:v:0", "-map", "0:a?", "-c:a", "aac", "-sn", "-dn", "-vf",
                     "tpad=stop_mode=clone:stop_duration=1,minterpolate=fps=\(fps):mi_mode=blend:scd=none",
-                    "-t", String(duration), "-c:v", "libx264", "-preset", "fast", "-crf", "16",
-                    "-pix_fmt", "yuv420p", "-movflags", "+faststart", temporary.path]
+                    "-t", String(duration)]
+            + H264EncoderArguments.arguments(for: .frameBlend, width: Int(abs(naturalSize.width)),
+                                             height: Int(abs(naturalSize.height)))
+            + ["-pix_fmt", "yuv420p", "-movflags", "+faststart", temporary.path]
         let job = BlendProcess()
         try await withTaskCancellationHandler {
             try await job.run(executable, arguments: args)
