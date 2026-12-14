@@ -1370,3 +1370,52 @@ func aPlaceAWallpaperCantPlayOnSaysWhy() async throws {
     try await Task.sleep(for: .milliseconds(100))
     #expect(controller.startCount == 0 && !terminal.status.running)
 }
+
+enum PlacementOrderKind: String, CaseIterable, CustomTestStringConvertible {
+    case video, terminal
+    var testDescription: String { rawValue }
+}
+
+/// Set on Lock Screen, then another wallpaper Set on Desktop, keeps the first
+/// one on the Lock Screen; and the other way round. Every pair of kinds.
+@Test(arguments: PlacementOrderKind.allCases, PlacementOrderKind.allCases)
+@MainActor
+func eachPlaceKeepsItsWallpaperWhenTheOtherOneIsSet(first: PlacementOrderKind, second: PlacementOrderKind) async throws {
+    for lockFirst in [true, false] {
+        let (model, video, terminal, _, selection, firstVideo, cleanup) =
+            try crossKindFixture("order-\(first)-\(second)-\(lockFirst)")
+        defer { cleanup() }
+        video.statusShowOnLockScreen = true
+        model.showOnLockScreenEnabled = true
+        let secondVideo = firstVideo.deletingLastPathComponent().appendingPathComponent("second.mp4")
+        FileManager.default.createFile(atPath: secondVideo.path, contents: Data(), attributes: nil)
+
+        func choose(_ kind: PlacementOrderKind, _ index: Int) -> PlacedWallpaper {
+            switch kind {
+            case .video:
+                let url = index == 0 ? firstVideo : secondVideo
+                model.selectLocalVideoForPreview(url)
+                return .video(url)
+            case .terminal:
+                let command = preview(terminal, selection, "/bin/echo", index == 0 ? "first" : "second")
+                return .terminal(.init(command: command))
+            }
+        }
+        let label = "\(first) then \(second), \(lockFirst ? "Lock Screen" : "Desktop") first"
+        let a = choose(first, 0)
+        model.place(lockFirst ? .lockScreen : .desktop)
+        try await settlePlacement(model, terminal) {
+            lockFirst ? model.currentArrangement.lockScreen == a : model.currentArrangement.desktop == a
+        }
+        #expect(model.alertMessage == nil, "\(label): \(model.alertMessage ?? "")")
+        let b = choose(second, 1)
+        #expect(model.placementState(lockFirst ? .desktop : .lockScreen).enabled,
+                "\(label): \(model.placementState(lockFirst ? .desktop : .lockScreen).help)")
+        model.place(lockFirst ? .desktop : .lockScreen)
+        let wanted = lockFirst ? WallpaperArrangement(desktop: b, lockScreen: a)
+            : WallpaperArrangement(desktop: a, lockScreen: b)
+        try await settlePlacement(model, terminal) { model.currentArrangement == wanted || model.alertMessage != nil }
+        #expect(model.alertMessage == nil, "\(label): \(model.alertMessage ?? "")")
+        #expect(model.currentArrangement == wanted, "\(label): \(model.currentArrangement)")
+    }
+}

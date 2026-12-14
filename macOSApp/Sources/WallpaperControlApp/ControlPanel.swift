@@ -296,6 +296,14 @@ struct PlacementSlotsLine: View {
             slot(.desktop, label: "Desktop", icon: "desktopcomputer")
             slot(.lockScreen, label: "Lock Screen", icon: "lock.display")
             Spacer(minLength: 0)
+            // The orange dots alone are easy to miss.
+            if viewModel.slotSummary(.desktop).phase == .paused || viewModel.slotSummary(.lockScreen).phase == .paused {
+                Label("Paused", systemImage: "pause.circle.fill")
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(Color.orange)
+                    .help("Press Resume to play the wallpaper again")
+                    .accessibilityIdentifier("mainPanel.places.paused")
+            }
         }
         .lineLimit(1)
         .accessibilityIdentifier("mainPanel.places")
