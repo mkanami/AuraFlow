@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// The main panel answers three questions in order: what is playing and
-/// where, what is the one thing to do now, and where to find another
-/// wallpaper. Rare actions live in the “⋯” menu.
+/// The main panel answers three questions in order: what plays on the
+/// Desktop and on the Lock Screen, where the wallpaper in the preview should
+/// go, and where to find another wallpaper. Rare actions live in the “⋯” menu.
 struct ControlPanel: View {
     @Environment(\.adaptiveGlassAppearance) private var appearance
     @ObservedObject var viewModel: AppViewModel
@@ -26,20 +26,23 @@ struct ControlPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: rowSpacing) {
-            NowPlayingLine(summary: viewModel.nowPlaying)
-                .frame(height: MainControlPanelMetrics.statusLineHeight)
+            Group {
+                if viewModel.showsPlacementSlots {
+                    PlacementSlotsLine(viewModel: viewModel)
+                } else {
+                    NowPlayingLine(summary: viewModel.nowPlaying)
+                }
+            }
+            .frame(height: MainControlPanelMetrics.statusLineHeight)
 
-            MainControlRowLayout(row: .actions, height: buttonHeight) {
-                primaryButton
-                destinationButton
-                if viewModel.showsReturnToDesktop {
-                    returnToDesktopButton
-                }
-                if let action = viewModel.currentPlaybackAction {
-                    currentPlaybackButton(action)
-                }
-                if viewModel.canKeepCurrentWallpaper {
-                    keepCurrentButton
+            // Where the wallpaper in the preview goes. Each button always
+            // means the same place; the other place keeps what it shows.
+            MainControlRowLayout(row: .actions, height: buttonHeight, leadingCount: 3) {
+                placementButton(.both)
+                placementButton(.desktop)
+                placementButton(.lockScreen)
+                if viewModel.showsPlaybackToggle {
+                    playbackButton
                 }
                 moreMenu
                 settingsButton
@@ -92,53 +95,27 @@ struct ControlPanel: View {
         .environment(\.mainControlButtonHeight, buttonHeight)
     }
 
-    private var primaryButton: some View {
-        let action = viewModel.mainPrimaryAction
-        return MainPanelActionButton(action.title, icon: action.systemImage, id: "primary",
-                                     help: action.help, enabled: viewModel.canPerformMainPrimaryAction,
-                                     prominent: true) {
-            viewModel.performMainPrimaryAction()
+    private func placementButton(_ place: WallpaperPlace) -> some View {
+        let state = viewModel.placementState(place)
+        // “Set on …” fits beside More and Settings down to a narrow window;
+        // the short form only where it would not.
+        let title = place.title(compact: contentWidth < 700)
+        return MainPanelActionButton(title, icon: state.isCurrent ? "checkmark" : place.systemImage,
+                                     id: "place.\(place)", help: state.help, enabled: state.enabled,
+                                     prominent: place == .both && state.enabled,
+                                     accessibilityTitle: place.title(compact: false)) {
+            viewModel.place(place)
         }
     }
 
-    private var destinationButton: some View {
-        let destination = viewModel.mainSecondaryDestination
-        return MainPanelActionButton(destination.title(compact: compactTitles), icon: destination.systemImage,
-                                     id: "destination", help: destination.help,
-                                     enabled: viewModel.canPerformMainSecondaryAction) {
-            viewModel.performMainSecondaryAction()
-        }
-    }
-
-    /// Puts the wallpaper that plays only on the Lock Screen back on the
-    /// Desktop; it stays on the Lock Screen.
-    private var returnToDesktopButton: some View {
-        MainPanelActionButton("Back on the Desktop", icon: "arrow.uturn.backward", id: "returnToDesktop",
-                              help: "Play the Lock Screen wallpaper on the Desktop too; it stays on the Lock Screen",
-                              enabled: viewModel.canReturnLockScreenWallpaperToDesktop, iconOnly: true) {
-            viewModel.returnLockScreenWallpaperToDesktop()
-        }
-    }
-
-    /// Pauses or resumes the playing wallpaper while Apply waits for the
-    /// one in the preview.
-    private func currentPlaybackButton(_ action: MainPanelPrimaryAction) -> some View {
-        let pausing = action == .pause
-        return MainPanelActionButton(pausing ? "Pause Current" : "Resume Current",
-                                     icon: pausing ? "pause.fill" : "play.fill", id: "currentPlayback",
-                                     help: pausing ? "Pause the wallpaper that is playing now"
-                                         : "Resume the wallpaper that is playing now",
-                                     enabled: viewModel.canToggleCurrentPlayback, iconOnly: true) {
-            viewModel.toggleCurrentPlayback()
-        }
-    }
-
-    private var keepCurrentButton: some View {
-        MainPanelActionButton(compactTitles ? "Keep" : "Keep Current", icon: "arrow.uturn.backward",
-                              id: "keepCurrent",
-                              help: "Leave the playing wallpaper as it is and close the preview of the other one",
-                              accessibilityTitle: "Keep Current") {
-            viewModel.keepCurrentWallpaper()
+    /// Pauses or resumes what plays on both places.
+    private var playbackButton: some View {
+        let paused = viewModel.isPlaybackPausedForControls
+        return MainPanelActionButton(paused ? "Resume" : "Pause", icon: paused ? "play.fill" : "pause.fill",
+                                     id: "playback", help: paused ? "Continue playing the wallpaper"
+                                         : "Pause the wallpaper on its current frame",
+                                     enabled: viewModel.canTogglePlayback, iconOnly: true) {
+            viewModel.togglePlayback()
         }
     }
 
@@ -304,5 +281,67 @@ struct MainPanelActionButton: View {
         .help(help)
         .accessibilityLabel(accessibilityTitle ?? title)
         .accessibilityIdentifier("mainPanel.\(id)")
+    }
+}
+
+/// “Desktop: ● lavat ×   Lock Screen: ● cmatrix ×”: what plays on each place.
+/// A name shows that wallpaper in the preview; × gives the place back to the
+/// user's own wallpaper.
+struct PlacementSlotsLine: View {
+    @Environment(\.adaptiveGlassAppearance) private var appearance
+    @ObservedObject var viewModel: AppViewModel
+
+    var body: some View {
+        HStack(spacing: 18) {
+            slot(.desktop, label: "Desktop", icon: "desktopcomputer")
+            slot(.lockScreen, label: "Lock Screen", icon: "lock.display")
+            Spacer(minLength: 0)
+        }
+        .lineLimit(1)
+        .accessibilityIdentifier("mainPanel.places")
+    }
+
+    private func slot(_ slot: WallpaperSlot, label: String, icon: String) -> some View {
+        let summary = viewModel.slotSummary(slot)
+        return HStack(spacing: 6) {
+            Image(systemName: icon)
+                .foregroundStyle(appearance.bottomTextTone.secondaryTextColor)
+                .accessibilityHidden(true)
+            Text(label)
+                .foregroundStyle(appearance.bottomTextTone.secondaryTextColor)
+            if !summary.isUserWallpaper {
+                Circle().fill(summary.phase == .paused ? Color.orange : Color.green)
+                    .frame(width: 7, height: 7)
+                    .accessibilityHidden(true)
+            }
+            Button {
+                viewModel.previewSlot(slot)
+            } label: {
+                Text(summary.title)
+                    .font(.callout.weight(summary.isUserWallpaper ? .regular : .semibold))
+                    .foregroundStyle(summary.isUserWallpaper ? appearance.bottomTextTone.secondaryTextColor
+                                     : appearance.bottomTextTone.primaryTextColor)
+                    .truncationMode(.tail)
+            }
+            .buttonStyle(.plain)
+            .disabled(summary.isUserWallpaper)
+            .help(summary.isUserWallpaper ? "" : "Show it in the preview")
+            .accessibilityIdentifier("mainPanel.places.\(slot).title")
+            if viewModel.canClear(slot) || !summary.isUserWallpaper {
+                Button {
+                    viewModel.clear(slot)
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(appearance.bottomTextTone.secondaryTextColor)
+                }
+                .buttonStyle(.plain)
+                .disabled(!viewModel.canClear(slot))
+                .help(viewModel.clearHelp(slot))
+                .accessibilityLabel(slot == .desktop ? "Remove from Desktop" : "Remove from Lock Screen")
+                .accessibilityIdentifier("mainPanel.places.\(slot).clear")
+            }
+        }
+        .font(.callout)
+        .accessibilityElement(children: .contain)
     }
 }

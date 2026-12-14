@@ -25,6 +25,7 @@ struct AuraFlowStatusMenuState: Equatable {
     /// Shown while a wallpaper plays only on the Lock Screen and the Desktop
     /// shows the user's own wallpaper.
     var showsReturnToDesktop = false
+    var returnToDesktopTitle = "Back on the Desktop"
     var canReturnToDesktop = false
     /// Shown while another wallpaper is in the preview.
     var canKeepCurrent = false
@@ -182,6 +183,7 @@ final class AuraFlowStatusMenu: NSObject, NSMenuDelegate {
                 item.isEnabled = state.canChangeDestination
             case .returnToDesktop:
                 item.isHidden = !state.showsReturnToDesktop
+                item.title = state.returnToDesktopTitle
                 item.isEnabled = state.canReturnToDesktop
             case .currentPlayback:
                 item.isHidden = state.currentPlaybackTitle == nil

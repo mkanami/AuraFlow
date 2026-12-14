@@ -45,6 +45,8 @@ struct MainControlRowLayout: Layout {
     var height: CGFloat = buttonHeight
     /// Sources row only: whether the first subview (its label) is shown.
     var showsLabel = true
+    /// Actions row: how many leading actions share one width.
+    var leadingCount = 2
 
     static func usesCompactTitles(contentWidth: CGFloat) -> Bool {
         contentWidth < 900
@@ -57,23 +59,23 @@ struct MainControlRowLayout: Layout {
         let spacing = Self.spacing
         switch row {
         case .actions:
-            guard idealWidths.count >= 4 else { return [] }
+            let leading = max(1, leadingCount)
+            guard idealWidths.count >= leading + 2 else { return [] }
             let count = idealWidths.count
             let settingsWidth = max(idealWidths[count - 1], 96)
             let trailing = Self.moreButtonWidth + spacing + settingsWidth
-            // Extras (shown while another wallpaper is in the preview) keep
-            // their own width, at least an icon button's, after the destination.
-            let extras = idealWidths[2..<(count - 2)].map { max($0, Self.moreButtonWidth) }
+            // Extras keep their own width, at least an icon button's, after
+            // the leading actions.
+            let extras = idealWidths[leading..<(count - 2)].map { max($0, Self.moreButtonWidth) }
             let extrasSpace = extras.reduce(0) { $0 + $1 + spacing }
             let leadingSpace = max(0, width - trailing - spacing * 2 - extrasSpace)
-            // The two leading actions share one comfortable width.
-            let preferred = max(140, idealWidths[0], idealWidths[1])
-            let actionWidth = min(preferred, max(0, (leadingSpace - spacing) / 2))
-            var frames = [
-                CGRect(x: 0, y: 0, width: actionWidth, height: height),
-                CGRect(x: actionWidth + spacing, y: 0, width: actionWidth, height: height),
-            ]
-            var x = (actionWidth + spacing) * 2
+            // The leading actions share one comfortable width.
+            let preferred = max(140, idealWidths[0..<leading].max() ?? 0)
+            let actionWidth = min(preferred, max(0, (leadingSpace - spacing * CGFloat(leading - 1)) / CGFloat(leading)))
+            var frames = (0..<leading).map {
+                CGRect(x: CGFloat($0) * (actionWidth + spacing), y: 0, width: actionWidth, height: height)
+            }
+            var x = (actionWidth + spacing) * CGFloat(leading)
             for extra in extras {
                 frames.append(CGRect(x: x, y: 0, width: extra, height: height))
                 x += extra + spacing

@@ -3202,7 +3202,7 @@ private func waitForLifecycle(_ viewModel: AppViewModel, until condition: () -> 
 
     viewModel.selectLocalVideoForPreview(second)
     #expect(viewModel.mainPrimaryAction == .apply)
-    #expect(viewModel.nowPlaying.detail.contains("press Apply"))
+    #expect(viewModel.nowPlaying.detail.contains("Previewing “"))
     viewModel.performMainPrimaryAction()
     await waitForLifecycle(viewModel) { controller.startCallCount == 2 }
 
@@ -3264,7 +3264,7 @@ private final class MenuIdleTerminal: TerminalWallpaperControlling, @unchecked S
 }
 
 @MainActor
-@Test func menuBarOffersApplyForAnotherWallpaperAndAsksBeforeRemoving() async throws {
+@Test func menuBarOffersTheThreePlacesAndAsksBeforeRemoving() async throws {
     let (viewModel, controller, first, second, cleanup) = mainPanelModel("menu-bar")
     defer { cleanup() }
     let terminal = TerminalWallpaperViewModel(controller: MenuIdleTerminal(), resolveExecutable: { _ in nil },
@@ -3273,24 +3273,24 @@ private final class MenuIdleTerminal: TerminalWallpaperControlling, @unchecked S
         AuraFlowApplication.statusMenuState(viewModel: viewModel, terminal: terminal)
     }
 
+    // The same three places as the main window, each always under one name.
     viewModel.selectLocalVideoForPreview(first)
-    #expect(menu().primaryTitle == "Set Wallpaper" && menu().canPerformPrimary)
-    viewModel.performMainPrimaryAction()
-    await waitForLifecycle(viewModel) { viewModel.isRunning }
-    #expect(menu().primaryTitle == "Pause" && menu().canPerformPrimary)
-    #expect(menu().destinationTitle == "Lock Screen Only" && menu().canChangeDestination)
+    #expect(menu().primaryTitle == "Set on Both" && menu().canPerformPrimary)
+    #expect(menu().destinationTitle == "Set on Lock Screen" && menu().canChangeDestination)
+    #expect(menu().returnToDesktopTitle == "Set on Desktop" && menu().showsReturnToDesktop && menu().canReturnToDesktop)
+    #expect(menu().currentPlaybackTitle == nil)
+    viewModel.place(.both)
+    await waitForLifecycle(viewModel) { viewModel.isRunning && !viewModel.isReplacingWallpaper }
+    #expect(menu().primaryTitle == "Set on Both" && !menu().canPerformPrimary, "It already plays on both")
+    #expect(menu().currentPlaybackTitle == "Pause Wallpaper" && menu().canToggleCurrentPlayback)
     #expect(menu().nowPlayingDetail.hasSuffix("Playing"))
 
-    // Changing the wallpaper offers Apply in the menu bar too.
+    // Another wallpaper in the preview can go to either place.
     viewModel.selectLocalVideoForPreview(second)
-    #expect(menu().primaryTitle == "Apply" && menu().canPerformPrimary)
-    #expect(menu().currentPlaybackTitle == "Pause Current Wallpaper" && menu().canToggleCurrentPlayback)
-    #expect(menu().canKeepCurrent)
-    viewModel.keepCurrentWallpaper()
-    #expect(menu().primaryTitle == "Pause" && menu().currentPlaybackTitle == nil && !menu().canKeepCurrent)
-    viewModel.selectLocalVideoForPreview(second)
-    viewModel.performMainPrimaryAction()
-    await waitForLifecycle(viewModel) { controller.startCallCount == 2 }
+    #expect(menu().canPerformPrimary && menu().canChangeDestination && menu().canReturnToDesktop)
+    #expect(!menu().canKeepCurrent)
+    viewModel.place(.both)
+    await waitForLifecycle(viewModel) { controller.startCallCount == 2 && !viewModel.isReplacingWallpaper }
     #expect(controller.lastConfiguredVideoURL == second && controller.clearCallCount == 0)
 
     // Remove asks first, from the menu bar as from the More button.

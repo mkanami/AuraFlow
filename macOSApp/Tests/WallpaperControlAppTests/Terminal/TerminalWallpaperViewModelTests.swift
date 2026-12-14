@@ -879,7 +879,7 @@ func applyReplacesAPlayingVideoWithATerminalAnimationWithoutRemoveFirst() async 
     selection.selectTerminal(.init(command: .init(executable: "/usr/bin/printf", arguments: ["terminal wallpaper"])))
     #expect(model.isPreviewingReplacement)
     #expect(model.mainPrimaryAction == .apply && model.canPerformMainPrimaryAction)
-    #expect(model.nowPlaying.detail.contains("press Apply"))
+    #expect(model.nowPlaying.detail.contains("Previewing “"))
 
     model.performMainPrimaryAction()
     #expect(model.isReplacingWallpaper && !model.canPerformMainPrimaryAction, "A second click must not start twice")
@@ -1181,4 +1181,192 @@ func aFailedMoveOfTheTerminalIsReportedInTheMainWindow() async throws {
     try await settleCrossKind(model, terminal) { model.alertMessage != nil }
     #expect(model.alertMessage == TerminalWallpaperControllerError.videoWallpaperAlreadyRunning.localizedDescription)
     #expect(!controller.currentStatus.config.behavior.lockScreenOnly && model.desktopWallpaperKind == .terminal)
+}
+
+// MARK: Three places: Both, Desktop, Lock Screen
+
+@MainActor
+private func placementFixture(_ name: String) throws -> (AppViewModel, MockNativeWallpaperController,
+    TerminalWallpaperViewModel, StubTerminalWallpaperController, WallpaperPreviewSelectionStore, () -> Void) {
+    let (model, video, terminal, controller, selection, _, cleanup) = try crossKindFixture(name)
+    video.statusShowOnLockScreen = true
+    model.showOnLockScreenEnabled = true
+    return (model, video, terminal, controller, selection, cleanup)
+}
+
+@MainActor
+private func preview(_ terminal: TerminalWallpaperViewModel, _ selection: WallpaperPreviewSelectionStore,
+                     _ executable: String, _ argument: String) -> TerminalCommandConfiguration {
+    terminal.executable = executable
+    terminal.argumentsText = argument
+    let command = TerminalCommandConfiguration(executable: executable, arguments: [argument])
+    selection.selectTerminal(.init(command: command))
+    return command
+}
+
+@MainActor
+private func settlePlacement(_ model: AppViewModel, _ terminal: TerminalWallpaperViewModel,
+                             until condition: () -> Bool) async throws {
+    for _ in 0..<300 {
+        if condition(), !model.isReplacingWallpaper, !terminal.isBusy, !model.isLifecycleBusy,
+           !model.lifecycleViewModel.hasActiveOrPendingLifecycleOperation { return }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    Issue.record("The arrangement did not settle: \(model.currentArrangement)")
+}
+
+/// Each button always means one place, and the other place keeps what it
+/// shows: two Terminal animations are set, swapped and taken off one place
+/// at a time without the other one restarting.
+@Test @MainActor
+func theThreePlacesPutTheTerminalPreviewWhereTheyName() async throws {
+    let (model, video, terminal, controller, selection, cleanup) = try placementFixture("places-terminal")
+    defer { cleanup() }
+    let pipes = preview(terminal, selection, "/usr/bin/printf", "pipes")
+    #expect(model.currentArrangement == .init(desktop: nil, lockScreen: nil))
+    #expect(model.placementState(.both).enabled && model.placementState(.desktop).enabled
+            && model.placementState(.lockScreen).enabled)
+
+    model.place(.both)
+    try await settlePlacement(model, terminal) { terminal.status.running }
+    let both = model.currentArrangement
+    #expect(both.desktop == .terminal(.init(command: pipes)) && both.lockScreen == both.desktop)
+    #expect(model.slotSummary(.lockScreen).title == "Same as Desktop")
+    // The preview plays everywhere already.
+    for place in WallpaperPlace.allCases { #expect(model.placementState(place).isCurrent) }
+
+    // Another animation on the Lock Screen: the Desktop one keeps playing.
+    let matrix = preview(terminal, selection, "/bin/echo", "matrix")
+    #expect(model.placementState(.lockScreen).help.contains("the Desktop keeps"))
+    model.place(.lockScreen)
+    try await settlePlacement(model, terminal) { model.currentArrangement.lockScreen == .terminal(.init(command: matrix)) }
+    #expect(controller.startCount == 1, "The Desktop animation is never restarted")
+    #expect(model.currentArrangement.desktop == .terminal(.init(command: pipes)))
+    #expect(model.placementState(.lockScreen).isCurrent && !model.placementState(.both).isCurrent)
+
+    // A third animation on the Desktop: the Lock Screen keeps its own.
+    let fire = preview(terminal, selection, "/bin/echo", "fire")
+    model.place(.desktop)
+    try await settlePlacement(model, terminal) { model.currentArrangement.desktop == .terminal(.init(command: fire)) }
+    #expect(model.currentArrangement.lockScreen == .terminal(.init(command: matrix)))
+    #expect(controller.currentStatus.config.lockScreenProgram?.command.arguments == ["matrix"])
+
+    // The user's own Lock Screen; the Desktop animation stays.
+    model.clear(.lockScreen)
+    try await settlePlacement(model, terminal) { model.currentArrangement.lockScreen == nil }
+    #expect(model.currentArrangement.desktop == .terminal(.init(command: fire)))
+    #expect(controller.currentStatus.config.lockScreenProgram == nil)
+    #expect(video.lockScreenPlaybackRequests.last == false)
+    #expect(model.slotSummary(.lockScreen).isUserWallpaper)
+
+    // Set on Both brings the Lock Screen back for it.
+    model.place(.both)
+    try await settlePlacement(model, terminal) { model.currentArrangement.lockScreen != nil }
+    #expect(model.currentArrangement.lockScreen == model.currentArrangement.desktop)
+    #expect(video.lockScreenPlaybackRequests.last == true)
+
+    // The user's own Desktop: the animation moves to the Lock Screen alone.
+    model.clear(.desktop)
+    try await settlePlacement(model, terminal) { model.currentArrangement.desktop == nil }
+    #expect(model.currentArrangement.lockScreen == .terminal(.init(command: fire)))
+    #expect(controller.currentStatus.config.behavior.lockScreenOnly && terminal.status.running)
+
+    // Nothing left: × removes it.
+    model.clear(.lockScreen)
+    try await settlePlacement(model, terminal) { !terminal.status.running }
+    #expect(model.currentArrangement == .init(desktop: nil, lockScreen: nil))
+    #expect(video.clearCallCount == 0 && video.lockCallCount == 0, "The video runtime is never touched")
+}
+
+/// Set on Desktop keeps the Lock Screen as it is: the user's own one when
+/// nothing played, or the animation that played on both.
+@Test @MainActor
+func setOnDesktopKeepsWhatTheLockScreenShows() async throws {
+    let (model, _, terminal, controller, selection, cleanup) = try placementFixture("places-desktop")
+    defer { cleanup() }
+    let pipes = preview(terminal, selection, "/usr/bin/printf", "pipes")
+    model.place(.desktop)
+    try await settlePlacement(model, terminal) { terminal.status.running }
+    #expect(model.currentArrangement == .init(desktop: .terminal(.init(command: pipes)), lockScreen: nil))
+    #expect(!model.showOnLockScreenEnabled)
+    #expect(model.placementState(.desktop).isCurrent && model.placementState(.both).enabled)
+
+    model.place(.both)
+    try await settlePlacement(model, terminal) { model.currentArrangement.lockScreen != nil }
+    let matrix = preview(terminal, selection, "/bin/echo", "matrix")
+    model.place(.desktop)
+    try await settlePlacement(model, terminal) { model.currentArrangement.desktop == .terminal(.init(command: matrix)) }
+    #expect(model.currentArrangement.lockScreen == .terminal(.init(command: pipes)),
+            "The animation that played on both stays on the Lock Screen")
+    #expect(controller.currentStatus.config.lockScreenProgram?.command == pipes)
+}
+
+/// A slot's name puts what plays there back in the preview.
+@Test @MainActor
+func aPlacesNameShowsItsWallpaperInThePreview() async throws {
+    let (model, _, terminal, _, selection, cleanup) = try placementFixture("places-preview")
+    defer { cleanup() }
+    _ = preview(terminal, selection, "/usr/bin/printf", "pipes")
+    model.place(.both)
+    try await settlePlacement(model, terminal) { terminal.status.running }
+    let matrix = preview(terminal, selection, "/bin/echo", "matrix")
+    model.place(.lockScreen)
+    try await settlePlacement(model, terminal) { model.currentArrangement.lockScreen == .terminal(.init(command: matrix)) }
+    _ = preview(terminal, selection, "/bin/echo", "elsewhere")
+    model.previewSlot(.desktop)
+    #expect(selection.terminalConfiguration?.command.arguments == ["pipes"])
+    #expect(terminal.draftConfig.command.arguments == ["pipes"])
+    model.previewSlot(.lockScreen)
+    #expect(selection.terminalConfiguration?.command.arguments == ["matrix"])
+    #expect(model.placementState(.lockScreen).isCurrent)
+}
+
+/// A video in the preview goes to the Lock Screen beside a Desktop animation.
+@Test @MainActor
+func aVideoGoesToTheLockScreenBesideADesktopAnimation() async throws {
+    let (model, video, terminal, controller, selection, url, cleanup) = try crossKindFixture("places-video")
+    defer { cleanup() }
+    video.statusShowOnLockScreen = true
+    model.showOnLockScreenEnabled = true
+    _ = preview(terminal, selection, "/usr/bin/printf", "pipes")
+    model.place(.both)
+    try await settlePlacement(model, terminal) { terminal.status.running }
+    // A second animation plays on the Lock Screen first; only it leaves.
+    let matrix = preview(terminal, selection, "/bin/echo", "matrix")
+    model.place(.lockScreen)
+    try await settlePlacement(model, terminal) { model.currentArrangement.lockScreen == .terminal(.init(command: matrix)) }
+    model.selectLocalVideoForPreview(url)
+    #expect(model.previewWallpaper == .video(url))
+    #expect(model.placementState(.lockScreen).help.contains("the Desktop keeps “"))
+    #expect(model.placementState(.lockScreen).enabled)
+    model.place(.lockScreen)
+    try await settlePlacement(model, terminal) { video.lockCallCount > 0 || model.alertMessage != nil }
+    #expect(model.alertMessage == nil)
+    #expect(video.lockCallCount == 1 && video.clearCallCount == 0)
+    #expect(terminal.status.running && controller.startCount == 1, "The Desktop animation keeps playing")
+    #expect(controller.currentStatus.config.lockScreenProgram == nil)
+    #expect(controller.lockScreenPrograms.last! == nil)
+}
+
+/// A place a wallpaper can't play on turns its button off and says why, and
+/// nothing is started.
+@Test @MainActor
+func aPlaceAWallpaperCantPlayOnSaysWhy() async throws {
+    let (model, video, terminal, controller, selection, url, cleanup) = try crossKindFixture("places-unsupported")
+    defer { cleanup() }
+    let web = WallpaperArrangement(desktop: .video(url), lockScreen: .web("project"))
+    #expect(model.unsupportedReason(for: web)?.contains("Use Set on Both") == true)
+    #expect(model.unsupportedReason(for: .init(desktop: nil, lockScreen: .web("project"))) != nil)
+    #expect(model.unsupportedReason(for: .init(desktop: .web("project"), lockScreen: .web("project"))) == nil)
+
+    // A Mac whose Lock Screen AuraFlow can't use offers Desktop only.
+    video.lockScreenCapabilities = .modernMacOS26(isAvailable: false)
+    await model.loadStatus()
+    _ = preview(terminal, selection, "/usr/bin/printf", "pipes")
+    #expect(!model.placementState(.lockScreen).enabled)
+    #expect(!model.placementState(.lockScreen).help.isEmpty)
+    #expect(!model.placementState(.both).enabled && model.placementState(.desktop).enabled)
+    model.place(.lockScreen)
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(controller.startCount == 0 && !terminal.status.running)
 }

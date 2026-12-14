@@ -568,6 +568,61 @@ final class TerminalWallpaperViewModel: ObservableObject {
         applyRuntime(.lockScreenOnly, onCompletion: onCompletion)
     }
 
+    /// The configuration being edited, as Start would apply it.
+    var draftConfig: TerminalWallpaperConfig { makeConfig() }
+
+    /// Shows a configuration in the editor, such as a playing animation the
+    /// main window put back in the preview.
+    func loadDraft(_ config: TerminalWallpaperConfig) {
+        guard makeConfig().command != config.command || makeConfig().render != config.render else { return }
+        executable = config.command.executable
+        argumentsText = config.command.arguments.joined(separator: "\n")
+        selectedCatalogItemID = config.command.catalogItemID
+        workingDirectory = config.command.workingDirectory ?? ""
+        environmentText = config.command.environment
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key)=\($0.value)" }
+            .joined(separator: "\n")
+        pixelMode = config.render.pixelMode
+        fixedWidth = config.render.fixedWidth ?? 1920
+        fixedHeight = config.render.fixedHeight ?? 1080
+        columns = config.render.columns ?? 120
+        rows = config.render.rows ?? 40
+        useAutomaticGrid = config.render.columns == nil || config.render.rows == nil
+        fontFamily = config.render.fontFamily
+        fontSize = config.render.fontSize
+        cellSpacing = config.render.cellSpacing
+        maxFPS = config.render.maxFPS
+        textScale = config.render.textScale
+        scaleMode = config.render.scaleMode
+        backgroundHex = Self.hexString(for: config.render.background)
+        backgroundOpacity = config.render.backgroundOpacity
+    }
+
+    /// Starts a given configuration where it says: the Desktop and the Lock
+    /// Screen, or the Lock Screen only. A Lock Screen program in it plays
+    /// beside the Desktop animation.
+    func start(config: TerminalWallpaperConfig, onCompletion: ((Bool) -> Void)? = nil) {
+        let controller = controller
+        perform(onCompletion: { [weak self] succeeded in
+            if let self, !succeeded, let failure = self.errorMessage { self.onRuntimeFailure(failure) }
+            onCompletion?(succeeded)
+        }) {
+            config.behavior.lockScreenOnly
+                ? try controller.startLockScreenOnly(config: config) : try controller.start(config: config)
+        }
+    }
+
+    /// Plays a given animation on the Lock Screen while the running one keeps the Desktop.
+    func startLockScreenProgram(config: TerminalWallpaperConfig, onCompletion: ((Bool) -> Void)? = nil) {
+        let program = TerminalLockScreenProgram(config.normalized())
+        let controller = controller
+        perform(onCompletion: { [weak self] succeeded in
+            if let self, !succeeded, let failure = self.errorMessage { self.onRuntimeFailure(failure) }
+            onCompletion?(succeeded)
+        }) { try controller.startLockScreenProgram(program) }
+    }
+
     /// Plays the animation being edited on the Lock Screen while the running
     /// one keeps the Desktop.
     func startLockScreenProgram(onCompletion: ((Bool) -> Void)? = nil) {

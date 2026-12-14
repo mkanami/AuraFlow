@@ -103,23 +103,21 @@ final class AuraFlowApplication {
             || (removeTarget == .video && (!viewModel.canClearWallpaper || viewModel.isBusy || viewModel.isLifecycleBusy))
             || (removeTarget == .terminal && terminal.isBusy)
         let nowPlaying = viewModel.nowPlaying
-        let primary = viewModel.mainPrimaryAction
-        let startsSomething = primary == .setWallpaper || primary == .apply
+        // The same three places as the main window's buttons.
         return AuraFlowStatusMenuState(
             nowPlayingTitle: nowPlaying.title,
             nowPlayingDetail: nowPlaying.detail,
-            primaryTitle: primary.title,
-            canPerformPrimary: viewModel.canPerformMainPrimaryAction && !(startsSomething && terminal.isBusy),
-            destinationTitle: viewModel.mainSecondaryDestination == .lockScreenOnly
-                ? "Lock Screen Only" : "Desktop + Lock Screen",
-            canChangeDestination: viewModel.canPerformMainSecondaryAction && !terminal.isBusy,
-            currentPlaybackTitle: viewModel.currentPlaybackAction.map {
-                $0 == .pause ? "Pause Current Wallpaper" : "Resume Current Wallpaper"
-            },
-            canToggleCurrentPlayback: viewModel.canToggleCurrentPlayback,
-            showsReturnToDesktop: viewModel.showsReturnToDesktop,
-            canReturnToDesktop: viewModel.canReturnLockScreenWallpaperToDesktop && !terminal.isBusy,
-            canKeepCurrent: viewModel.canKeepCurrentWallpaper,
+            primaryTitle: WallpaperPlace.both.title(compact: false),
+            canPerformPrimary: viewModel.placementState(.both).enabled && !terminal.isBusy,
+            destinationTitle: WallpaperPlace.lockScreen.title(compact: false),
+            canChangeDestination: viewModel.placementState(.lockScreen).enabled && !terminal.isBusy,
+            currentPlaybackTitle: viewModel.showsPlaybackToggle
+                ? (viewModel.isPlaybackPausedForControls ? "Resume Wallpaper" : "Pause Wallpaper") : nil,
+            canToggleCurrentPlayback: viewModel.canTogglePlayback,
+            showsReturnToDesktop: true,
+            returnToDesktopTitle: WallpaperPlace.desktop.title(compact: false),
+            canReturnToDesktop: viewModel.placementState(.desktop).enabled && !terminal.isBusy,
+            canKeepCurrent: false,
             canChooseWallpaper: viewModel.canClearWallpaper,
             canOpenSettings: !viewModel.isBusy,
             canOpenPerformance: viewModel.canOpenMonitoring,
@@ -140,10 +138,10 @@ final class AuraFlowApplication {
         }
         switch action {
         case .openWindow: showMainWindow()
-        case .primary: afterMenuCloses { viewModel.performMainPrimaryAction() }
-        case .destination: afterMenuCloses { viewModel.performMainSecondaryAction() }
-        case .returnToDesktop: afterMenuCloses { viewModel.returnLockScreenWallpaperToDesktop() }
-        case .currentPlayback: afterMenuCloses { viewModel.toggleCurrentPlayback() }
+        case .primary: afterMenuCloses { viewModel.place(.both) }
+        case .destination: afterMenuCloses { viewModel.place(.lockScreen) }
+        case .returnToDesktop: afterMenuCloses { viewModel.place(.desktop) }
+        case .currentPlayback: afterMenuCloses { viewModel.togglePlayback() }
         case .keepCurrent: afterMenuCloses { viewModel.keepCurrentWallpaper() }
         case .chooseVideo: inWindow { viewModel.chooseVideoFromMenuBar() }
         case .catalog: inWindow { viewModel.openCatalogFromMenuBar() }
