@@ -554,30 +554,44 @@ bundle_runtime_tools() {
     return
   fi
 
-  mkdir -p "$BUNDLED_TOOLS_DIR"
-
+  # scripts/build_ffmpeg.sh makes a standalone universal ffmpeg here. A
+  # Homebrew ffmpeg depends on Homebrew's libraries and cannot ship.
+  local portable_dir="$ROOT_DIR/.build/bundled-ffmpeg"
   local ffmpeg_path=""
   local ffprobe_path=""
+  if [[ -z "$FFMPEG_BIN" && -x "$portable_dir/ffmpeg" ]]; then
+    ffmpeg_path="$portable_dir/ffmpeg"
+  else
+    ffmpeg_path="$(resolve_tool_path "$FFMPEG_BIN" ffmpeg 2>/dev/null || true)"
+  fi
+  # AuraFlow does not run ffprobe; it is bundled only when supplied.
+  if [[ -n "$FFPROBE_BIN" ]]; then
+    ffprobe_path="$(resolve_tool_path "$FFPROBE_BIN" ffprobe 2>/dev/null || true)"
+  fi
 
-  ffmpeg_path="$(resolve_tool_path "$FFMPEG_BIN" ffmpeg 2>/dev/null || true)"
-  ffprobe_path="$(resolve_tool_path "$FFPROBE_BIN" ffprobe 2>/dev/null || true)"
-
-  if [[ -z "$ffmpeg_path" || -z "$ffprobe_path" ]]; then
+  if [[ -z "$ffmpeg_path" ]]; then
     if [[ "$REQUIRE_FFMPEG_RUNTIME" == "1" ]]; then
-      log "Bundled ffmpeg runtime not found."
-      log "Set AURAFLOW_FFMPEG_BIN and AURAFLOW_FFPROBE_BIN or install ffmpeg locally."
+      log "Bundled ffmpeg runtime not found. Run scripts/build_ffmpeg.sh or set AURAFLOW_FFMPEG_BIN."
       exit 1
     fi
     log "[warn] Bundled ffmpeg runtime not found. Build will fall back to system ffmpeg if available on the user's Mac."
-    rmdir "$BUNDLED_TOOLS_DIR" 2>/dev/null || true
     return
   fi
 
+  mkdir -p "$BUNDLED_TOOLS_DIR"
   cp "$ffmpeg_path" "$BUNDLED_TOOLS_DIR/ffmpeg"
-  cp "$ffprobe_path" "$BUNDLED_TOOLS_DIR/ffprobe"
-  chmod +x "$BUNDLED_TOOLS_DIR/ffmpeg" "$BUNDLED_TOOLS_DIR/ffprobe"
+  chmod +x "$BUNDLED_TOOLS_DIR/ffmpeg"
+  local tool_dir
+  tool_dir="$(dirname "$ffmpeg_path")"
+  for notice in FFMPEG-LICENSE.txt FFMPEG-README.txt; do
+    if [[ -f "$tool_dir/$notice" ]]; then cp "$tool_dir/$notice" "$BUNDLED_TOOLS_DIR/$notice"; fi
+  done
   log "Bundled ffmpeg from $ffmpeg_path"
-  log "Bundled ffprobe from $ffprobe_path"
+  if [[ -n "$ffprobe_path" ]]; then
+    cp "$ffprobe_path" "$BUNDLED_TOOLS_DIR/ffprobe"
+    chmod +x "$BUNDLED_TOOLS_DIR/ffprobe"
+    log "Bundled ffprobe from $ffprobe_path"
+  fi
 }
 
 bundle_lock_screen_saver() {
