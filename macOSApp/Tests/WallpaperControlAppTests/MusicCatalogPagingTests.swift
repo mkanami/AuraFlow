@@ -167,7 +167,9 @@ func musicPagingCard(_ id: String) -> CatalogWallpaper {
 }
 
 @MainActor func waitForMusicPagingModel(_ model: AppViewModel) async throws {
-    for _ in 0..<200 {
+    // GitHub's Intel runner loads the first catalog page in more than 2 s.
+    let deadline = Date().addingTimeInterval(10)
+    while Date() < deadline {
         if !model.catalogWallpapers.isEmpty && !model.catalogIsRefreshing { return }
         try await Task.sleep(for: .milliseconds(10))
     }
