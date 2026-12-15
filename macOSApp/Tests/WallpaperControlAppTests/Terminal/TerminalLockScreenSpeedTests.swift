@@ -88,11 +88,11 @@ private func speedDescriptor(_ surface: IOSurfaceRef) -> [String: Any] {
     #expect(renderer.updateDescriptor(speedDescriptor(surface), expectedAgentPID: getpid()))
     let input = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
         width: 3420, height: 2224, mipmapped: false)
-    input.storageMode = .shared; input.usage = [.renderTarget, .shaderRead]
+    input.storageMode = cpuReadableStorage; input.usage = [.renderTarget, .shaderRead]
     let source = try #require(device.makeTexture(descriptor: input, iosurface: surface, plane: 0))
     let output = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
         width: 3420, height: 2224, mipmapped: false)
-    output.storageMode = .shared; output.usage = .renderTarget
+    output.storageMode = cpuReadableStorage; output.usage = .renderTarget
     let target = try #require(device.makeTexture(descriptor: output))
     let started = Date()
     for frame in 0..<30 {
@@ -103,11 +103,14 @@ private func speedDescriptor(_ surface: IOSurfaceRef) -> [String: Any] {
         pass.colorAttachments[0].clearColor = MTLClearColor(red: Double(frame) / 255, green: 0.5, blue: 0, alpha: 1)
         let encoder = try #require(command.makeRenderCommandEncoder(descriptor: pass))
         encoder.endEncoding()
+        // As the Terminal agent does: publish the GPU's frame to the IOSurface.
+        command.auraSynchronizeForCPU(source)
         #expect(renderer.encode(to: target, commandBuffer: command, scaleMode: "fill"))
+        command.auraSynchronizeForCPU(target)
         command.commit(); command.waitUntilCompleted()
         #expect(command.status == .completed)
         var pixel = [UInt8](repeating: 0, count: 4)
-        target.getBytes(&pixel, bytesPerRow: 4, from: MTLRegionMake2D(100, 100, 1, 1), mipmapLevel: 0)
+        target.readBytes(&pixel, bytesPerRow: 4, from: MTLRegionMake2D(100, 100, 1, 1), mipmapLevel: 0)
         #expect(abs(Int(pixel[2]) - frame) <= 1)
         #expect(pixel[1] >= 127 && pixel[1] <= 128)
         #expect(pixel[3] == 255)
@@ -153,14 +156,14 @@ private func speedDescriptor(_ surface: IOSurfaceRef) -> [String: Any] {
     IOSurfaceUnlock(surface, [], nil)
     #expect(renderer.updateDescriptor(speedDescriptor(surface), expectedAgentPID: getpid()))
     let output = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 8, height: 4, mipmapped: false)
-    output.storageMode = .shared; output.usage = .renderTarget
+    output.storageMode = cpuReadableStorage; output.usage = .renderTarget
     let target = try #require(device.makeTexture(descriptor: output))
     for mode in ["fit", "fill", "stretch"] {
         let command = try #require(queue.makeCommandBuffer())
         #expect(renderer.encode(to: target, commandBuffer: command, scaleMode: mode))
         command.commit(); command.waitUntilCompleted()
         var pixels = [UInt8](repeating: 0, count: 8 * 4 * 4)
-        target.getBytes(&pixels, bytesPerRow: 32, from: MTLRegionMake2D(0, 0, 8, 4), mipmapLevel: 0)
+        target.readBytes(&pixels, bytesPerRow: 32, from: MTLRegionMake2D(0, 0, 8, 4), mipmapLevel: 0)
         #expect(pixels[4 * 4 + 2] > pixels[4 * 4])
         #expect(pixels[(3 * 8 + 4) * 4] > pixels[(3 * 8 + 4) * 4 + 2])
         if mode == "fit" { #expect(pixels[0] == 0 && pixels[2] == 0) }

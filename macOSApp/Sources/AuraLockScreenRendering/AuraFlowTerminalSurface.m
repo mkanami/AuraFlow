@@ -67,7 +67,8 @@
     if (matches) {
         MTLTextureDescriptor *texture = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
             width:width.unsignedIntegerValue height:height.unsignedIntegerValue mipmapped:NO];
-        texture.storageMode = MTLStorageModeShared;
+        // Intel Macs without unified memory cannot use shared IOSurface textures.
+        texture.storageMode = self.device.hasUnifiedMemory ? MTLStorageModeShared : MTLStorageModeManaged;
         texture.usage = MTLTextureUsageShaderRead;
         self.sourceTexture = [self.device newTextureWithDescriptor:texture iosurface:surface plane:0];
         if (self.sourceTexture) {

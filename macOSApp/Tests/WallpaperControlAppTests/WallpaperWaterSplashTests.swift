@@ -50,7 +50,7 @@ struct WallpaperWaterSplashTests {
         let queue = try #require(renderer.device.makeCommandQueue())
         let size = CGSize(width: 640, height: 400)
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 640, height: 400, mipmapped: false)
-        descriptor.usage = [.renderTarget, .shaderRead]; descriptor.storageMode = .shared
+        descriptor.usage = [.renderTarget, .shaderRead]; descriptor.storageMode = cpuReadableStorage
         let target = try #require(renderer.device.makeTexture(descriptor: descriptor))
         let image = CIImage(color: CIColor(red: 0.16, green: 0.28, blue: 0.42)).cropped(to: CGRect(origin: .zero, size: size))
         var settings = WallpaperEffectsPreset.water.settings; settings.waterLevel = 0.4
@@ -65,7 +65,7 @@ struct WallpaperWaterSplashTests {
         command.commit(); command.waitUntilCompleted()
         try #require(command.error == nil)
         var pixels = [UInt8](repeating: 0, count: 640*400*4)
-        target.getBytes(&pixels, bytesPerRow: 2560, from: MTLRegionMake2D(0,0,640,400), mipmapLevel: 0)
+        target.readBytes(&pixels, bytesPerRow: 2560, from: MTLRegionMake2D(0,0,640,400), mipmapLevel: 0)
         var bodyAbove = 0, sprayAbove = 0
         for row in 0..<235 { // The calm waterline is at row 240.
             for col in 150..<490 {

@@ -179,7 +179,7 @@ struct WallpaperGlassRainTests {
         let queue = try #require(renderer.device.makeCommandQueue())
         let width=240, size=CGSize(width: 240,height: 240), rect=CGRect(x: 0,y: 0,width: 240,height: 240)
         let descriptor=MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,width: width,height: width,mipmapped: false)
-        descriptor.storageMode = .shared; descriptor.usage = [.renderTarget,.shaderRead]
+        descriptor.storageMode = cpuReadableStorage; descriptor.usage = [.renderTarget,.shaderRead]
         let target=try #require(renderer.device.makeTexture(descriptor: descriptor))
         var body=WallpaperGlassDropBody(), masks: [Set<Int>] = []
         // An actual 14-pixel radius: this deliberately does not use the large
@@ -197,7 +197,7 @@ struct WallpaperGlassRainTests {
                 settings: settings(),size: size,contentFrame: rect,instances: [drop])
             command.commit(); command.waitUntilCompleted(); try #require(command.status == .completed)
             var bytes=[UInt8](repeating: 0,count: width*width*4)
-            target.getBytes(&bytes,bytesPerRow: width*4,from: MTLRegionMake2D(0,0,width,width),mipmapLevel: 0)
+            target.readBytes(&bytes,bytesPerRow: width*4,from: MTLRegionMake2D(0,0,width,width),mipmapLevel: 0)
             let pixels=(0..<width*width).filter { bytes[$0*4+3] > 100 }
             try #require(!pixels.isEmpty)
             // Align centroids so the assertion measures contour deformation,
@@ -250,7 +250,7 @@ struct WallpaperGlassRainTests {
         let queue=try #require(renderer.device.makeCommandQueue())
         let width=512,height=288,size=CGSize(width: 512,height: 288),rect=CGRect(x: 0,y: 0,width: 512,height: 288)
         let descriptor=MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,width: width,height: height,mipmapped: false)
-        descriptor.storageMode = .shared;descriptor.usage = [.renderTarget,.shaderRead]
+        descriptor.storageMode = cpuReadableStorage;descriptor.usage = [.renderTarget,.shaderRead]
         let target=try #require(renderer.device.makeTexture(descriptor: descriptor))
         let neck=WallpaperGlassRainSimulation.Instance(ellipse: SIMD4(960,540,60,150),optics: SIMD4(0.95,0,4,0),
             body: SIMD4(38,12,20,0.3))
@@ -260,7 +260,7 @@ struct WallpaperGlassRainTests {
             settings: settings(),size: size,contentFrame: rect,instances: [neck])
         command.commit();command.waitUntilCompleted();try #require(command.status == .completed)
         var pixels=[UInt8](repeating: 0,count: width*height*4)
-        target.getBytes(&pixels,bytesPerRow: width*4,from: MTLRegionMake2D(0,0,width,height),mipmapLevel: 0)
+        target.readBytes(&pixels,bytesPerRow: width*4,from: MTLRegionMake2D(0,0,width,height),mipmapLevel: 0)
         for t in stride(from: 0.2,through: 0.8,by: 0.1) {
             let x=Int(((960+38*4*t*(1-t))/1920*Double(width)).rounded())
             let y=Int(((540+(t*2-1)*150)/1080*Double(height)).rounded())
@@ -274,7 +274,7 @@ struct WallpaperGlassRainTests {
         let queue = try #require(renderer.device.makeCommandQueue())
         let width=512, height=288, size=CGSize(width: 512,height: 288), rect=CGRect(x: 0,y: 0,width: 512,height: 288)
         let descriptor=MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,width: width,height: height,mipmapped: false)
-        descriptor.storageMode = .shared; descriptor.usage = [.renderTarget,.shaderRead]
+        descriptor.storageMode = cpuReadableStorage; descriptor.usage = [.renderTarget,.shaderRead]
         let target=try #require(renderer.device.makeTexture(descriptor: descriptor))
         func silhouette(_ body: SIMD4<Float>) throws -> [UInt8] {
             let command=try #require(queue.makeCommandBuffer())
@@ -285,7 +285,7 @@ struct WallpaperGlassRainTests {
                 settings: settings(),size: size,contentFrame: rect,instances: [drop])
             command.commit(); command.waitUntilCompleted(); #expect(command.status == .completed)
             var bytes=[UInt8](repeating: 0,count: width*height*4)
-            target.getBytes(&bytes,bytesPerRow: width*4,from: MTLRegionMake2D(0,0,width,height),mipmapLevel: 0)
+            target.readBytes(&bytes,bytesPerRow: width*4,from: MTLRegionMake2D(0,0,width,height),mipmapLevel: 0)
             return stride(from: 3,to: bytes.count,by: 4).map { bytes[$0] > 100 ? 1 : 0 }
         }
         let steady=try silhouette(SIMD4(0.25,0.08,0,0)), stretched=try silhouette(SIMD4(0.8,-0.08,-0.2,-0.05))
@@ -372,7 +372,7 @@ struct WallpaperGlassRainTests {
         let queue=try #require(renderer.device.makeCommandQueue())
         let width=512,height=288,size=CGSize(width: 512,height: 288),rect=CGRect(x: 0,y: 0,width: 512,height: 288)
         let descriptor=MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,width: width,height: height,mipmapped: false)
-        descriptor.storageMode = .shared; descriptor.usage = [.renderTarget,.shaderRead]
+        descriptor.storageMode = cpuReadableStorage; descriptor.usage = [.renderTarget,.shaderRead]
         let target=try #require(renderer.device.makeTexture(descriptor: descriptor))
         let lobes=[WallpaperGlassRainSimulation.Instance(ellipse: SIMD4(800,540,50,70),optics: SIMD4(1,0,0,0)),
             WallpaperGlassRainSimulation.Instance(ellipse: SIMD4(1000,540,100,100),optics: SIMD4(1,0,0,0))]
@@ -384,7 +384,7 @@ struct WallpaperGlassRainTests {
                 settings: settings(),size: size,contentFrame: rect,instances: instances)
             command.commit(); command.waitUntilCompleted(); #expect(command.status == .completed)
             var pixel=[UInt8](repeating: 0,count: 4)
-            target.getBytes(&pixel,bytesPerRow: 4,from: MTLRegionMake2D(Int(875.0/1920*512),height/2,1,1),mipmapLevel: 0)
+            target.readBytes(&pixel,bytesPerRow: 4,from: MTLRegionMake2D(Int(875.0/1920*512),height/2,1,1),mipmapLevel: 0)
             return pixel[3]
         }
         #expect(try alpha(lobes) == 0)
@@ -413,7 +413,7 @@ struct WallpaperGlassRainTests {
         let width=512, height=288, size=CGSize(width: 512,height: 288)
         let rect=CGRect(origin: .zero,size: size)
         let descriptor=MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,width: width,height: height,mipmapped: false)
-        descriptor.storageMode = .shared; descriptor.usage = [.renderTarget,.shaderRead]
+        descriptor.storageMode = cpuReadableStorage; descriptor.usage = [.renderTarget,.shaderRead]
         let target=try #require(renderer.device.makeTexture(descriptor: descriptor))
         func render(_ shape: SIMD4<Float>, kind: Float = 0) throws -> [UInt8] {
             let command=try #require(queue.makeCommandBuffer())
@@ -423,7 +423,7 @@ struct WallpaperGlassRainTests {
                 settings: settings(),size: size,contentFrame: rect,instances: [drop])
             command.commit(); command.waitUntilCompleted(); #expect(command.status == .completed)
             var bytes=[UInt8](repeating: 0,count: width*height*4)
-            target.getBytes(&bytes,bytesPerRow: width*4,from: MTLRegionMake2D(0,0,width,height),mipmapLevel: 0)
+            target.readBytes(&bytes,bytesPerRow: width*4,from: MTLRegionMake2D(0,0,width,height),mipmapLevel: 0)
             return stride(from: 3,to: bytes.count,by: 4).map { bytes[$0] > 100 ? 1 : 0 }
         }
         let a=try render(SIMD4(0.5,-0.15,0.09,0))
@@ -469,7 +469,7 @@ struct WallpaperGlassRainTests {
         let queue = try #require(renderer.device.makeCommandQueue())
         let width = 512, height = 288
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,width: width,height: height,mipmapped: false)
-        descriptor.storageMode = .shared; descriptor.usage = [.renderTarget,.shaderRead]
+        descriptor.storageMode = cpuReadableStorage; descriptor.usage = [.renderTarget,.shaderRead]
         let target = try #require(renderer.device.makeTexture(descriptor: descriptor))
         let size = CGSize(width: width,height: height), rect = CGRect(origin: .zero,size: size)
         let background = CIImage(color: .black).cropped(to: rect)
@@ -484,7 +484,7 @@ struct WallpaperGlassRainTests {
                 size: size,contentFrame: rect,instances: water,airRain: rain)
             command.commit(); command.waitUntilCompleted(); #expect(command.status == .completed)
             var pixels = [UInt8](repeating: 0,count: width*height*4)
-            target.getBytes(&pixels,bytesPerRow: width*4,from: MTLRegionMake2D(0,0,width,height),mipmapLevel: 0)
+            target.readBytes(&pixels,bytesPerRow: width*4,from: MTLRegionMake2D(0,0,width,height),mipmapLevel: 0)
             return pixels
         }
         let clear = try render(settings: s,water: [water],rain: airborne)
@@ -521,7 +521,7 @@ struct WallpaperGlassRainTests {
         let device = renderer.device, queue = try #require(device.makeCommandQueue())
         let width = 512, height = 288
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
-        descriptor.storageMode = .shared; descriptor.usage = [.renderTarget, .shaderRead]
+        descriptor.storageMode = cpuReadableStorage; descriptor.usage = [.renderTarget, .shaderRead]
         let target = try #require(device.makeTexture(descriptor: descriptor))
         let size = CGSize(width: width, height: height), rect = CGRect(origin: .zero, size: size)
         let drop = WallpaperGlassRainSimulation.Instance(ellipse: SIMD4(960,540,330,330), optics: SIMD4(1,0,0,0))
@@ -534,7 +534,7 @@ struct WallpaperGlassRainTests {
             buffer.commit(); buffer.waitUntilCompleted()
             #expect(buffer.status == .completed)
             var bytes = [UInt8](repeating: 0, count: width * height * 4)
-            target.getBytes(&bytes, bytesPerRow: width * 4, from: MTLRegionMake2D(0,0,width,height), mipmapLevel: 0)
+            target.readBytes(&bytes, bytesPerRow: width * 4, from: MTLRegionMake2D(0,0,width,height), mipmapLevel: 0)
             return bytes
         }
         let blue = CIImage(color: CIColor(red: 0, green: 0, blue: 1)).cropped(to: rect)
@@ -740,7 +740,7 @@ struct WallpaperGlassRainTests {
         else { image = try pattern(width: 1920,height: 1080) }
         let size = CGSize(width: 1920,height: 1080), rect = CGRect(origin: .zero,size: size)
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,width: 1920,height: 1080,mipmapped: false)
-        descriptor.storageMode = .shared; descriptor.usage = [.renderTarget,.shaderRead]
+        descriptor.storageMode = cpuReadableStorage; descriptor.usage = [.renderTarget,.shaderRead]
         let target = try #require(renderer.device.makeTexture(descriptor: descriptor))
         var simulation = WallpaperGlassRainSimulation()
         var s = settings()
@@ -758,7 +758,7 @@ struct WallpaperGlassRainTests {
         command.commit(); await command.completed()
         let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil,pixelsWide: 1920,pixelsHigh: 1080,bitsPerSample: 8,samplesPerPixel: 4,hasAlpha: true,isPlanar: false,colorSpaceName: .deviceRGB,bytesPerRow: 1920*4,bitsPerPixel: 32))
         var bytes = [UInt8](repeating: 0,count: 1920*1080*4)
-        target.getBytes(&bytes,bytesPerRow: 1920*4,from: MTLRegionMake2D(0,0,1920,1080),mipmapLevel: 0)
+        target.readBytes(&bytes,bytesPerRow: 1920*4,from: MTLRegionMake2D(0,0,1920,1080),mipmapLevel: 0)
         let dst = try #require(bitmap.bitmapData)
         for p in stride(from: 0,to: bytes.count,by: 4) { dst[p]=bytes[p+2]; dst[p+1]=bytes[p+1]; dst[p+2]=bytes[p]; dst[p+3]=bytes[p+3] }
         var gpuTimes: [Double] = []
@@ -799,7 +799,7 @@ struct WallpaperGlassRainTests {
             kCVPixelBufferWidthKey as String: width,kCVPixelBufferHeightKey as String: height])
         writer.add(input); try #require(writer.startWriting()); writer.startSession(atSourceTime: .zero)
         let descriptor=MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,width: width,height: height,mipmapped: false)
-        descriptor.storageMode = .shared; descriptor.usage = [.renderTarget,.shaderRead]
+        descriptor.storageMode = cpuReadableStorage; descriptor.usage = [.renderTarget,.shaderRead]
         let target=try #require(renderer.device.makeTexture(descriptor: descriptor))
         let rain=WallpaperRainLayer()
         var simulation=initial, motion=WallpaperEffectsMotion()
@@ -825,7 +825,7 @@ struct WallpaperGlassRainTests {
                 source: .init(image: CIImage(cgImage: image),gravity: .resizeAspectFill,revision: 10_000,label: "animation"),
                 settings: settings,size: size,contentFrame: rect,instances: instances,airRain: closeup ? [] : rain.airRainInstances)
             command.commit(); await command.completed(); try #require(command.status == .completed)
-            target.getBytes(&pixels,bytesPerRow: width*4,from: MTLRegionMake2D(0,0,width,height),mipmapLevel: 0)
+            target.readBytes(&pixels,bytesPerRow: width*4,from: MTLRegionMake2D(0,0,width,height),mipmapLevel: 0)
             let provider=try #require(CGDataProvider(data: Data(pixels) as CFData))
             let overlay=try #require(CGImage(width: width,height: height,bitsPerComponent: 8,bitsPerPixel: 32,bytesPerRow: width*4,
                 space: CGColorSpaceCreateDeviceRGB(),bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),provider: provider,

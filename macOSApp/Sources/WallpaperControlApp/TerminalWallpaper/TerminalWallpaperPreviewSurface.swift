@@ -176,7 +176,7 @@ final class TerminalIOSurfacePreviewView: MTKView, WallpaperRainSurfaceProviding
                     mipmapped: false
                 )
                 textureDescriptor.usage = [.shaderRead]
-                textureDescriptor.storageMode = .shared
+                textureDescriptor.storageMode = device.auraCPUVisibleTextureStorage
                 sourceTexture = device.makeTexture(
                     descriptor: textureDescriptor,
                     iosurface: surface,

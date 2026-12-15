@@ -51,7 +51,7 @@ func terminalScaleSharedGPUShowsEdgesOrCenteredCrop(width: Int, height: Int) thr
     renderer.clearColor = MTLClearColor(red: 1, green: 0, blue: 1, alpha: 1)
     let texture = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
         width: width, height: height, mipmapped: false)
-    texture.storageMode = .shared; texture.usage = .renderTarget
+    texture.storageMode = cpuReadableStorage; texture.usage = .renderTarget
     let target = try #require(device.makeTexture(descriptor: texture))
     // Also revisit Fit after rapid mode changes: the latest presentation wins.
     for mode in TerminalScaleMode.allCases + [.fill, .stretch, .fit] {
@@ -72,7 +72,7 @@ func terminalScaleSharedGPUShowsEdgesOrCenteredCrop(width: Int, height: Int) thr
                     ? [UInt8](arrayLiteral: 255, 0, 255, 255)
                     : scaleColor(x: Int(sx), y: Int(sy))
                 var pixel = [UInt8](repeating: 0, count: 4)
-                target.getBytes(&pixel, bytesPerRow: 4, from: MTLRegionMake2D(x, y, 1, 1), mipmapLevel: 0)
+                target.readBytes(&pixel, bytesPerRow: 4, from: MTLRegionMake2D(x, y, 1, 1), mipmapLevel: 0)
                 #expect(pixel == expected, "\(mode) at \(x),\(y)")
             }
         }

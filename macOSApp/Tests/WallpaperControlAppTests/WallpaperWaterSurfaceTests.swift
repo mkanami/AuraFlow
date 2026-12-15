@@ -50,7 +50,7 @@ struct WallpaperWaterSurfaceTests {
         let device = renderer.device, queue = try #require(device.makeCommandQueue())
         let size = CGSize(width: 320, height: 200)
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 320, height: 200, mipmapped: false)
-        descriptor.usage = [.renderTarget, .shaderRead]; descriptor.storageMode = .shared
+        descriptor.usage = [.renderTarget, .shaderRead]; descriptor.storageMode = cpuReadableStorage
         let target = try #require(device.makeTexture(descriptor: descriptor))
         var settings = WallpaperEffectsPreset.water.settings
         settings.waterLevel = level
@@ -62,7 +62,7 @@ struct WallpaperWaterSurfaceTests {
         command.commit(); command.waitUntilCompleted()
         #expect(command.error == nil)
         var pixels = [UInt8](repeating: 0, count: 320*200*4)
-        target.getBytes(&pixels, bytesPerRow: 1280, from: MTLRegionMake2D(0, 0, 320, 200), mipmapLevel: 0)
+        target.readBytes(&pixels, bytesPerRow: 1280, from: MTLRegionMake2D(0, 0, 320, 200), mipmapLevel: 0)
         for row in stride(from: 4, to: 196, by: 4) {
             let y = 1 - Double(row)/200
             let alpha = pixels[(row*320+160)*4+3]
@@ -76,7 +76,7 @@ struct WallpaperWaterSurfaceTests {
         let queue = try #require(renderer.device.makeCommandQueue())
         let size = CGSize(width: 320, height: 200)
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 320, height: 200, mipmapped: false)
-        descriptor.usage = [.renderTarget, .shaderRead]; descriptor.storageMode = .shared
+        descriptor.usage = [.renderTarget, .shaderRead]; descriptor.storageMode = cpuReadableStorage
         let target = try #require(renderer.device.makeTexture(descriptor: descriptor))
         let input = try #require(CIFilter(name: "CICheckerboardGenerator", parameters: ["inputWidth": 8])?.outputImage)
             .cropped(to: CGRect(origin: .zero, size: size))
@@ -94,7 +94,7 @@ struct WallpaperWaterSurfaceTests {
             command.commit(); command.waitUntilCompleted()
             try #require(command.error == nil)
             var result = [UInt8](repeating: 0, count: 320*200*4)
-            target.getBytes(&result, bytesPerRow: 1280, from: MTLRegionMake2D(0, 0, 320, 200), mipmapLevel: 0)
+            target.readBytes(&result, bytesPerRow: 1280, from: MTLRegionMake2D(0, 0, 320, 200), mipmapLevel: 0)
             return result
         }
         let a = try pixels(dry), b = try pixels(wet)

@@ -284,6 +284,9 @@ public final class TerminalMetalView: MTKView {
             )
         }
         cellEncoder.endEncoding()
+        // The Lock Screen and the app's preview read this frame through its
+        // IOSurface, which a GPU without unified memory updates only here.
+        commandBuffer.auraSynchronizeForCPU(frameTexture)
 
         let seedFrameIsCurrent = rasterizedRevision == snapshot?.revision
         if lockScreenCaptureEnabled || (lockCaptureSeedPending && seedFrameIsCurrent) {
@@ -460,7 +463,7 @@ public final class TerminalMetalView: MTKView {
                 mipmapped: false
             )
             descriptor.usage = [.renderTarget, .shaderRead]
-            descriptor.storageMode = .shared
+            descriptor.storageMode = device.auraCPUVisibleTextureStorage
             guard let sharedTexture = device.makeTexture(
                 descriptor: descriptor,
                 iosurface: surface,
@@ -484,7 +487,7 @@ public final class TerminalMetalView: MTKView {
                 mipmapped: false
             )
             descriptor.usage = [.shaderRead]
-            descriptor.storageMode = .shared
+            descriptor.storageMode = device.auraCPUVisibleTextureStorage
             atlasTexture = device.makeTexture(descriptor: descriptor)
             uploadedAtlasGeneration = prepared.atlasGeneration
             if let atlasTexture {

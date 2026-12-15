@@ -13,13 +13,17 @@ int main(int argc, const char *argv[]) {
         if (![renderer updateDescriptor:descriptor expectedAgentPID:atoi(argv[2])]) return 3;
         MTLTextureDescriptor *output = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
             width:2 height:2 mipmapped:NO];
-        output.storageMode = MTLStorageModeShared;
+        output.storageMode = renderer.device.hasUnifiedMemory ? MTLStorageModeShared : MTLStorageModeManaged;
         output.usage = MTLTextureUsageRenderTarget;
         id<MTLTexture> target = [renderer.device newTextureWithDescriptor:output];
         id<MTLCommandQueue> queue = [renderer.device newCommandQueue];
         for (int frame = 0; frame < 2; frame++) {
             id<MTLCommandBuffer> command = [queue commandBuffer];
             if (![renderer encodeToTexture:target commandBuffer:command scaleMode:@"fill"]) return 4;
+            if (target.storageMode == MTLStorageModeManaged) {
+                id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
+                [blit synchronizeResource:target]; [blit endEncoding];
+            }
             [command commit]; [command waitUntilCompleted];
             if (command.status != MTLCommandBufferStatusCompleted) return 5;
             uint8_t pixel[4] = {0};

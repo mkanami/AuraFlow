@@ -270,7 +270,7 @@ final class TerminalAppearanceGPUSampler: @unchecked Sendable {
         queue = device?.makeCommandQueue()
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
             width: Self.width, height: Self.height, mipmapped: false)
-        descriptor.storageMode = .shared
+        descriptor.storageMode = device?.auraCPUVisibleTextureStorage ?? .shared
         descriptor.usage = [.renderTarget]
         output = device?.makeTexture(descriptor: descriptor)
         if let device, let library = try? device.makeLibrary(source: Self.shader, options: nil) {
@@ -299,7 +299,7 @@ final class TerminalAppearanceGPUSampler: @unchecked Sendable {
                 let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
                     width: descriptor.width, height: descriptor.height, mipmapped: false)
                 desc.usage = [.shaderRead]
-                desc.storageMode = .shared
+                desc.storageMode = device.auraCPUVisibleTextureStorage
                 input = device.makeTexture(descriptor: desc, iosurface: surface, plane: 0)
             }
         }
@@ -320,6 +320,7 @@ final class TerminalAppearanceGPUSampler: @unchecked Sendable {
         encoder.setFragmentTexture(input, index: 0)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         encoder.endEncoding()
+        command.auraSynchronizeForCPU(output)
         let analysisQueue = self.analysisQueue
         command.addCompletedHandler { [self] buffer in
             guard buffer.status == .completed else { finish(); completion(nil); return }

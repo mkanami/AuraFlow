@@ -1,4 +1,6 @@
+import AuraTerminalRendering
 import Foundation
+import Metal
 import SwiftUI
 import Testing
 @testable import WallpaperControlApp
@@ -45,4 +47,49 @@ import Testing
         #expect(offset == expected.offsetBy(dx: 10, dy: 4))
         #expect(expected.boundingRect.width > size.width * 0.9, "Dashes span the track")
     }
+}
+
+/// On a GPU without unified memory (Intel Macs with discrete graphics, and
+/// GitHub's Intel runner) rendering into a shared texture leaves it empty:
+/// the Terminal frame, its Lock Screen copy and the preview's contrast sample
+/// came out blank. Textures the CPU or an IOSurface reader sees use
+/// auraCPUVisibleTextureStorage and are synchronized after GPU writes.
+@Test func texturesNeverAssumeUnifiedMemory() throws {
+    let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+    var findings: [String] = []
+    let root = package.appendingPathComponent("Sources")
+    let files = try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
+    for case let file as URL in files where ["swift", "m"].contains(file.pathExtension) {
+        let text = try String(contentsOf: file, encoding: .utf8)
+        for (index, line) in text.components(separatedBy: .newlines).enumerated() {
+            let code = line.components(separatedBy: "//").first ?? ""
+            if code.range(of: #"storageMode\s*=\s*(\.shared|MTLStorageModeShared)\s*;?\s*$"#, options: .regularExpression) != nil {
+                findings.append("\(file.lastPathComponent):\(index + 1)")
+            }
+        }
+    }
+    #expect(findings.isEmpty, "Use auraCPUVisibleTextureStorage for textures: \(findings)")
+}
+
+@Test func managedTextureReadsBackWhatTheGPURendered() throws {
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    #expect(device.auraCPUVisibleTextureStorage == (device.hasUnifiedMemory ? .shared : .managed))
+    let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 4, height: 4, mipmapped: false)
+    descriptor.storageMode = .managed
+    descriptor.usage = [.renderTarget, .shaderRead]
+    let texture = try #require(device.makeTexture(descriptor: descriptor))
+    let command = try #require(device.makeCommandQueue()?.makeCommandBuffer())
+    let pass = MTLRenderPassDescriptor()
+    pass.colorAttachments[0].texture = texture
+    pass.colorAttachments[0].loadAction = .clear
+    pass.colorAttachments[0].storeAction = .store
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(0.25, 0.5, 0.75, 1)
+    try #require(command.makeRenderCommandEncoder(descriptor: pass)).endEncoding()
+    command.auraSynchronizeForCPU(texture)
+    command.commit()
+    command.waitUntilCompleted()
+    var pixel = [UInt8](repeating: 0, count: 4)
+    texture.getBytes(&pixel, bytesPerRow: 16, from: MTLRegionMake2D(1, 1, 1, 1), mipmapLevel: 0)
+    #expect(abs(Int(pixel[0]) - 191) <= 1 && abs(Int(pixel[1]) - 128) <= 1 && abs(Int(pixel[2]) - 64) <= 1 && pixel[3] == 255)
 }

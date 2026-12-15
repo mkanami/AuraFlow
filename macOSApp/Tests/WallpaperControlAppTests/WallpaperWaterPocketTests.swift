@@ -65,7 +65,7 @@ struct WallpaperWaterPocketTests {
         let queue = try #require(renderer.device.makeCommandQueue())
         let width = Int(size.width),height = Int(size.height)
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,width: width,height: height,mipmapped: false)
-        descriptor.usage = [.renderTarget,.shaderRead]; descriptor.storageMode = .shared
+        descriptor.usage = [.renderTarget,.shaderRead]; descriptor.storageMode = cpuReadableStorage
         let target = try #require(renderer.device.makeTexture(descriptor: descriptor))
         let input = CIImage(color: CIColor(red: 0.2,green: 0.4,blue: 0.6)).cropped(to: CGRect(origin: .zero,size: size))
         var settings = WallpaperEffectsPreset.water.settings; settings.waterLevel = 0.65
@@ -80,7 +80,7 @@ struct WallpaperWaterPocketTests {
             command.commit(); command.waitUntilCompleted()
             try #require(command.error == nil)
             var bytes = [UInt8](repeating: 0,count: width*height*4)
-            target.getBytes(&bytes,bytesPerRow: width*4,from: MTLRegionMake2D(0,0,width,height),mipmapLevel: 0)
+            target.readBytes(&bytes,bytesPerRow: width*4,from: MTLRegionMake2D(0,0,width,height),mipmapLevel: 0)
             return bytes
         }
         let solid = try pixels(radius: 0), small = try pixels(radius: 0.2), large = try pixels(radius: 1)
