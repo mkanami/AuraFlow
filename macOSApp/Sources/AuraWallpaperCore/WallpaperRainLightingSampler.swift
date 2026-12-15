@@ -44,6 +44,8 @@ final class WallpaperRainLightingSampler {
     private var viewport = CGSize.zero
     private var published = false
     private(set) var submittedSamples = 0
+    /// One analysis at a time: a new sample waits until this one finishes.
+    var isSampling: Bool { task != nil }
     var onSample: ((WallpaperRainLighting) -> Void)?
 
     func stop() {

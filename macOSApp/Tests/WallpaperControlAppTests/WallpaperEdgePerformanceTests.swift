@@ -115,7 +115,7 @@ private final class EdgeArtworkProbe: @unchecked Sendable {
 
     @Test @MainActor func artworkGenerationNeverBlocksTheUIAndKeepsOnlyTheLatestResize() async throws {
         let probe = EdgeArtworkProbe()
-        let source = WallpaperEdgeTextureSource(factory: { probe.make($0) })
+        let source = WallpaperEdgeTextureSource(queue: DispatchQueue(label: "edge-artwork-test"), factory: { probe.make($0) })
         defer { probe.release.signal(); source.cancel() }
         let first = WallpaperEdgeTextureSource.Key(size: CGSize(width: 600, height: 400), scale: 1, material: .frost)
         var applied: [WallpaperEdgeTextureSource.Key] = []
@@ -140,7 +140,7 @@ private final class EdgeArtworkProbe: @unchecked Sendable {
 
     @Test @MainActor func hidingASurfaceDiscardsPendingArtworkAndReusesItOnResume() async throws {
         let probe = EdgeArtworkProbe()
-        let source = WallpaperEdgeTextureSource(factory: { probe.make($0) })
+        let source = WallpaperEdgeTextureSource(queue: DispatchQueue(label: "edge-artwork-test"), factory: { probe.make($0) })
         defer { probe.release.signal(); source.cancel() }
         let key = WallpaperEdgeTextureSource.Key(size: CGSize(width: 600, height: 400), scale: 1, material: .frost)
         var applied = 0

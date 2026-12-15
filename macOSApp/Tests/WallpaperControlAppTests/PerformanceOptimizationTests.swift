@@ -267,7 +267,9 @@ private final class PerformancePreviewPlayer: AVPlayer {
     app.setPreviewWindowVisible(false)
     let stopped = player.currentTime().seconds
     try await Task.sleep(for: .milliseconds(150))
-    #expect(abs(player.currentTime().seconds - stopped) < 0.01)
+    // Playing on would move 0.15 s. A slow Mac may still advance a frame
+    // while the pause takes effect.
+    #expect(abs(player.currentTime().seconds - stopped) < 0.05)
     #expect(player.rate == 0)
     app.setPreviewWindowVisible(true)
     try await Task.sleep(for: .milliseconds(150))

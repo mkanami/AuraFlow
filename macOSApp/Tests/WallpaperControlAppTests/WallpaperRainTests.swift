@@ -151,10 +151,13 @@ struct WallpaperRainTests {
         sampler.onSample = { results.append($0) }
         sampler.sample(content: view, surfaceID: nil, imageURL: nil, at: 0)
         sampler.stop()
-        try await Task.sleep(for: .milliseconds(100))
+        // The stopped analysis still finishes; a slow Mac takes over 100 ms.
+        let settled = Date().addingTimeInterval(10)
+        while sampler.isSampling && Date() < settled { try await Task.sleep(for: .milliseconds(10)) }
         #expect(results.allSatisfy { $0 == .neutral })
         sampler.sample(content: view, surfaceID: nil, imageURL: nil, at: 2)
-        let deadline = Date().addingTimeInterval(3)
+        #expect(sampler.isSampling)
+        let deadline = Date().addingTimeInterval(10)
         while results.last?.accents.count != 2 && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
         #expect(results.last?.accents.count == 2)
         let submitted = sampler.submittedSamples

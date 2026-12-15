@@ -10,8 +10,9 @@ final class WallpaperEdgeTextureSource: @unchecked Sendable {
         var material: WallpaperEdgeMaterial
     }
     typealias Factory = @Sendable (Key) -> CGImage?
-    private static let queue = DispatchQueue(label: "com.andrijvergeles.auraflow.edge-texture", qos: .userInitiated)
+    private static let sharedQueue = DispatchQueue(label: "com.andrijvergeles.auraflow.edge-texture", qos: .userInitiated)
     private let factory: Factory
+    private let queue: DispatchQueue
     private var running = false
     private var wanted: Key?
     private var completion: ((CGImage?) -> Void)?
@@ -19,9 +20,11 @@ final class WallpaperEdgeTextureSource: @unchecked Sendable {
     private var cachedImage: CGImage?
     var isPreparing: Bool { running }
 
-    init(factory: @escaping Factory = {
+    /// Every edge shares one worker; a test passes its own queue so artwork
+    /// from other surfaces cannot delay it.
+    init(queue: DispatchQueue = sharedQueue, factory: @escaping Factory = {
         WallpaperEdgeTexture.make(size: $0.size, scale: $0.scale, material: $0.material, coverage: 1)
-    }) { self.factory = factory }
+    }) { self.queue = queue; self.factory = factory }
 
     func request(_ key: Key, completion: @escaping (CGImage?) -> Void) {
         wanted = key
@@ -35,7 +38,7 @@ final class WallpaperEdgeTextureSource: @unchecked Sendable {
     private func start(_ key: Key) {
         running = true
         let factory = factory
-        Self.queue.async { [weak self] in
+        queue.async { [weak self] in
             let image = autoreleasepool { factory(key) }
             DispatchQueue.main.async { self?.finished(key, image: image) }
         }

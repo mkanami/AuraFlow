@@ -33,7 +33,7 @@ jobs:
               [[ -d "$developer_dir" ]] || continue
               testing_module="$developer_dir/Platforms/MacOSX.platform/Developer/Library/Frameworks/Testing.framework/Modules/Testing.swiftmodule"
               if [[ -d "$testing_module" ]]; then
-                version="$(DEVELOPER_DIR="$developer_dir" xcodebuild -version | awk '/^Xcode / { print $2; exit }')"
+                version="$(DEVELOPER_DIR="$developer_dir" xcodebuild -version | awk '/^Xcode / && !found { found = $2 } END { print found }')"
                 printf '%s\t%s\n' "$version" "$candidate"
               fi
             done
