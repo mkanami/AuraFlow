@@ -58,7 +58,9 @@
 - Opens on Intel Macs whose graphics report no GPU architecture, such as macOS
   in a virtual machine, and keeps the wallpaper playing while a newer AuraFlow
   replaces its helper.
-- The refreshed downloads remain version **1.3.6**, build **17**.
+- Terminal wallpapers show on the Desktop, the Lock Screen and in the preview
+  on Intel Macs whose graphics have their own memory.
+- The refreshed downloads remain version **1.3.6**, build **18**.
 
 See the [release notes](https://github.com/mkanami/AuraFlow/releases/tag/v1.3.6)
 and [changelog](CHANGELOG.md) for details. The app is universal: Apple Silicon
