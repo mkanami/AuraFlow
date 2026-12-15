@@ -273,7 +273,7 @@ struct AuraLegacySliderDashes: View, Equatable {
         .accessibilityHidden(true)
     }
 
-    static func path(in size: CGSize, isEmphasized: Bool) -> Path {
+    nonisolated static func path(in size: CGSize, isEmphasized: Bool) -> Path {
         let width: CGFloat = isEmphasized ? 1.5 : 1
         let count = max(38, Int(size.width / 4.2))
         let height = max(size.height + 4, 8)

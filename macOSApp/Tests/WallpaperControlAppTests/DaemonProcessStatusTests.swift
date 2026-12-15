@@ -181,20 +181,21 @@ private func stopStatusFixtureProcess(_ process: Process) {
     let runtime = fixture.root.appendingPathComponent("Runtime", isDirectory: true)
     try FileManager.default.createDirectory(at: runtime, withIntermediateDirectories: true)
     let helper = runtime.appendingPathComponent("AuraWallpaperAgent")
-    try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/tail"), to: helper)
-    // A copied platform binary only runs outside /usr/bin once re-signed.
-    let sign = Process()
-    sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-    sign.arguments = ["--force", "--sign", "-", helper.path]
-    sign.standardOutput = FileHandle.nullDevice
-    sign.standardError = FileHandle.nullDevice
-    try sign.run()
-    sign.waitUntilExit()
-    try #require(sign.terminationStatus == 0)
+    // A program of our own: macOS 15 kills a re-signed copy of a system
+    // binary such as /usr/bin/tail right after it starts.
+    let source = fixture.root.appendingPathComponent("helper.c")
+    try Data("#include <unistd.h>\nint main(void) { for (;;) pause(); }\n".utf8).write(to: source)
+    let compile = Process()
+    compile.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+    compile.arguments = ["clang", "-o", helper.path, source.path]
+    compile.standardOutput = FileHandle.nullDevice
+    compile.standardError = FileHandle.nullDevice
+    try compile.run()
+    compile.waitUntilExit()
+    try #require(compile.terminationStatus == 0)
 
     let process = Process()
     process.executableURL = helper
-    process.arguments = ["-f", "/dev/null"]
     process.standardOutput = FileHandle.nullDevice
     process.standardError = FileHandle.nullDevice
     try process.run()
