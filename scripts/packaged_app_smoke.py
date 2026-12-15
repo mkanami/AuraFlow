@@ -44,19 +44,54 @@ def app_pids(app: Path) -> list[int]:
     return result
 
 
-def print_startup_diagnostics(started_at: float, started_wall: str, output: Path) -> None:
+def crash_reports(started_at: float) -> list[Path]:
+    folders = [Path.home() / "Library/Logs/DiagnosticReports", Path("/Library/Logs/DiagnosticReports")]
+    found = []
+    for folder in folders:
+        try:
+            found += [path for path in folder.glob("WallpaperControlApp*")
+                      if path.stat().st_mtime >= started_at - 1]
+        except OSError:
+            pass
+    return sorted(found, key=lambda path: path.stat().st_mtime)
+
+
+def print_debugger_backtrace(app: Path, architecture: str) -> None:
+    """Rerun the app under lldb and print every thread at the crash."""
+    lldb = Path("/usr/bin/lldb")
+    if not lldb.exists():
+        return
+    executable = app / "Contents/MacOS/WallpaperControlApp"
+    print("--- lldb backtrace ---", flush=True)
+    debugger = subprocess.Popen(
+        [str(lldb), "--batch", "--arch", architecture,
+         "-o", "process launch", "-k", "thread backtrace all", "-k", "quit",
+         "--", str(executable)],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    try:
+        out, _ = debugger.communicate(timeout=90)
+    except subprocess.TimeoutExpired:
+        debugger.kill()
+        out, _ = debugger.communicate()
+        out += "\n(the app did not crash under lldb within 90 seconds)"
+    print(out[-30000:], flush=True)
+
+
+def print_startup_diagnostics(started_at: float, started_wall: str, output: Path,
+                              app: Path, architecture: str) -> None:
     """Show why the app went away: its crash report and its own log lines."""
-    reports = Path.home() / "Library/Logs/DiagnosticReports"
-    crashes = sorted(
-        (path for path in reports.glob("WallpaperControlApp*")
-         if path.stat().st_mtime >= started_at - 1),
-        key=lambda path: path.stat().st_mtime,
-    ) if reports.is_dir() else []
+    crashes = crash_reports(started_at)
+    for _ in range(30):
+        if crashes:
+            break
+        time.sleep(1)  # ReportCrash can take a while to write the report
+        crashes = crash_reports(started_at)
     if crashes:
         print(f"--- crash report {crashes[-1].name} ---", flush=True)
-        print(crashes[-1].read_text(errors="replace")[:20000], flush=True)
+        print(crashes[-1].read_text(errors="replace")[:30000], flush=True)
     else:
-        print("--- no crash report: the app quit on its own or was stopped ---", flush=True)
+        print("--- no crash report was written ---", flush=True)
     print("--- WallpaperControlApp stdout/stderr ---", flush=True)
     print(output.read_text(errors="replace")[-20000:] if output.exists() else "(none)", flush=True)
     log = subprocess.run(
@@ -66,6 +101,8 @@ def print_startup_diagnostics(started_at: float, started_wall: str, output: Path
     )
     print("--- WallpaperControlApp log ---", flush=True)
     print("\n".join(log.stdout.splitlines()[-200:]), flush=True)
+    if not crashes:
+        print_debugger_backtrace(app, architecture)
 
 
 def launch_check(app: Path, architecture: str) -> None:
@@ -78,15 +115,14 @@ def launch_check(app: Path, architecture: str) -> None:
         deadline = time.monotonic() + 15
         while not app_pids(app):
             if time.monotonic() >= deadline:
-                print_startup_diagnostics(started_at, started_wall, output)
+                print_startup_diagnostics(started_at, started_wall, output, app, architecture)
                 raise RuntimeError(f"{architecture}: AuraFlow exited before startup completed")
             time.sleep(0.2)
         # Detect the delayed resource crash triggered by initial view models,
         # rather than merely accepting open(1)'s successful handoff.
         for _ in range(25):
             if not app_pids(app):
-                time.sleep(3)  # give ReportCrash time to write the report
-                print_startup_diagnostics(started_at, started_wall, output)
+                print_startup_diagnostics(started_at, started_wall, output, app, architecture)
                 raise RuntimeError(f"{architecture}: AuraFlow crashed during startup")
             time.sleep(0.2)
     finally:

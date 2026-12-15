@@ -88,6 +88,8 @@ jobs:
         run: |
           arch_args=(--arch x86_64)
           [[ "$(uname -m)" == "arm64" ]] && arch_args+=(--arch arm64)
+          # Lets the smoke test print an lldb backtrace if startup crashes.
+          sudo /usr/sbin/DevToolsSecurity -enable >/dev/null || true
           python3 scripts/packaged_app_smoke.py "$RUNNER_TEMP/zip/AuraFlow.app" "${arch_args[@]}" --launch
 
   intel-tests:
