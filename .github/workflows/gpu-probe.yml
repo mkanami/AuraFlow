@@ -1,0 +1,28 @@
+name: GPU probe
+
+# Shows what Metal can do on GitHub's macOS runners, so GPU test results there
+# can be told apart from AuraFlow bugs: .github/scripts/metal_probe.swift.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Metal on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Describe the Metal device and render a pixel
+        shell: bash
+        run: |
+          sw_vers -productVersion
+          uname -m
+          system_profiler SPDisplaysDataType | sed -n '1,20p'
+          xcrun swift .github/scripts/metal_probe.swift
