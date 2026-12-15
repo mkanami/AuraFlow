@@ -68,3 +68,21 @@ func render(_ mode: MTLStorageMode) -> String {
 
 line("Render to shared texture", render(.shared))
 line("Render to managed texture", render(.managed))
+
+// CoreImage, as AuraFlow's rain lighting samples a frame: a 32x32 render
+// of a known color through the default context, a Metal context and the
+// software renderer.
+import CoreImage
+func coreImage(_ name: String, _ context: CIContext) {
+    let started = Date()
+    let image = CIImage(color: CIColor(red: 0.25, green: 0.5, blue: 0.75)).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
+    guard let cg = context.createCGImage(image, from: image.extent, format: .RGBA8,
+            colorSpace: CGColorSpace(name: CGColorSpace.sRGB)),
+          let data = cg.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else {
+        line("CoreImage \(name)", "no image after \(String(format: "%.2f", Date().timeIntervalSince(started))) s"); return
+    }
+    line("CoreImage \(name)", "RGBA \([bytes[0], bytes[1], bytes[2], bytes[3]]) in \(String(format: "%.2f", Date().timeIntervalSince(started))) s (expect about [64, 128, 191, 255])")
+}
+coreImage("default context", CIContext(options: [.cacheIntermediates: false]))
+coreImage("Metal context", CIContext(mtlDevice: device, options: [.cacheIntermediates: false]))
+coreImage("software renderer", CIContext(options: [.useSoftwareRenderer: true]))
