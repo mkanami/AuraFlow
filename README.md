@@ -55,6 +55,9 @@
 - ffmpeg is built in for Apple Silicon and Intel and encodes with the Mac's
   hardware H.264 encoder.
 - Settings and Terminal Wallpaper settings are split into tabs.
+- Opens on Intel Macs whose graphics report no GPU architecture, such as macOS
+  in a virtual machine, and keeps the wallpaper playing while a newer AuraFlow
+  replaces its helper.
 - The refreshed downloads remain version **1.3.6**, build **17**.
 
 See the [release notes](https://github.com/mkanami/AuraFlow/releases/tag/v1.3.6)

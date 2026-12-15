@@ -240,8 +240,13 @@ struct AuraLegacySpeedSlider: View {
     }
 }
 
-/// All dashes in one drawing. A view per dash gave every slider 130 layers with
+/// All dashes in one shape. A view per dash gave every slider 130 layers with
 /// a blurred shadow each, which the display had to blur again while scrolling.
+///
+/// Not a SwiftUI Canvas: Canvas renders through RenderBox's precompiled Metal
+/// archive, and Metal aborts the app while loading it on a GPU that reports no
+/// architecture, as Intel Macs in virtual machines do. A shape is drawn the way
+/// every other control is.
 struct AuraLegacySliderDashes: View, Equatable {
     let tone: AdaptiveTextTone
     var isEmphasized = false
@@ -251,14 +256,19 @@ struct AuraLegacySliderDashes: View, Equatable {
     }
 
     var body: some View {
-        Canvas { context, size in
-            context.clip(to: Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: size.height / 2))
+        let dashes = AuraLegacySliderDashShape(isEmphasized: isEmphasized)
+        ZStack {
             if isEmphasized {
-                context.addFilter(.shadow(color: tone.contrastSurfaceColor.opacity(0.75), radius: 0.8))
+                // The former 0.8 pt contrast shadow, drawn as a soft outline
+                // so the moving preview behind it is never blurred again.
+                let halo = tone.contrastSurfaceColor
+                dashes.stroke(halo.opacity(0.1), lineWidth: 2.5)
+                dashes.stroke(halo.opacity(0.1), lineWidth: 1)
+                dashes.fill(halo.opacity(0.15))
             }
-            context.fill(Self.path(in: size, isEmphasized: isEmphasized),
-                with: .color(tone.primaryTextColor.opacity(isEmphasized ? 0.64 : 0.28)))
+            dashes.fill(tone.primaryTextColor.opacity(isEmphasized ? 0.64 : 0.28))
         }
+        .clipShape(Capsule())
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -277,5 +287,14 @@ struct AuraLegacySliderDashes: View, Equatable {
                     cornerSize: CGSize(width: width / 2, height: width / 2))
             }
         }
+    }
+}
+
+struct AuraLegacySliderDashShape: Shape {
+    var isEmphasized: Bool
+
+    func path(in rect: CGRect) -> Path {
+        AuraLegacySliderDashes.path(in: rect.size, isEmphasized: isEmphasized)
+            .offsetBy(dx: rect.minX, dy: rect.minY)
     }
 }

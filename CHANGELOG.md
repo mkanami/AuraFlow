@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- AuraFlow no longer quits two seconds after opening on Intel Macs whose graphics report no GPU architecture, such as macOS in a virtual machine. The dashes of the Speed and Volume sliders were drawn with a SwiftUI Canvas, which loads a precompiled Metal archive that macOS refuses on such a GPU by stopping the app. They are now one shape with the same look. A test keeps the interface free of the SwiftUI drawing APIs that need that archive, and the published release is launched on GitHub's Intel Mac before it counts as verified.
 - A Terminal animation started on the Lock Screen right after login or wake, beside a Desktop video, gets up to 20 seconds for its first frame instead of failing after 3.5 seconds; the wait still ends at once when the helper quits or its program fails, and the message says what happened and what to try.
 - Stopping the Terminal Wallpaper helper, including after a failed start, lets it hand the Desktop and Lock Screen back to your own wallpaper instead of leaving a black screen.
 - Opening a new AuraFlow version while a wallpaper plays no longer stops it. Installing the new wallpaper helper over the running one made macOS stop reporting the running helper's file; the helper then quit as if another AuraFlow had taken over, and the app, seeing no helper, did not start the new one. The running helper is now still recognized by its process ID, start time and name, so the app replaces it with the new version.
