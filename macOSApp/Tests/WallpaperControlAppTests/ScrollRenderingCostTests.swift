@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Metal
 import Testing
 @testable import AuraWallpaperCore
 @testable import WallpaperControlApp
@@ -42,7 +43,11 @@ struct ScrollRenderingCostTests {
         #expect(!layers.contains(where: isBlurred))
     }
 
-    @Test(arguments: [CGSize(width: 200, height: 260), CGSize(width: 340, height: 170)])
+    // ImageRenderer draws through RenderBox's Metal archive, which macOS
+    // refuses with an abort on a GPU that reports no architecture (Intel
+    // macOS in a virtual machine). The app itself never renders that way.
+    @Test(.enabled(if: renderBoxCanDrawOffscreen, "This GPU reports no architecture; RenderBox would abort"),
+          arguments: [CGSize(width: 200, height: 260), CGSize(width: 340, height: 170)])
     func drawnShadowLooksLikeTheSystemOne(size: CGSize) throws {
         for (corner, opacity, radius, y) in [(CGFloat(18), 0.30, CGFloat(14), CGFloat(8)), (14, 0.26, 12, 7), (14, 0.18, 4, 2)] {
             let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
@@ -105,3 +110,16 @@ struct ScrollRenderingCostTests {
         return pixels
     }
 }
+
+/// Whether SwiftUI's offscreen renderer can run on this Mac's GPU. Read
+/// through key-value coding so a missing architecture cannot trap here.
+let renderBoxCanDrawOffscreen: Bool = {
+    guard let device = MTLCreateSystemDefaultDevice() as? NSObject else { return false }
+    let architecture = device.value(forKey: "architecture") as? NSObject
+    let name = architecture?.value(forKey: "name") as? String ?? ""
+    #if arch(x86_64)
+    // GitHub's Intel virtual Macs expose a paravirtual GPU without one.
+    if (device.value(forKey: "name") as? String ?? "").localizedCaseInsensitiveContains("paravirtual") { return false }
+    #endif
+    return !name.isEmpty
+}()
