@@ -64,7 +64,8 @@ struct ScrollRenderingCostTests {
         }
     }
 
-    @Test func drawnShadowNeverDarkensTheGlass() throws {
+    @Test(.enabled(if: renderBoxCanDrawOffscreen, "This GPU reports no architecture; RenderBox would abort"))
+    func drawnShadowNeverDarkensTheGlass() throws {
         let pixels = try rgba(Color.clear.frame(width: 240, height: 160)
             .background(AuraPanelShadow(cornerRadius: 18, opacity: 0.30, radius: 14, y: 8)).padding(60))
         let width = 360 * 2
@@ -98,6 +99,7 @@ struct ScrollRenderingCostTests {
         return flatten(try #require(hosting.layer))
     }
 
+    /// Only for tests marked `.enabled(if: renderBoxCanDrawOffscreen)`.
     private func rgba<V: View>(_ view: V) throws -> [UInt8] {
         let renderer = ImageRenderer(content: view)
         renderer.scale = 2
