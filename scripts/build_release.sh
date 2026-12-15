@@ -232,8 +232,11 @@ ensure_icon() {
 }
 
 prepare_environment() {
-  rm -rf "$DIST_DIR"
+  # Replace only this build's own outputs. dist/ also keeps earlier builds
+  # and release backups, which a new build must never delete.
   mkdir -p "$DIST_DIR"
+  rm -rf "$DIST_DIR/${APP_DISPLAY_NAME}.app" "$DIST_DIR/.dmg-stage"
+  rm -f "$APP_ZIP" "$APP_DMG"
   STAGING_DIR="$(mktemp -d "${TMPDIR:-/tmp}/auraflow-release.XXXXXX")"
   APP_BUNDLE="$STAGING_DIR/${APP_DISPLAY_NAME}.app"
   BUNDLED_TOOLS_DIR="$APP_BUNDLE/Contents/Resources/BundledTools"
