@@ -19,6 +19,12 @@ on:
         required: true
         default: true
         type: boolean
+      test_ref:
+        description: >-
+          Run the Intel tests on this commit instead of the release's source
+          (only for a fix to the tests made after the release)
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -101,6 +107,8 @@ jobs:
       - name: Resolve the release source commit
         id: source
         shell: bash
+        env:
+          TEST_REF: ${{ inputs.test_ref }}
         run: |
           tag_args=()
           [[ -n "$RELEASE_TAG" ]] && tag_args=("$RELEASE_TAG")
@@ -108,6 +116,10 @@ jobs:
             --pattern BUILD-METADATA.txt
           commit="$(awk -F': ' '/^Source commit:/ { print $2; exit }' "$RUNNER_TEMP/meta/BUILD-METADATA.txt")"
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No source commit in BUILD-METADATA.txt"; exit 1; }
+          if [[ -n "$TEST_REF" ]]; then
+            echo "::notice::Testing $TEST_REF instead of the release source $commit"
+            commit="$TEST_REF"
+          fi
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "Testing $commit on $(uname -m), macOS $(sw_vers -productVersion)"
 
@@ -138,13 +150,27 @@ jobs:
           echo "DEVELOPER_DIR=$selected_app/Contents/Developer" >> "${GITHUB_ENV}"
           DEVELOPER_DIR="$selected_app/Contents/Developer" xcodebuild -version
 
-      - name: Install video test dependencies
+      - name: Use the release's own ffmpeg for the video tests
         shell: bash
         run: |
-          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-            HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg
+          # Homebrew has no Intel bottles for this macOS, and building ffmpeg
+          # from source outlasts the job. The release ships its own universal
+          # ffmpeg; testing with it also covers the binary people download.
+          tag_args=()
+          [[ -n "$RELEASE_TAG" ]] && tag_args=("$RELEASE_TAG")
+          gh release download "${tag_args[@]}" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/release" \
+            --pattern AuraFlow.zip
+          ditto -x -k "$RUNNER_TEMP/release/AuraFlow.zip" "$RUNNER_TEMP/release"
+          bundled="$RUNNER_TEMP/release/AuraFlow.app/Contents/Resources/BundledTools/ffmpeg"
+          if [[ -x "$bundled" ]]; then
+            mkdir -p "$RUNNER_TEMP/bin"
+            cp "$bundled" "$RUNNER_TEMP/bin/ffmpeg"
+            echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+            echo "AURAFLOW_FFMPEG_PATH=$RUNNER_TEMP/bin/ffmpeg" >> "$GITHUB_ENV"
+            "$RUNNER_TEMP/bin/ffmpeg" -version | head -1
+          else
+            echo "::warning::This release bundles no ffmpeg; video tests that need one skip themselves."
           fi
-          ffmpeg -version | head -1
 
       - name: Run Swift tests
         shell: bash
