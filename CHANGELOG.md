@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- After a download, macOS asked about AuraWallpaperAgent and refused to open AuraWallpaperNativeBridge at every launch, although AuraFlow itself had been opened. AuraFlow copies these helpers into Application Support, and the copies kept the download mark from the app. They are now installed without it, and copies left by build 18 are cleared at the next launch; the app bundle keeps its own mark. The 1.3.6 downloads are refreshed as build 19 with this fix.
 - The 1.3.6 downloads were refreshed again as build 18 with the Intel graphics fix below.
 - Terminal wallpapers show on the Desktop, the Lock Screen and in the preview on Intel Macs whose graphics have their own memory. AuraFlow rendered those frames into shared textures, which such a GPU leaves empty; it now uses managed textures there and publishes each frame after drawing it. Apple silicon is unchanged. A probe workflow (`gpu-probe.yml`) shows what Metal does on GitHub's runners.
 - AuraFlow no longer quits two seconds after opening on Intel Macs whose graphics report no GPU architecture, such as macOS in a virtual machine. The dashes of the Speed and Volume sliders were drawn with a SwiftUI Canvas, which loads a precompiled Metal archive that macOS refuses on such a GPU by stopping the app. They are now one shape with the same look. A test keeps the interface free of the SwiftUI drawing APIs that need that archive, and the published release is launched on GitHub's Intel Mac before it counts as verified.

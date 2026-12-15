@@ -367,7 +367,7 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         let didUpdateInstalledCopy: Bool
     }
 
-    private struct RuntimeBinaryResolution {
+    struct RuntimeBinaryResolution {
         let url: URL
         let didUpdateInstalledCopy: Bool
     }
@@ -741,13 +741,13 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         )
     }
 
-    private static func installRuntimeBinary(
+    static func installRuntimeBinary(
         from bundledURL: URL,
-        named name: String
+        named name: String,
+        runtimeDirectory: URL = WallpaperRuntimeStore.defaultAppSupportURL()
+            .appendingPathComponent("Runtime", isDirectory: true)
     ) throws -> RuntimeBinaryResolution {
         let fileManager = FileManager.default
-        let runtimeDirectory = WallpaperRuntimeStore.defaultAppSupportURL()
-            .appendingPathComponent("Runtime", isDirectory: true)
         let installedURL = runtimeDirectory.appendingPathComponent(name)
         try fileManager.createDirectory(at: runtimeDirectory, withIntermediateDirectories: true)
 
@@ -766,11 +766,15 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
             try? fileManager.removeItem(at: temporaryURL)
             try fileManager.copyItem(at: bundledURL, to: temporaryURL)
             _ = try? fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: temporaryURL.path)
+            DownloadQuarantine.clear(at: temporaryURL)
             if fileManager.fileExists(atPath: installedURL.path) {
                 _ = try fileManager.replaceItemAt(installedURL, withItemAt: temporaryURL)
             } else {
                 try fileManager.moveItem(at: temporaryURL, to: installedURL)
             }
+        } else {
+            // A copy installed by an earlier build may still carry the mark.
+            DownloadQuarantine.clear(at: installedURL)
         }
 
         return RuntimeBinaryResolution(

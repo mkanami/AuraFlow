@@ -60,7 +60,9 @@
   replaces its helper.
 - Terminal wallpapers show on the Desktop, the Lock Screen and in the preview
   on Intel Macs whose graphics have their own memory.
-- The refreshed downloads remain version **1.3.6**, build **18**.
+- After AuraFlow is opened once, macOS no longer asks about its wallpaper
+  helpers at every launch.
+- The refreshed downloads remain version **1.3.6**, build **19**.
 
 See the [release notes](https://github.com/mkanami/AuraFlow/releases/tag/v1.3.6)
 and [changelog](CHANGELOG.md) for details. The app is universal: Apple Silicon
@@ -70,7 +72,10 @@ and Intel.
 
 1. Download the latest [`AuraFlow.dmg`](https://github.com/mkanami/AuraFlow/releases/latest/download/AuraFlow.dmg).
 2. Open the disk image and drag **AuraFlow** into **Applications**.
-3. Launch AuraFlow from Applications.
+3. Launch AuraFlow from Applications. AuraFlow is not notarized by Apple, so
+   the first launch says macOS cannot verify it. Click **Done**, open **System
+   Settings → Privacy & Security**, and click **Open Anyway** beside AuraFlow.
+   This is needed once; AuraFlow's own helpers then start without asking.
 
 No account is required. The online catalog, CLI package metadata, and package
 installation need an internet connection. Local media and installed terminal

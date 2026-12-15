@@ -870,11 +870,16 @@ final class NativeTerminalWallpaperController: TerminalWallpaperControlling, @un
         let relative = "Contents/MacOS/AuraTerminalWallpaperAgent"
         let executable = target.appendingPathComponent(relative)
         if let sourceDigest = RuntimeExecutableFingerprint.digest(at: source.appendingPathComponent(relative)),
-           sourceDigest == RuntimeExecutableFingerprint.digest(at: executable) { return executable }
+           sourceDigest == RuntimeExecutableFingerprint.digest(at: executable) {
+            // A copy installed by an earlier build may still carry the mark.
+            DownloadQuarantine.clear(at: target)
+            return executable
+        }
         try FileManager.default.createDirectory(at: runtimeDirectory, withIntermediateDirectories: true)
         let staging = runtimeDirectory.appendingPathComponent(".terminal-login-\(UUID()).app")
         try FileManager.default.copyItem(at: source, to: staging)
         defer { try? FileManager.default.removeItem(at: staging) }
+        DownloadQuarantine.clear(at: staging)
         if FileManager.default.fileExists(atPath: target.path) {
             _ = try FileManager.default.replaceItemAt(target, withItemAt: staging)
         } else {

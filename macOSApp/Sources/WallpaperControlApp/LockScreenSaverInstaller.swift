@@ -475,6 +475,7 @@ final class LockScreenSaverInstaller: LockScreenSaverInstalling {
         }
 
         try fileManager.copyItem(at: templateURL, to: stagingURL)
+        DownloadQuarantine.clear(at: stagingURL)
         try signatureVerifier(stagingURL)
 
         let hadExistingInstallation =
@@ -545,6 +546,7 @@ final class LockScreenSaverInstaller: LockScreenSaverInstalling {
         }
 
         try fileManager.copyItem(at: templateURL, to: stagingURL)
+        DownloadQuarantine.clear(at: stagingURL)
         try signatureVerifier(stagingURL)
         try fileManager.moveItem(
             at: destinationURL,
