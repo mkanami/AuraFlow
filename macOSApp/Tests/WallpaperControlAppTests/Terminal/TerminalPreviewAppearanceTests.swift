@@ -87,7 +87,7 @@ struct TerminalPreviewAppearanceTests {
         var changes = 0
         let observation = model.objectWillChange.sink { changes += 1 }
         defer { observation.cancel() }
-        let candidates = [AdaptiveGlassAppearance.safeFallback, .emptyState, .previewTransitionFallback]
+        let candidates = [AdaptiveGlassAppearance.safeFallback, .emptyState, AdaptiveContrastPolicy.appearance(for: .uniform(0.9))]
         for index in 0..<300 {
             model.receive(candidates[index % candidates.count], source: "A")
             #expect(model.appearance == .emptyState)

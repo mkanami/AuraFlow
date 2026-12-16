@@ -45,17 +45,18 @@ struct AdaptiveGlassAppearance: Equatable, Sendable {
     var bottomTextTone: AdaptiveTextTone { textTone }
     var centerTextTone: AdaptiveTextTone { textTone }
 
-    /// Used while a real wallpaper source is present but its first valid frame
-    /// has not been analyzed yet. Keep this light-backed so the transition to
-    /// a bright wallpaper never flashes an unreadable palette.
+    /// Used only for a source that cannot be measured at all (for example
+    /// an unreadable file asked for through the synchronous helper). The
+    /// preview itself never shows it: an unmeasured backdrop keeps the
+    /// current appearance instead.
     static let safeFallback = AdaptiveGlassAppearance(
-        topGlassAlpha: 0.92,
-        bottomGlassAlpha: 0.88,
-        centerGlassAlpha: 0.90,
-        topProtectionOverlayOpacity: 0.54,
-        bottomProtectionOverlayOpacity: 0.62,
-        centerProtectionOverlayOpacity: 0.58,
-        bottomButtonProtectionOpacity: 0.56,
+        topGlassAlpha: 0.86,
+        bottomGlassAlpha: 0.82,
+        centerGlassAlpha: 0.84,
+        topProtectionOverlayOpacity: AdaptiveContrastPolicy.maximumProtection,
+        bottomProtectionOverlayOpacity: AdaptiveContrastPolicy.maximumProtection,
+        centerProtectionOverlayOpacity: AdaptiveContrastPolicy.maximumProtection,
+        bottomButtonProtectionOpacity: AdaptiveContrastPolicy.maximumProtection,
         bottomButtonHighlightOpacity: 0.018,
         textTone: .dark
     )
@@ -74,22 +75,6 @@ struct AdaptiveGlassAppearance: Equatable, Sendable {
         bottomButtonProtectionOpacity: 0.10,
         bottomButtonHighlightOpacity: 0.035,
         textTone: .light
-    )
-
-    /// Used only while a new preview is being decoded and its exact tone is
-    /// not known yet. Keep the existing deterministic polarity for the
-    /// transition, but use minimal backing so changing or downloading a
-    /// wallpaper cannot turn every glass surface white for a frame.
-    static let previewTransitionFallback = AdaptiveGlassAppearance(
-        topGlassAlpha: 0.94,
-        bottomGlassAlpha: 0.92,
-        centerGlassAlpha: 0.93,
-        topProtectionOverlayOpacity: 0.03,
-        bottomProtectionOverlayOpacity: 0.055,
-        centerProtectionOverlayOpacity: 0.045,
-        bottomButtonProtectionOpacity: 0.025,
-        bottomButtonHighlightOpacity: 0.020,
-        textTone: .dark
     )
 
     static let `default` = emptyState
@@ -2694,7 +2679,12 @@ final class AppViewModel: ObservableObject {
     @Published var successBannerMessage: String?
     @Published private(set) var controllerAvailable: Bool = false
     @Published private(set) var lockScreenCapabilities: PlatformCapabilities = .legacyMacOS
-    @Published private(set) var adaptiveGlassAppearance: AdaptiveGlassAppearance = .default
+    /// The interface appearance for the backdrop the preview shows. It has
+    /// one source of truth, `PreviewViewModel.backdropAppearance`, which
+    /// changes only together with what the preview displays.
+    var adaptiveGlassAppearance: AdaptiveGlassAppearance {
+        previewViewModel.backdropAppearance
+    }
 
     var appliedVideoURL: URL? {
         get { previewViewModel.appliedVideoURL }
@@ -2726,6 +2716,10 @@ final class AppViewModel: ObservableObject {
 
     var previewPosterRefererURL: URL? {
         previewViewModel.posterRefererURL
+    }
+
+    var previewPosterImage: NSImage? {
+        previewViewModel.posterImage
     }
 
     var previewPosterTitle: String {
@@ -2894,11 +2888,10 @@ final class AppViewModel: ObservableObject {
     private var previewRenderingSuspended: Bool { previewRenderingActivity.isSuspended }
     private var previewWindowVisible = true
     private var glassAnalysisTask: Task<Void, Never>?
-    private var glassAnalysisGeneration = 0
-    // Keep valid profiles by the exact content signature. A single global
-    // "last good" profile makes A -> B -> A history-dependent: if B's
-    // analysis fails, A can temporarily inherit B's text polarity.
-    private var adaptiveGlassAppearancesBySourceSignature: [String: AdaptiveGlassAppearance] = [:]
+    private var glassRevealDeadlineTask: Task<Void, Never>?
+    /// A decoded video waits this long for its measurement before it is shown
+    /// anyway (with the current appearance held until the measurement lands).
+    nonisolated static let adaptiveGlassRevealDeadline: Duration = .milliseconds(1_500)
     private var cacheGeneration = 0
     private var previewPreparationTask: Task<Void, Never>?
     private var previewPreparationGeneration = 0
@@ -4120,6 +4113,7 @@ final class AppViewModel: ObservableObject {
         localWallpaperImportTask?.cancel()
         controllerBootstrapTask?.cancel()
         glassAnalysisTask?.cancel()
+        glassRevealDeadlineTask?.cancel()
         previewPreparationTask?.cancel()
         lockScreenPreparationTask?.cancel()
         scaleModeUpdateTask?.cancel()
@@ -4391,7 +4385,7 @@ final class AppViewModel: ObservableObject {
     private func configurePreviewOrPrepare(for url: URL) {
         guard !WallpaperMediaKind.forURL(url).isStaticImage else {
             cancelPreviewPreparation()
-            previewViewModel.isPlayerReadyForDisplay = false
+            previewViewModel.setVideoFrameAvailable(false)
             configurePreview(for: url)
             scheduleLockScreenMediaPreparation(
                 for: url,
@@ -4409,7 +4403,7 @@ final class AppViewModel: ObservableObject {
         if isNativePlaybackContainer(url) {
             configurePreview(for: url)
         } else {
-            previewViewModel.isPlayerReadyForDisplay = false
+            previewViewModel.setVideoFrameAvailable(false)
             previewPlayer?.pause()
         }
         schedulePreviewPreparation(for: url)
@@ -6767,9 +6761,10 @@ final class AppViewModel: ObservableObject {
     }
 
     private func configurePreview(for url: URL?) {
-        glassAnalysisGeneration &+= 1
         glassAnalysisTask?.cancel()
         glassAnalysisTask = nil
+        glassRevealDeadlineTask?.cancel()
+        glassRevealDeadlineTask = nil
 
         if let previewEndObserver {
             NotificationCenter.default.removeObserver(previewEndObserver.value)
@@ -6786,19 +6781,16 @@ final class AppViewModel: ObservableObject {
             previewViewModel.audioPlayback.stop()
             previewPlayer?.pause()
             previewPlayer = nil
-            previewViewModel.isPlayerReadyForDisplay = false
+            previewViewModel.beginVideo()
             previewViewModel.setPoster(url: nil, refererURL: nil, title: nil)
-            adaptiveGlassAppearance = .emptyState
             return
         }
 
-        // Never carry the previous wallpaper's black/white polarity into a
-        // new preview. Until the current source is analyzed, use the
-        // low-contrast transition fallback; the current source's exact profile
-        // is published below once its signature has been verified.
-        adaptiveGlassAppearance = .previewTransitionFallback
+        // The new player stays hidden until it has a decoded frame and its
+        // measurement; until then the preview keeps showing (and the
+        // interface keeps the appearance of) the poster or placeholder.
+        let videoToken = previewViewModel.beginVideo()
 
-        previewViewModel.isPlayerReadyForDisplay = false
         previewPlayer?.pause()
         // Video optimization may replace the decoded file while the wallpaper
         // stays the same. Keep music on its original compatible source so that
@@ -6832,7 +6824,7 @@ final class AppViewModel: ObservableObject {
                 case .readyToPlay:
                     self.applyPreviewPlaybackRate(to: player)
                 case .failed:
-                    self.previewViewModel.isPlayerReadyForDisplay = false
+                    self.previewViewModel.setVideoFrameAvailable(false)
                 default:
                     break
                 }
@@ -6863,110 +6855,48 @@ final class AppViewModel: ObservableObject {
         })
 
         applyPreviewPlaybackRate(to: player)
-        scheduleAdaptiveGlassRefresh(for: url)
+        scheduleAdaptiveGlassMeasurement(for: url, token: videoToken)
     }
 
     func previewReadyForDisplayDidChange(player: AVPlayer?, isReady: Bool) {
         guard let player, previewPlayer === player else { return }
-        previewViewModel.isPlayerReadyForDisplay = isReady
-    }
-
-    private func scheduleAdaptiveGlassRefresh(for url: URL) {
-        glassAnalysisTask?.cancel()
-        glassAnalysisGeneration &+= 1
-        let requestedGeneration = glassAnalysisGeneration
-        let requestedURL = url.standardizedFileURL
-        let requestedScaleMode = scaleMode
-
-        glassAnalysisTask = Task.detached(priority: .utility) { [requestedURL, requestedScaleMode, requestedGeneration] in
-            let requestedSourceSignature = AdaptiveContrastAnalyzer.sourceSignature(for: requestedURL)
-            let analysis = await AdaptiveContrastAnalyzer.analyze(
-                url: requestedURL,
-                scaleMode: requestedScaleMode
-            )
+        previewViewModel.setVideoFrameAvailable(isReady)
+        guard isReady, previewViewModel.isVideoMeasurementPending else { return }
+        let token = previewViewModel.videoToken
+        glassRevealDeadlineTask?.cancel()
+        glassRevealDeadlineTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.adaptiveGlassRevealDeadline)
             guard !Task.isCancelled else { return }
-            guard let analysis else {
-                // Do not restore another wallpaper's profile when decoding is
-                // temporarily unavailable. Reuse only a profile whose exact
-                // content signature matches this source; otherwise remain on
-                // the deterministic safe fallback.
-                guard AdaptiveContrastAnalyzer.sourceSignature(for: requestedURL) == requestedSourceSignature else {
-                    return
-                }
-                await MainActor.run { [weak self] in
-                    guard let self,
-                          requestedGeneration == self.glassAnalysisGeneration else {
-                        return
-                    }
-                    let fallbackAppearance = requestedSourceSignature
-                        .flatMap { self.adaptiveGlassAppearancesBySourceSignature[$0] }
-                        ?? .safeFallback
-                    let reusedSourceProfile = requestedSourceSignature
-                        .map { self.adaptiveGlassAppearancesBySourceSignature[$0] != nil }
-                        ?? false
-                    self.adaptiveGlassAppearance = fallbackAppearance
-                    adaptiveContrastLogger.debug(
-                        "Appearance analysis unavailable; source-specific profile reused=\(reusedSourceProfile, privacy: .public)"
-                    )
-                }
-                return
-            }
+            self?.previewViewModel.revealVideoWithoutMeasurement(token: token)
+        }
+    }
 
-            // A file can be replaced in place while the background decoder is
-            // working. Recheck the signature before publishing the result so
-            // an old frame can never win merely because its URL is unchanged.
-            guard AdaptiveContrastAnalyzer.sourceSignature(for: requestedURL) == analysis.sourceSignature,
-                  !Task.isCancelled else {
-                return
-            }
-
+    /// Measures the file behind the preview player identified by `token`.
+    /// The result is keyed to that player, not to a URL: the player may show
+    /// a prepared or blended copy of the selected file.
+    private func scheduleAdaptiveGlassMeasurement(for url: URL, token: UInt64) {
+        glassAnalysisTask?.cancel()
+        let requestedURL = url.standardizedFileURL
+        glassAnalysisTask = Task.detached(priority: .userInitiated) { [weak self, requestedURL, token] in
+            let measurement = await AdaptiveContrastAnalyzer.measure(url: requestedURL)
+            guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
-                guard let self,
-                      requestedGeneration == self.glassAnalysisGeneration else {
-                    return
+                guard let self else { return }
+                self.previewViewModel.setVideoMeasurement(measurement?.profile, token: token)
+                if let measurement {
+                    adaptiveContrastLogger.debug(
+                        "Appearance measured: samples=\(measurement.sampleCount, privacy: .public), cache_hit=\(measurement.cacheHit, privacy: .public)"
+                    )
+                } else {
+                    adaptiveContrastLogger.debug("Appearance measurement unavailable; holding the current appearance")
                 }
-
-                guard Self.shouldAcceptAdaptiveGlassAnalysis(
-                    requestedURL: requestedURL,
-                    displayedPreviewURL: self.previewPlayerURL,
-                    selectedURL: self.selectedVideoURL,
-                    appliedURL: self.appliedVideoURL,
-                    pendingURL: self.pendingPreviewVideoURL
-                ) else {
-                    return
-                }
-
-                self.adaptiveGlassAppearance = analysis.appearance
-                self.adaptiveGlassAppearancesBySourceSignature[analysis.sourceSignature] = analysis.appearance
-                adaptiveContrastLogger.debug(
-                    "Appearance analysis accepted: samples=\(analysis.sampleCount, privacy: .public), cache_hit=\(analysis.cacheHit, privacy: .public), selected_score=\(analysis.selectedToneScore, privacy: .public), alternate_score=\(analysis.alternateToneScore, privacy: .public)"
-                )
             }
         }
     }
 
-    /// The player item is authoritative after compatibility conversion. The
-    /// selected/pending URL can intentionally remain the original WebM or GIF
-    /// while the preview displays a prepared MP4; rejecting that MP4's color
-    /// analysis leaves the whole UI on its temporary black-text fallback.
-    nonisolated static func shouldAcceptAdaptiveGlassAnalysis(
-        requestedURL: URL,
-        displayedPreviewURL: URL?,
-        selectedURL: URL?,
-        appliedURL: URL?,
-        pendingURL: URL?
-    ) -> Bool {
-        let requested = requestedURL.standardizedFileURL
-        if let displayedPreviewURL {
-            return displayedPreviewURL.standardizedFileURL == requested
-        }
-        return [selectedURL, appliedURL, pendingURL]
-            .compactMap { $0?.standardizedFileURL }
-            .contains(requested)
-    }
-
-    nonisolated static func adaptiveGlassAppearance(for url: URL, scaleMode: WallpaperScaleMode) -> AdaptiveGlassAppearance {
-        AdaptiveContrastAnalyzer.analyzeSynchronously(url: url, scaleMode: scaleMode)?.appearance
+    nonisolated static func adaptiveGlassAppearance(for url: URL) -> AdaptiveGlassAppearance {
+        AdaptiveContrastAnalyzer.measureSynchronously(url: url)
+            .map { AdaptiveContrastPolicy.appearance(for: $0.profile) }
             ?? AdaptiveGlassAppearance.safeFallback
     }
 

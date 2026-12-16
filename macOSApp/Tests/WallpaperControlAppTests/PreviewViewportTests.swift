@@ -137,7 +137,8 @@ struct PreviewViewportTests {
         let player = AVPlayer()
         return (PreviewLayer(previewSelectionStore: selection, terminalPreviewModel: terminal,
             wallpaperEngine: web, renderingActivity: PreviewRenderingActivity(), player: player, wallpaperURL: wallpaperURL,
-            isVideoReadyForDisplay: isReady, posterURL: posterURL, posterRefererURL: nil,
+            isVideoReadyForDisplay: isReady, posterURL: posterURL,
+            posterImage: posterURL.flatMap { NSImage(contentsOf: $0) },
             posterTitle: "Preview", effects: effects, onVideoReadyForDisplayChange: { _, _ in }), player)
     }
 

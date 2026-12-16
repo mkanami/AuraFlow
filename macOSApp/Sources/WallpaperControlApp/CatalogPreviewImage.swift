@@ -44,6 +44,18 @@ struct CatalogPreviewImage: View {
     }
 
     private var previewFallback: some View {
+        CatalogPreviewPlaceholder(title: title)
+    }
+}
+
+/// The dark title gradient shown before a poster or video can be drawn.
+/// `PreviewBackdrop.placeholder` stands for it: it is always dark, so the
+/// interface keeps its light-text appearance over it.
+struct CatalogPreviewPlaceholder: View {
+    let title: String
+    @Environment(\.adaptiveGlassAppearance) private var adaptiveGlassAppearance
+
+    var body: some View {
         ZStack {
             LinearGradient(
                 colors: [Color.blue.opacity(0.55), Color.cyan.opacity(0.35), Color.indigo.opacity(0.45)],
@@ -61,7 +73,12 @@ struct CatalogPreviewImage: View {
 
 @MainActor
 final class CatalogPreviewImageLoader: ObservableObject {
-    @Published private(set) var image: NSImage?
+    @Published private(set) var image: NSImage? {
+        didSet { if image !== oldValue { onImageChange?(image, requestedURL) } }
+    }
+    /// Called synchronously, in the same update, whenever `image` changes.
+    var onImageChange: ((NSImage?, URL?) -> Void)?
+    private(set) var requestedURL: URL?
 
     private final class DecodedPreview: @unchecked Sendable {
         let image: NSImage
@@ -97,6 +114,7 @@ final class CatalogPreviewImageLoader: ObservableObject {
     func load(url: URL?, fallbackURL: URL? = nil, referer: URL?, priority: CatalogPreviewPriority = .visible) {
         task?.cancel()
         task = nil
+        requestedURL = url
         guard let url else {
             image = nil
             return

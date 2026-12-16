@@ -113,7 +113,8 @@ struct WallpaperPlaybackPillGlass: ViewModifier {
             #if compiler(>=6.2)
             if #available(macOS 26.0, *) {
                 content
-                    .background(Capsule().fill(appearance.topTextTone.contrastSurfaceColor.opacity(appearance.topProtectionOverlayOpacity)))
+                    .background(Capsule().fill(appearance.topTextTone.contrastSurfaceColor.opacity(
+                        boundedAdaptiveSurfaceProtectionOpacity(appearance.topProtectionOverlayOpacity))))
                     .glassEffect(.clear, in: Capsule())
             } else {
                 content.background(.ultraThinMaterial, in: Capsule())

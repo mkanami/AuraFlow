@@ -1039,18 +1039,20 @@ private func pngData(for image: CGImage) -> Data {
     #expect(appearance.centerTextTone == .light)
 }
 
-@Test func adaptiveGlassAppearanceProtectsBrightFlatWallpaper() {
+@Test func adaptiveGlassAppearanceUsesDarkTextWithoutWhiteSlabsOnBrightFlatWallpaper() throws {
     let image = solidImage(width: 120, height: 68, value: 248)
     let appearance = AppViewModel.adaptiveGlassAppearance(for: image)
+    let profile = try #require(AdaptiveContrastAnalyzer.profile(for: image))
 
-    #expect(appearance.topGlassAlpha < 0.97)
-    #expect(appearance.bottomGlassAlpha < 0.95)
-    #expect(appearance.centerGlassAlpha < 0.95)
-    #expect(appearance.bottomButtonProtectionOpacity > 0.005)
-    #expect(appearance.bottomButtonHighlightOpacity < 0.04)
     #expect(appearance.topTextTone == .dark)
     #expect(appearance.bottomTextTone == .dark)
     #expect(appearance.centerTextTone == .dark)
+    // Dark text is already readable on a bright flat wallpaper. A white
+    // protection wash on top only washes the controls out.
+    #expect(AdaptiveContrastPolicy.minimumTextContrast(of: appearance, over: profile) >= 4.5)
+    #expect(appearance.topProtectionOverlayOpacity <= 0.05)
+    #expect(appearance.bottomProtectionOverlayOpacity <= 0.05)
+    #expect(appearance.bottomButtonProtectionOpacity <= 0.05)
 }
 
 @Test func adaptiveGlassAppearanceUsesOneToneEverywhere() {
@@ -1081,17 +1083,7 @@ private func pngData(for image: CGImage) -> Data {
     #expect(appearance.bottomButtonProtectionOpacity < 0.20)
 }
 
-@Test func adaptiveGlassAppearanceUsesLowBackingDuringPreviewTransition() {
-    let appearance = AdaptiveGlassAppearance.previewTransitionFallback
-
-    #expect(appearance.textTone == .dark)
-    #expect(appearance.topProtectionOverlayOpacity < 0.20)
-    #expect(appearance.centerProtectionOverlayOpacity < 0.20)
-    #expect(appearance.bottomProtectionOverlayOpacity < 0.20)
-    #expect(appearance.bottomButtonProtectionOpacity < 0.20)
-}
-
-@Test func adaptiveGlassAppearanceChoosesBlackForLightPastelWallpaper() {
+@Test func adaptiveGlassAppearanceChoosesBlackForLightPastelWallpaper() throws {
     let image = solidColorImage(
         width: 144,
         height: 90,
@@ -1105,23 +1097,16 @@ private func pngData(for image: CGImage) -> Data {
     #expect(appearance.topTextTone == .dark)
     #expect(appearance.centerTextTone == .dark)
     #expect(appearance.bottomTextTone == .dark)
-    #expect(appearance.bottomButtonProtectionOpacity > 0.005)
+    let profile = try #require(AdaptiveContrastAnalyzer.profile(for: image))
+    #expect(AdaptiveContrastPolicy.minimumTextContrast(of: appearance, over: profile) >= 4.5)
 }
 
-@Test func adaptiveGlassAppearanceIncludesBlackBarsFromAspectFit() {
+@Test func adaptiveGlassMeasurementMatchesTheAspectFilledPreviewWhateverTheDesktopScaleMode() {
+    // The preview always fills the window, so a bright portrait image shows
+    // no black bars there. Measuring the Desktop's aspect-fit bars instead
+    // gave white text over a bright preview.
     let portrait = solidImage(width: 60, height: 120, value: 248)
-
-    let fitAppearance = AdaptiveContrastAnalyzer.appearance(
-        for: portrait,
-        scaleMode: .fit
-    )
-    let fillAppearance = AdaptiveContrastAnalyzer.appearance(
-        for: portrait,
-        scaleMode: .fill
-    )
-
-    #expect(fitAppearance.textTone == .light)
-    #expect(fillAppearance.textTone == .dark)
+    #expect(AdaptiveContrastAnalyzer.appearance(for: portrait).textTone == .dark)
 }
 
 @Test func adaptiveGlassAppearanceAggregatesBrightAndDarkVideoFrames() {
@@ -1183,19 +1168,19 @@ private func pngData(for image: CGImage) -> Data {
     )).write(to: imageURL, options: .atomic)
 
     AdaptiveContrastAnalyzer.clearCache()
-    let first = await AdaptiveContrastAnalyzer.analyze(url: imageURL, scaleMode: .fill)
-    let second = await AdaptiveContrastAnalyzer.analyze(url: imageURL, scaleMode: .fill)
+    let first = await AdaptiveContrastAnalyzer.measure(url: imageURL)
+    let second = await AdaptiveContrastAnalyzer.measure(url: imageURL)
     #expect(first?.cacheHit == false)
     #expect(second?.cacheHit == true)
     #expect(first?.sourceSignature == second?.sourceSignature)
 
     try pngData(for: solidImage(width: 144, height: 90, value: 28))
         .write(to: imageURL, options: .atomic)
-    let third = await AdaptiveContrastAnalyzer.analyze(url: imageURL, scaleMode: .fill)
+    let third = await AdaptiveContrastAnalyzer.measure(url: imageURL)
 
     #expect(third?.cacheHit == false)
     #expect(third?.sourceSignature != first?.sourceSignature)
-    #expect(third?.appearance.textTone == .light)
+    #expect(third.map { AdaptiveContrastPolicy.appearance(for: $0.profile).textTone } == .light)
 }
 
 @MainActor
@@ -1226,9 +1211,8 @@ private func pngData(for image: CGImage) -> Data {
 
     viewModel.selectLocalVideoForPreview(brightURL)
 
-    // The new source must start from the deterministic fallback immediately;
-    // it must not display the previous dark-wallpaper profile while analysis
-    // is still running.
+    // A still image is drawn as soon as it is selected, so its own measured
+    // appearance has to be in place in the same update, not a moment later.
     #expect(viewModel.adaptiveGlassAppearance.textTone == .dark)
 
     for _ in 0..<100 {
@@ -1244,36 +1228,10 @@ private func pngData(for image: CGImage) -> Data {
     try Data("not a video".utf8).write(to: url, options: .atomic)
     defer { try? FileManager.default.removeItem(at: url) }
 
-    #expect(await AdaptiveContrastAnalyzer.analyze(url: url, scaleMode: .fill) == nil)
-    let fallback = AppViewModel.adaptiveGlassAppearance(for: url, scaleMode: .fill)
+    #expect(await AdaptiveContrastAnalyzer.measure(url: url) == nil)
+    let fallback = AppViewModel.adaptiveGlassAppearance(for: url)
     #expect(fallback.textTone == .dark)
-    #expect(fallback.bottomProtectionOverlayOpacity > 0.5)
-}
-
-@Test func adaptiveAnalysisAcceptsThePreparedFileActuallyShownByPreview() {
-    let sourceURL = URL(fileURLWithPath: "/tmp/catalog-source.webm")
-    let preparedURL = URL(fileURLWithPath: "/tmp/prepared-preview.mp4")
-
-    #expect(AppViewModel.shouldAcceptAdaptiveGlassAnalysis(
-        requestedURL: preparedURL,
-        displayedPreviewURL: preparedURL,
-        selectedURL: sourceURL,
-        appliedURL: nil,
-        pendingURL: sourceURL
-    ))
-}
-
-@Test func adaptiveAnalysisRejectsAStaleSourceAfterPlayerReplacement() {
-    let oldURL = URL(fileURLWithPath: "/tmp/old-preview.mp4")
-    let newURL = URL(fileURLWithPath: "/tmp/new-preview.mp4")
-
-    #expect(!AppViewModel.shouldAcceptAdaptiveGlassAnalysis(
-        requestedURL: oldURL,
-        displayedPreviewURL: newURL,
-        selectedURL: oldURL,
-        appliedURL: oldURL,
-        pendingURL: nil
-    ))
+    #expect(fallback.bottomProtectionOverlayOpacity == AdaptiveContrastPolicy.maximumProtection)
 }
 
 @MainActor

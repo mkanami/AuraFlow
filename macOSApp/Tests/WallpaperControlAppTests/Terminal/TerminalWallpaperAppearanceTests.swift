@@ -9,7 +9,7 @@ import Testing
     #expect(adjusted.centerTextTone == original.centerTextTone)
     #expect(adjusted.topProtectionOverlayOpacity == original.topProtectionOverlayOpacity)
     #expect(adjusted.bottomProtectionOverlayOpacity == original.bottomProtectionOverlayOpacity)
-    #expect(original.centerProtectionOverlayOpacity == 0.58)
+    #expect(original.centerProtectionOverlayOpacity == AdaptiveContrastPolicy.maximumProtection)
 }
 
 @Test func terminalWallpaperDarkBackingKeepsSharedAppearance() {
@@ -18,6 +18,8 @@ import Testing
 }
 
 @Test func terminalWallpaperDoesNotBrightenAlreadySubtleBacking() {
-    let original = AdaptiveGlassAppearance.previewTransitionFallback
+    let original = AdaptiveContrastPolicy.appearance(for: .uniform(0.9))
+    #expect(original.textTone == .dark)
+    #expect(original.centerProtectionOverlayOpacity < 0.22)
     #expect(terminalWallpaperPopupAppearance(from: original) == original)
 }

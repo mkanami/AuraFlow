@@ -89,11 +89,10 @@ extension AdaptiveTextTone {
     }
 }
 
-// Adaptive protection is still useful for text contrast, but letting the
-// analyzer's strongest value reach the compositor makes a glass surface read
-// as a solid white or black panel. Keep the normal adaptive range intact and
-// only cap the extreme end at the rendering boundary.
-private let maximumAdaptiveSurfaceProtectionOpacity: CGFloat = 0.28
+// The policy never asks for more than this, and rendering clamps to the same
+// value, so the contrast it computes is the contrast that is drawn. Anything
+// stronger makes a glass surface read as a solid white or black panel.
+private let maximumAdaptiveSurfaceProtectionOpacity = AdaptiveContrastPolicy.maximumProtection
 
 func boundedAdaptiveSurfaceProtectionOpacity(_ value: CGFloat) -> CGFloat {
     min(max(value, 0.0), maximumAdaptiveSurfaceProtectionOpacity)
@@ -394,9 +393,10 @@ struct ContentView: View {
                 wallpaperURL: viewModel.currentVideoURL ?? viewModel.appliedVideoURL,
                 isVideoReadyForDisplay: viewModel.isPreviewReadyForDisplay,
                 posterURL: viewModel.previewPosterURL,
-                posterRefererURL: viewModel.previewPosterRefererURL,
+                posterImage: viewModel.previewPosterImage,
                 posterTitle: viewModel.previewPosterTitle,
                 effects: viewModel.wallpaperEffects,
+                onPosterNeeded: { viewModel.previewViewModel.loadPosterIfNeeded() },
                 onVideoReadyForDisplayChange: { player, isReady in
                     viewModel.previewReadyForDisplayDidChange(
                         player: player,
@@ -606,9 +606,11 @@ struct PreviewLayer: View, Equatable {
     let wallpaperURL: URL?
     let isVideoReadyForDisplay: Bool
     let posterURL: URL?
-    let posterRefererURL: URL?
+    /// Drawn only once measured: see `PreviewViewModel.posterImage`.
+    let posterImage: NSImage?
     let posterTitle: String
     var effects = WallpaperEffectsSettings()
+    let onPosterNeeded: () -> Void
     let onVideoReadyForDisplayChange: (AVPlayer?, Bool) -> Void
     private let selectionIdentity: ObjectIdentifier
     private let engineIdentity: ObjectIdentifier
@@ -616,8 +618,9 @@ struct PreviewLayer: View, Equatable {
     init(previewSelectionStore: WallpaperPreviewSelectionStore, terminalPreviewModel: TerminalWallpaperPreviewModel,
          wallpaperEngine: WallpaperEngineViewModel, renderingActivity: PreviewRenderingActivity,
          player: AVPlayer?, wallpaperURL: URL?, isVideoReadyForDisplay: Bool,
-         posterURL: URL?, posterRefererURL: URL?, posterTitle: String,
+         posterURL: URL?, posterImage: NSImage?, posterTitle: String,
          effects: WallpaperEffectsSettings = WallpaperEffectsSettings(),
+         onPosterNeeded: @escaping () -> Void = {},
          onVideoReadyForDisplayChange: @escaping (AVPlayer?, Bool) -> Void) {
         _previewSelectionStore = ObservedObject(wrappedValue: previewSelectionStore)
         _wallpaperEngine = ObservedObject(wrappedValue: wallpaperEngine)
@@ -629,9 +632,10 @@ struct PreviewLayer: View, Equatable {
         self.wallpaperURL = wallpaperURL
         self.isVideoReadyForDisplay = isVideoReadyForDisplay
         self.posterURL = posterURL
-        self.posterRefererURL = posterRefererURL
+        self.posterImage = posterImage
         self.posterTitle = posterTitle
         self.effects = effects
+        self.onPosterNeeded = onPosterNeeded
         self.onVideoReadyForDisplayChange = onVideoReadyForDisplayChange
     }
 
@@ -640,7 +644,7 @@ struct PreviewLayer: View, Equatable {
         lhs.terminalPreviewModel === rhs.terminalPreviewModel &&
         lhs.renderingActivity === rhs.renderingActivity && lhs.player === rhs.player &&
         lhs.wallpaperURL == rhs.wallpaperURL && lhs.isVideoReadyForDisplay == rhs.isVideoReadyForDisplay &&
-        lhs.posterURL == rhs.posterURL && lhs.posterRefererURL == rhs.posterRefererURL &&
+        lhs.posterURL == rhs.posterURL && lhs.posterImage === rhs.posterImage &&
         lhs.posterTitle == rhs.posterTitle && lhs.effects == rhs.effects
     }
 
@@ -673,14 +677,18 @@ struct PreviewLayer: View, Equatable {
                     .scaledToFill()
             } else {
                 ZStack {
-                    CatalogPreviewImage(
-                        url: posterURL,
-                        title: posterTitle,
-                        referer: posterRefererURL,
-                        contentMode: .fill
-                    )
+                    Group {
+                        if let posterImage {
+                            Image(nsImage: posterImage)
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                        } else {
+                            CatalogPreviewPlaceholder(title: posterTitle)
+                        }
+                    }
                     .frame(width: size.width, height: size.height)
                     .clipped()
+                    .task(id: posterURL) { onPosterNeeded() }
 
                     VideoPreview(
                         player: player,
