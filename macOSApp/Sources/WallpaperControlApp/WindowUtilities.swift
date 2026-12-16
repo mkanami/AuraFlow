@@ -35,6 +35,7 @@ func configureWindowForClientDecorations(_ window: NSWindow) {
     // WindowServer skip blending the full video-sized surface with every window below it.
     window.isOpaque = true
     window.backgroundColor = .black
+    WindowButtonRowAligner.install(on: window)
 }
 
 @MainActor

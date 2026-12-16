@@ -200,6 +200,9 @@ struct ContentView: View {
     @ObservedObject var previewSelectionStore: WallpaperPreviewSelectionStore
     @State private var isAdjustingSpeed: Bool = false
     @State private var window: NSWindow?
+    /// Height of the Speed/Volume bar, kept while it is hidden so the window
+    /// buttons stay on the same row in every panel.
+    @State private var playbackBarHeight: CGFloat = WindowButtonRowMetrics.defaultPlaybackBarHeight
     @State private var showsWallpaperSourcePicker = false
 
     private var effectiveGlassAppearance: AdaptiveGlassAppearance {
@@ -241,6 +244,8 @@ struct ContentView: View {
                 : min(availableWidth, controlPanelMaxWidth)
             let topOverlayPadding = resolvedTopOverlayPadding()
             let bottomOverlayPadding = resolvedBottomOverlayPadding()
+            let buttonRowCenter = WindowButtonRowMetrics.rowCenterFromTop(
+                topOverlayPadding: topOverlayPadding, playbackBarHeight: playbackBarHeight)
 
             ZStack {
                 mainContent(
@@ -257,6 +262,12 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .center)
+            .onPreferenceChange(PlaybackBarHeightKey.self) { height in
+                if let height, height > 0 { playbackBarHeight = height }
+            }
+            .onAppear { alignWindowButtons(rowCenterFromTop: buttonRowCenter) }
+            .onChange(of: buttonRowCenter) { center in alignWindowButtons(rowCenterFromTop: center) }
+            .onChange(of: window) { _ in alignWindowButtons(rowCenterFromTop: buttonRowCenter) }
             .confirmationDialog("Remove the wallpaper?", isPresented: $viewModel.isRemoveConfirmationPresented,
                                 titleVisibility: .visible) {
                 Button("Remove Wallpaper", role: .destructive) { viewModel.confirmRemoveWallpaper() }
@@ -495,6 +506,9 @@ struct ContentView: View {
                     isAdjustingSpeed: $isAdjustingSpeed,
                     availableWidth: availableWidth
                 )
+                .background(GeometryReader { bar in
+                    Color.clear.preference(key: PlaybackBarHeightKey.self, value: bar.size.height)
+                })
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, horizontalPadding)
                 .padding(.top, topOverlayPadding)
@@ -3008,6 +3022,11 @@ private final class WindowAccessorView: NSView {
 }
 
 private extension ContentView {
+    func alignWindowButtons(rowCenterFromTop: CGFloat) {
+        guard let window else { return }
+        WindowButtonRowAligner.aligner(for: window)?.rowCenterFromTop = rowCenterFromTop
+    }
+
     func resolvedTopOverlayPadding() -> CGFloat {
         resolvedOverlayPadding().top
     }

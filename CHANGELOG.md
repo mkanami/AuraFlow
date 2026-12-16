@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The close, minimize and zoom buttons now sit on the same row as the Speed/Volume bar and move with it as the window is resized or zoomed, like the buttons of toolbar windows in macOS apps. They stay the system's own buttons, and the bar under the taller title bar keeps its clicks.
 - The first Start after installing a downloaded AuraFlow failed with "The wallpaper agent stopped before Lock Screen was ready". macOS checks a newly installed agent before its first launch, so the agent recorded its PID later than AuraFlow looked for it. Start now waits for the agent to finish launching (up to 30 seconds) and reports at once, with the agent's reason, if it exits instead.
 - After a download, macOS asked about AuraWallpaperAgent and refused to open AuraWallpaperNativeBridge at every launch, although AuraFlow itself had been opened. AuraFlow copies these helpers into Application Support, and the copies kept the download mark from the app. They are now installed without it, and copies left by build 18 are cleared at the next launch; the app bundle keeps its own mark. The 1.3.6 downloads are refreshed as build 19 with this fix.
 - The 1.3.6 downloads were refreshed again as build 18 with the Intel graphics fix below.
