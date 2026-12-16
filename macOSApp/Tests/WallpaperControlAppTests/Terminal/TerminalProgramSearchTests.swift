@@ -137,19 +137,60 @@ func programLocalSearchFindsGeneralCLIWithoutLaunchingOrSaving() async throws {
         libraryStore: library, packageProvider: ProgramOfflinePackages(), programSearchProvider: ProgramOfflineSearch(),
         previewReady: { _, _ in Issue.record("Search launched an unsupported utility") })
     model.setCatalogSearch("uname")
-    try await Task.sleep(nanoseconds: 400_000_000)
+    // The search is debounced and runs off the main actor; a fixed sleep was
+    // too short while a full parallel run kept the machine busy.
+    let deadline = Date().addingTimeInterval(20)
+    while model.catalogItems.first?.id != "local:uname" || model.catalogIsLoading || model.searchError == nil {
+        try #require(Date() < deadline, "The local search did not finish")
+        try await Task.sleep(nanoseconds: 10_000_000)
+    }
     #expect(model.catalogItems.first?.id == "local:uname")
     #expect(model.searchError != nil && !model.catalogIsLoading)
     #expect(store.kind == .video && !model.isBusy)
     #expect(try await library.load().isEmpty)
 }
 
+/// Holds the "old-cli" search until the test releases it, so its results
+/// arrive after the newer query has finished on every machine.
+private final class ProgramSearchGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var released = false
+    private(set) var oldSearchStarted = false
+    private(set) var oldSearchFinished = false
+
+    func waitForRelease() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            oldSearchStarted = true
+            if released { lock.unlock(); continuation.resume(); return }
+            self.continuation = continuation
+            lock.unlock()
+        }
+    }
+
+    func release() {
+        lock.lock()
+        released = true
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume()
+    }
+
+    func markFinished() { lock.lock(); oldSearchFinished = true; lock.unlock() }
+    var started: Bool { lock.lock(); defer { lock.unlock() }; return oldSearchStarted }
+    var finished: Bool { lock.lock(); defer { lock.unlock() }; return oldSearchFinished }
+}
+
 private struct ProgramSlowSearch: TerminalProgramSearchProviding {
+    let gate: ProgramSearchGate
+
     func search(_ query: String) async throws -> [TerminalWallpaperPreset] {
         if query == "old-cli" {
-            await withCheckedContinuation { continuation in
-                DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { continuation.resume() }
-            }
+            await gate.waitForRelease()
+            defer { gate.markFinished() }
+            return [TerminalProgramDefinition(id: "brew:old-cli:old-cli", name: query, formula: query, executable: nil).preset]
         }
         return [TerminalProgramDefinition(id: "brew:\(query):\(query)", name: query, formula: query, executable: nil).preset]
     }
@@ -157,13 +198,28 @@ private struct ProgramSlowSearch: TerminalProgramSearchProviding {
 
 @Test @MainActor
 func programLateInternetResultsCannotReplaceNewQuery() async throws {
+    let gate = ProgramSearchGate()
+    defer { gate.release() }
     let model = TerminalWallpaperViewModel(controller: ProgramTestController(),
         catalogProvider: ProgramLocalDiscovery(), resolveExecutable: { _ in nil },
-        packageProvider: ProgramOfflinePackages(), programSearchProvider: ProgramSlowSearch())
+        packageProvider: ProgramOfflinePackages(), programSearchProvider: ProgramSlowSearch(gate: gate))
+    let deadline = Date().addingTimeInterval(20)
+    func wait(_ what: String, until condition: () -> Bool) async throws {
+        while !condition() {
+            try #require(Date() < deadline, "Timed out waiting for \(what)")
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+    }
     model.setCatalogSearch("old-cli")
-    try await Task.sleep(nanoseconds: 250_000_000)
+    try await wait("the old search to start") { gate.started }
     model.setCatalogSearch("new-cli")
-    try await Task.sleep(nanoseconds: 450_000_000)
+    try await wait("the new results") {
+        model.catalogItems.map(\.id) == ["brew:new-cli:new-cli"] && !model.catalogIsLoading
+    }
+    // Now the old query answers, after the new one has been shown.
+    gate.release()
+    try await wait("the old search to return") { gate.finished }
+    for _ in 0..<20 { await Task.yield(); try await Task.sleep(nanoseconds: 5_000_000) }
     #expect(model.catalogItems.map(\.id) == ["brew:new-cli:new-cli"])
     #expect(!model.catalogIsLoading)
 }

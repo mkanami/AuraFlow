@@ -241,7 +241,9 @@ func terminalDeferredUpgradeDiscardsAnInflightStoppedSnapshotWithoutRearmingTwic
     let events = NotificationCenter()
     let viewModel = TerminalWallpaperViewModel(controller: controller, resolveExecutable: { _ in nil },
         sessionEventCenter: events, runtimeRecoveryInterval: 0)
-    let deadline = Date().addingTimeInterval(3)
+    // An upper bound only: a full parallel run can keep the utility queue
+    // busy for seconds, and the passing case finishes in milliseconds.
+    let deadline = Date().addingTimeInterval(20)
     while controller.lockScreenReconciliations == 0 {
         try #require(Date() < deadline)
         try await Task.sleep(for: .milliseconds(5))
@@ -259,7 +261,7 @@ func terminalDeferredUpgradeDiscardsAnInflightStoppedSnapshotWithoutRearmingTwic
         }
         if stale {
             started.signal()
-            _ = release.wait(timeout: .now() + 3)
+            _ = release.wait(timeout: .now() + 20)
             var snapshot = running
             snapshot.running = false
             return snapshot
@@ -320,25 +322,22 @@ func terminalStatusPollingPublishesOnlyActualChanges() async throws {
     var changes = 0
     let observation = viewModel.objectWillChange.sink { changes += 1 }
     defer { observation.cancel() }
-    for _ in 0..<4 {
+    // A refresh is skipped while earlier status work runs; the start below
+    // queues a runtime recovery check. Under load that check can outlast the
+    // next refresh, so wait for all of it instead of the read alone.
+    func refreshAndSettle() async throws {
+        while viewModel.hasPendingStatusWork { try await Task.sleep(nanoseconds: 1_000_000) }
         viewModel.refresh()
-        while viewModel.statusRefreshInFlight {
-            try await Task.sleep(nanoseconds: 1_000_000)
-        }
+        while viewModel.hasPendingStatusWork { try await Task.sleep(nanoseconds: 1_000_000) }
     }
+    for _ in 0..<4 { try await refreshAndSettle() }
     #expect(changes == 0)
     _ = try controller.start(config: .defaultConfig)
-    viewModel.refresh()
-    while viewModel.statusRefreshInFlight {
-        try await Task.sleep(nanoseconds: 1_000_000)
-    }
+    try await refreshAndSettle()
     #expect(viewModel.status.running)
     #expect(changes == 1)
     _ = try controller.stop()
-    viewModel.refresh()
-    while viewModel.statusRefreshInFlight {
-        try await Task.sleep(nanoseconds: 1_000_000)
-    }
+    try await refreshAndSettle()
     #expect(!viewModel.status.running)
     #expect(changes == 2)
 }

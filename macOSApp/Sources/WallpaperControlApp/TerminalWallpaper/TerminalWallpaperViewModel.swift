@@ -148,6 +148,12 @@ final class TerminalWallpaperViewModel: ObservableObject {
     private let featuredItems: [TerminalWallpaperCatalogItem]
     private var activeInstallationID: UUID?
     private(set) var statusRefreshInFlight = false
+    /// True while a status read, a runtime recovery or a scale update is
+    /// running. `refresh()` is skipped during any of them, so a caller that
+    /// needs the next refresh to run waits for this to clear first.
+    var hasPendingStatusWork: Bool {
+        statusRefreshInFlight || runtimeRecoveryTask != nil || scaleUpdateTask != nil
+    }
     private var statusRefreshGeneration = 0
     private var agentStartObserver: NotificationObserverLifetime?
     private var runtimeRecoveryObservers: [NotificationObserverLifetime] = []
