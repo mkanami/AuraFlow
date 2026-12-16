@@ -3144,3 +3144,102 @@ func lockScreenReadinessFailuresNameTheCauseAndTheNextStep(reason: String, cause
     // Only a failure, or leaving Lock Screen only, needs the check.
     #expect(restores == 0)
 }
+
+// AuraFlow 1.3.6 (19) from a GitHub download: the first Start after
+// installing failed with "The wallpaper agent stopped before Lock Screen was
+// ready". launchd had started the agent, but Gatekeeper's first-launch scan
+// delayed it, so its PID was not recorded yet when Start checked for it.
+private final class DelayedLoginAgent: @unchecked Sendable {
+    private let lock = NSLock()
+    private var launched = false
+    var pid: Int32?
+
+    /// Starts `helper` after `delay` and records its PID as the agent does,
+    /// or writes the agent's exit health when `exitReason` is given.
+    func launch(helper: URL, store: WallpaperRuntimeStore, delay: TimeInterval, exitReason: String? = nil) {
+        lock.lock(); defer { lock.unlock() }
+        guard !launched else { return }
+        launched = true
+        DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
+            if let exitReason {
+                try? store.saveHealth(DaemonHealth(reason: exitReason, updated_at: Date().timeIntervalSince1970))
+                return
+            }
+            let process = Process()
+            process.executableURL = helper
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            guard (try? process.run()) != nil else { return }
+            self.lock.lock(); self.pid = process.processIdentifier; self.lock.unlock()
+            try? store.savePID(process.processIdentifier)
+        }
+    }
+}
+
+private func delayedLoginAgentStore(root: URL, agent: DelayedLoginAgent, helper: URL, delay: TimeInterval,
+                                    exitReason: String? = nil) -> WallpaperRuntimeStore {
+    var store: WallpaperRuntimeStore!
+    store = WallpaperRuntimeStore(
+        appSupportURL: root.appendingPathComponent("Support", isDirectory: true),
+        launchAgentURL: root.appendingPathComponent("LaunchAgents/com.andrijvergeles.auraflow.plist"),
+        launchctlRunner: { arguments in
+            if arguments.first == "bootstrap" || arguments.first == "kickstart" {
+                agent.launch(helper: helper, store: store, delay: delay, exitReason: exitReason)
+            }
+            return LaunchctlResult(succeeded: true)
+        }
+    )
+    return store
+}
+
+@Test func startWaitsForALoginAgentWhoseFirstLaunchIsDelayed() async throws {
+    let fixture = try NativeRuntimeFixture("delayed-login-agent")
+    defer { fixture.cleanup() }
+    let agent = DelayedLoginAgent()
+    let store = delayedLoginAgentStore(root: fixture.root, agent: agent, helper: fixture.helperURL, delay: 0.8)
+    defer {
+        _ = store.terminateDaemon(timeout: 0.2)
+        if let pid = agent.pid { reapTestChild(Int(pid)) }
+    }
+    try store.ensureDirectories()
+    var config = store.loadConfig()
+    config.autostart = true
+    config.show_on_lock_screen = false
+    try store.saveConfig(config)
+    let controller = try NativeWallpaperController(
+        store: store, helperURL: fixture.helperURL,
+        lockScreenSaverInstaller: RecordingLockScreenSaverInstaller(), agentLaunchTimeout: 10)
+
+    let status = try await controller.start(videoURL: fixture.videoURL, speed: 1)
+
+    let pid = try #require(agent.pid)
+    #expect(status.running)
+    #expect(status.pid == Int(pid))
+    #expect(store.loadCommand()?.action == .reload)
+}
+
+@Test func startReportsALoginAgentThatExitsWhileStartingWithoutWaitingForTheTimeout() async throws {
+    let fixture = try NativeRuntimeFixture("exiting-login-agent")
+    defer { fixture.cleanup() }
+    let agent = DelayedLoginAgent()
+    let store = delayedLoginAgentStore(root: fixture.root, agent: agent, helper: fixture.helperURL, delay: 0.3,
+                                       exitReason: "runtime-identity-persistence-failed")
+    try store.ensureDirectories()
+    var config = store.loadConfig()
+    config.autostart = true
+    config.show_on_lock_screen = false
+    try store.saveConfig(config)
+    let controller = try NativeWallpaperController(
+        store: store, helperURL: fixture.helperURL,
+        lockScreenSaverInstaller: RecordingLockScreenSaverInstaller(), agentLaunchTimeout: 30)
+
+    let started = Date()
+    do {
+        _ = try await controller.start(videoURL: fixture.videoURL, speed: 1)
+        Issue.record("Start must fail when the agent exits while starting")
+    } catch {
+        #expect(error.localizedDescription.contains("exited while starting"))
+        #expect(error.localizedDescription.contains("runtime-identity-persistence-failed"))
+    }
+    #expect(Date().timeIntervalSince(started) < 10)
+}

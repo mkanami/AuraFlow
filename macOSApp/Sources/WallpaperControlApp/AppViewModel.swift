@@ -384,6 +384,7 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
     private let nativeBridgeCapabilities: NativeLockScreenBridgeCapabilities
     private let lockScreenPlatform: LockScreenPlatformOperating
     private let desktopSurfaceTimeout: TimeInterval
+    private let agentLaunchTimeout: TimeInterval
     private let systemWallpaperHandoff: @Sendable () -> (@Sendable () -> Void)
     private let daemonProcessManager: DaemonProcessManager
     private let autostartManager: AutostartManager
@@ -502,6 +503,7 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         terminalLockScreenToggle: ((Bool) throws -> Void)? = nil,
         captureDesktopDescriptors: (() -> (() throws -> Bool)?)? = nil,
         desktopSurfaceTimeout: TimeInterval? = nil,
+        agentLaunchTimeout: TimeInterval? = nil,
         systemWallpaperHandoff: @escaping @Sendable () -> (@Sendable () -> Void) =
             SystemWallpaperHandoff.begin
     ) throws {
@@ -511,6 +513,11 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         self.desktopSurfaceTimeout = desktopSurfaceTimeout
             ?? (store.appSupportURL.standardizedFileURL
                 == WallpaperRuntimeStore.defaultAppSupportURL().standardizedFileURL ? 3 : 0)
+        // Test fixtures replace launchctl and never start a login job.
+        self.agentLaunchTimeout = agentLaunchTimeout
+            ?? (store.appSupportURL.standardizedFileURL
+                == WallpaperRuntimeStore.defaultAppSupportURL().standardizedFileURL
+                ? Self.productionAgentLaunchTimeout : 0)
         let terminalStore = TerminalWallpaperRuntimeStore(
             appSupportURL: store.appSupportURL.appendingPathComponent("terminal-wallpaper", isDirectory: true)
         )
@@ -860,8 +867,10 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
             store.markLockScreenOnlyAgent(lockScreenOnly)
             // A login job may already be queued while its PID handshake is
             // pending. Use that job instead of racing it with a manual child.
+            let launchedAt = Date()
             try store.enableLaunchAgent(helperPath: helperURL.path,
                 nativeBridgePath: nativeBridgeURL?.path, restartLoadedService: restartLoadedService)
+            try waitForLaunchedAgent(since: launchedAt)
             return
         }
         let task = Process()
@@ -900,6 +909,36 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
             throw error
         }
         store.markLockScreenOnlyAgent(lockScreenOnly)
+    }
+
+    static let productionAgentLaunchTimeout: TimeInterval = 30
+
+    /// launchd starts the agent; the agent records its own PID once AppKit
+    /// has finished launching. The first launch of a newly installed agent
+    /// waits for Gatekeeper's scan, so on a fresh download that takes far
+    /// longer than the app's next step. Until the PID exists, every
+    /// `isRunning` check reads "stopped": Start then failed with "The
+    /// wallpaper agent stopped before Lock Screen was ready" while the agent
+    /// was still starting. Wait for the PID, unless the agent reports that it
+    /// is exiting.
+    private func waitForLaunchedAgent(since launchedAt: Date) throws {
+        guard agentLaunchTimeout > 0 else { return }
+        let deadline = Date().addingTimeInterval(agentLaunchTimeout)
+        while !daemonProcessManager.isRunning {
+            if let health = store.loadHealth(),
+               (health.updated_at ?? 0) >= launchedAt.timeIntervalSince1970 - 0.5,
+               let reason = health.reason {
+                throw NativeWallpaperControllerError.unavailable(
+                    "The wallpaper agent exited while starting (\(reason)). Try again; if it keeps failing, reinstall AuraFlow."
+                )
+            }
+            guard Date() < deadline else {
+                throw NativeWallpaperControllerError.unavailable(
+                    "The wallpaper agent did not start within \(Int(agentLaunchTimeout)) seconds. Try again; if it keeps failing, restart the Mac."
+                )
+            }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
     }
 
     private func waitForLockScreenAgentReady() async throws {
