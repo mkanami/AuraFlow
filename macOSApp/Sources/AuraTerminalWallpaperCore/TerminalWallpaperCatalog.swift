@@ -646,7 +646,13 @@ public enum TerminalExecutableLocator {
         candidates: [String],
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> String? {
-        candidates.lazy.compactMap { resolve($0, environment: environment) }.first
+        // Each candidate is checked once. A lazy compactMap runs the check
+        // again when it unwraps, and a file removed in between (a Homebrew
+        // upgrade, a test fixture) crashed on that second, nil result.
+        for candidate in candidates {
+            if let resolved = resolve(candidate, environment: environment) { return resolved }
+        }
+        return nil
     }
 
     public static func resolve(

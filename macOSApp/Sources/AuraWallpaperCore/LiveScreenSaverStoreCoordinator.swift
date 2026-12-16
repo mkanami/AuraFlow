@@ -109,6 +109,49 @@ public final class LiveScreenSaverStoreCoordinator {
         }
     }
 
+    /// Unlock ends a lock session's Desktop promotion. WallpaperAgent keeps
+    /// the promoted Desktop in memory: editing Index.plist alone leaves the
+    /// live saver playing on the Desktop, and the agent's next store write
+    /// puts the saver back into the file. Restore the user's exact Desktop
+    /// while the agent is stopped, then start it so it reads that route. A
+    /// Desktop that an earlier file-only restore lost this way is repaired
+    /// from the install journal in the same pass.
+    func restoreDesktopAfterLockSession(shouldProceed: () -> Bool) throws -> Bool {
+        guard shouldProceed() else { return false }
+        let hasStrayDesktop = try strayDesktopRepair(from: readStore()) != nil
+        guard routeRecovery.hasLockSessionPromotion || hasStrayDesktop else { return false }
+        var restored = false
+        try withStoppedWallpaperAgent(preservingScreenSaver: true) {
+            if try routeRecovery.restoreDesktopAfterLockSession(shouldProceed: shouldProceed) { restored = true }
+            guard shouldProceed() else { return }
+            try routeRecovery.withExclusiveAccess {
+                guard !routeRecovery.hasLockSessionPromotion else { return }
+                let original = try readStore()
+                guard let updated = try strayDesktopRepair(from: original), shouldProceed(),
+                      try readStore() == original else { return }
+                try updated.write(to: storeURL, options: .atomic)
+                restored = true
+            }
+        }
+        return restored
+    }
+
+    /// The store with each saver Desktop of a Lock Screen-only route put back
+    /// to the user's exact saved descriptor; nil when there is none.
+    private func strayDesktopRepair(from data: Data) throws -> Data? {
+        guard let journal = try loadJournal() else { return nil }
+        var changed = false
+        let root = mapContainers(in: try dictionary(data)) { path, route in
+            guard let desktop = strayDesktop(route, saved: journal.routes.first { $0.path == path },
+                                             includingShared: true) else { return route }
+            var result = route
+            result["Desktop"] = desktop
+            changed = true
+            return result
+        }
+        return changed ? try encodedPlist(root) : nil
+    }
+
     public func activate(includeDesktop: Bool) throws {
         if includeDesktop { try routeRecovery.restoreDesktopAfterLockSession() }
         try routeRecovery.withExclusiveAccess { try activateLocked(includeDesktop: includeDesktop) }

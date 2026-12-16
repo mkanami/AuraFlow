@@ -226,24 +226,27 @@ public final class LiveEffectsLockScreenInstaller: ModernLockScreenInstalling {
     public func restoreDesktopAfterLockScreenSession() throws -> Bool {
         if usesLiveEffects {
             guard installation?.desktopIncluded != true else { return false }
-            return try mutations.withExclusive {
-                let restored = try recovery.restoreDesktopAfterLockSession()
-                if restored { lockOnlyProviderPreparedForSession = false }
-                return restored
-            }
+            return try mutations.withExclusive { try self.restoreLockOnlyDesktop() }
         }
         return try native.restoreDesktopAfterLockScreenSession()
     }
     public func restoreDesktopAfterLockScreenSessionAsync() async throws -> Bool {
         if usesLiveEffects {
             guard installation?.desktopIncluded != true else { return false }
-            return try await mutations.withExclusiveAsync {
-                let restored = try self.recovery.restoreDesktopAfterLockSession()
-                if restored { self.lockOnlyProviderPreparedForSession = false }
-                return restored
-            }
+            return try await mutations.withExclusiveAsync { try self.restoreLockOnlyDesktop() }
         }
         return try await native.restoreDesktopAfterLockScreenSessionAsync()
+    }
+    /// On an unlocked Mac the system agent must also stop showing the saver
+    /// on the Desktop, which takes a reload. During a lock (an agent that
+    /// quits while locked) only the file is restored: reloading would blank
+    /// the Lock Screen, and the next unlock repairs what the system writes back.
+    private func restoreLockOnlyDesktop() throws -> Bool {
+        let restored = sessionIsLocked() == false
+            ? try routes.restoreDesktopAfterLockSession { self.sessionIsLocked() == false }
+            : try recovery.restoreDesktopAfterLockSession()
+        if restored { lockOnlyProviderPreparedForSession = false }
+        return restored
     }
     public func pauseLockScreenOnlyPlayback(videoURL: URL) async throws -> Bool {
         usesLiveEffects ? false : try await native.pauseLockScreenOnlyPlayback(videoURL: videoURL)

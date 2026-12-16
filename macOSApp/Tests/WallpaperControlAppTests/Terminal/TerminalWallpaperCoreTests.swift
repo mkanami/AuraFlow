@@ -699,3 +699,31 @@ import Testing
     #expect(snapshot.cell(column: 0, row: 2).text == "C")
     #expect(snapshot.cell(column: 0, row: 3).text == "D")
 }
+
+/// Candidates are checked once each, in order. An executable that another
+/// process removes while AuraFlow resolves it (a Homebrew upgrade) is simply
+/// skipped; resolving it twice crashed when the second check found nothing.
+@Test func executableCandidatesResolveInOrderWhileTheirFilesChange() async throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("AuraExecutableRace-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let flickering = root.appendingPathComponent("flickering")
+    #expect(TerminalExecutableLocator.resolve(candidates: ["missing-program", "sh"], environment: ["PATH": "/bin"]) == "/bin/sh")
+    #expect(TerminalExecutableLocator.resolve(candidates: ["missing-program"], environment: ["PATH": "/bin"]) == nil)
+
+    let stop = TestState(false)
+    let churn = Task.detached {
+        while !stop.value {
+            FileManager.default.createFile(atPath: flickering.path, contents: Data("#!/bin/sh\n".utf8),
+                                           attributes: [.posixPermissions: 0o755])
+            try? FileManager.default.removeItem(at: flickering)
+        }
+    }
+    for _ in 0..<2_000 {
+        let resolved = TerminalExecutableLocator.resolve(candidates: [flickering.path, "/bin/sh"])
+        #expect(resolved == flickering.path || resolved == "/bin/sh")
+    }
+    stop.value = true
+    await churn.value
+}
