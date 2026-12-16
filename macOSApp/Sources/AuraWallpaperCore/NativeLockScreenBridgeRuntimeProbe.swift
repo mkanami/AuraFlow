@@ -59,7 +59,11 @@ public enum NativeLockScreenBridgeCodeSignatureVerifier {
 }
 
 public enum NativeLockScreenBridgeRuntimeProbe {
-    public static let defaultTimeout: TimeInterval = 1.5
+    /// The probe runs in the background at launch, so a busy Mac can take
+    /// longer without delaying the window. A timeout here disables the
+    /// native Lock Screen for the whole session, so allow for the first
+    /// launch of a freshly installed copy, which macOS checks before running.
+    public static let defaultTimeout: TimeInterval = 6
     private static let maxResponseSize = 64 * 1024
 
     public static func verify(

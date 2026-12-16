@@ -74,6 +74,11 @@ private final class EffectsRouteFixture {
     func load() throws -> NSDictionary {
         try #require(try PropertyListSerialization.propertyList(from: Data(contentsOf: storeURL), format: nil) as? NSDictionary)
     }
+    /// What earlier builds did at each lock: put the saver on the Desktop.
+    func promoteLikeAnEarlierBuild() throws -> Bool {
+        try ScreenSaverRouteRecovery(storeURL: storeURL, journalURL: root.appendingPathComponent("live-lock-screen-route.json"),
+            saverURL: saverURL).activateDesktopForLockSession(shouldProceed: { true })
+    }
 }
 
 private func placeholderDesktops(_ value: Any) -> Any {
@@ -105,14 +110,18 @@ private func nativeDesktops(_ value: Any, path: String = "") -> [String: NSDicti
     try await installer.installLockScreenOnly(videoURL: f.source)
     let expected = nativeDesktops(f.original!)
     #expect(nativeDesktops(try f.load()) == expected)
-    for _ in 0..<2 {
+    for cycle in 0..<2 {
         f.locked = false
         _ = try await installer.rearmForNextLock(videoURL: f.source, shouldProceed: { true })
         #expect(nativeDesktops(try f.load()) == expected)
         f.locked = true
-        #expect(try installer.activateLockScreenForCurrentSession())
+        #expect(try installer.activateLockScreenForCurrentSession() == false)
+        #expect(nativeDesktops(try f.load()) == expected)
+        // The unlock that repairs an earlier build's promotion reloads the
+        // agent, whose shutdown writes placeholders.
+        if cycle == 0 { #expect(try f.promoteLikeAnEarlierBuild()) }
         f.locked = false
-        _ = try await installer.restoreDesktopAfterLockScreenSessionAsync()
+        #expect(try await installer.restoreDesktopAfterLockScreenSessionAsync() == (cycle == 0))
         #expect(nativeDesktops(try f.load()) == expected)
     }
     try await installer.uninstallAsync()
@@ -127,8 +136,10 @@ private func nativeDesktops(_ value: Any, path: String = "") -> [String: NSDicti
         .write(to: f.storeURL)
     #expect(try await installer.repair(videoURL: f.source, shouldProceed: { true }))
     #expect(nativeDesktops(try f.load()) == nativeDesktops(f.original!))
+    let repaired = try f.load()
     f.locked = true
-    #expect(try installer.activateLockScreenForCurrentSession())
+    #expect(try installer.activateLockScreenForCurrentSession() == false)
+    #expect(try f.load() == repaired)
     f.locked = false
     _ = try await installer.restoreDesktopAfterLockScreenSessionAsync()
     try await installer.uninstallAsync()
@@ -161,100 +172,93 @@ private func nativeDesktops(_ value: Any, path: String = "") -> [String: NSDicti
     #expect((try f.load()["SystemDefault"] as? [String: Any])?["Desktop"] as? NSDictionary == chosen as NSDictionary)
 }
 
+/// Each lock shows the saver from the Idle route. The Desktop and the system
+/// agent stay as they are: restarting the agent at the secure edge blanked
+/// the Lock Screen for about two seconds, and the borrowed Desktop flashed
+/// after unlock. Manual and OS-initiated locks share this path.
 @Test(arguments: [false, true])
-func lockEffectsRepeatedSessionsReloadTheStoreAfterTheSystemFlushesItsCachedDesktop(automatic: Bool) async throws {
+func lockEffectsRepeatedSessionsNeverTouchTheDesktopOrTheSystemAgent(automatic: Bool) async throws {
     let f = try EffectsRouteFixture(); defer { f.cleanup() }
     let installer = f.installer()
     try await installer.installLockScreenOnly(videoURL: f.source)
     let idle = try f.load()
-    // Model the real server cache: changing the file alone does not change
-    // the source it will render, shutdown writes its cached route back, and
-    // a restarted server reads the file.
-    var serverCache = idle
-    f.onStop = {
-        try PropertyListSerialization.data(fromPropertyList: serverCache, format: .binary, options: 0).write(to: f.storeURL)
-    }
-    f.onStart = { serverCache = try f.load() }
-    for cycle in 1...3 {
+    let restarts = f.restarts
+    for _ in 1...3 {
         f.locked = false
         if automatic {
             #expect(try installer.activateLockScreenForCurrentSession() == false,
-                "An idle saver before the password lock cannot promote Desktop")
+                "An idle saver before the password lock is not a secure lock")
         }
+        f.locked = nil // Delayed or missing notification with unavailable CGSession.
         #expect(try installer.activateLockScreenForCurrentSession() == false)
-        f.locked = nil
-        #expect(try installer.activateLockScreenForCurrentSession() == false)
-        #expect(f.restarts == 2 * cycle - 1)
         f.locked = true
-        #expect(try installer.activateLockScreenForCurrentSession())
-        #expect(f.restarts == 2 * cycle, "Each secure session must make the server read the promoted route")
-        let live = try f.load()["AllSpacesAndDisplays"] as! [String: Any]
-        #expect(live["Desktop"] as? NSDictionary == live["Idle"] as? NSDictionary,
-            "The restarted server must resolve AuraFlow for both secure modes")
-        #expect(serverCache == (try f.load()))
-        #expect(installer.lockScreenOnlyStatus(videoURL: f.source).isReady)
         #expect(try installer.activateLockScreenForCurrentSession() == false)
-        #expect(try f.load()["AllSpacesAndDisplays"] as? NSDictionary == live as NSDictionary)
-        // A sleep/wake or duplicate lock callback in the same secure session
-        // retains its provider rather than restarting it again.
+        #expect(installer.lockScreenOnlyStatus(videoURL: f.source).isReady)
+        // Sleep/wake or a duplicate lock callback in the same secure session.
+        #expect(try installer.activateLockScreenForCurrentSession() == false)
         #expect(try await installer.repair(videoURL: f.source, shouldProceed: { true }) == false)
-        #expect(f.restarts == 2 * cycle)
-        f.locked = false
-        #expect(try await installer.restoreDesktopAfterLockScreenSessionAsync())
-        #expect(f.restarts == 2 * cycle + 1, "Unlock must make the server drop the saver from the Desktop")
         #expect(try f.load() == idle)
-        #expect(serverCache == idle, "The server shows the user's Desktop again, not the live saver")
-        // Its later scheduled write cannot bring the saver back.
-        try PropertyListSerialization.data(fromPropertyList: serverCache, format: .binary, options: 0).write(to: f.storeURL)
+        f.locked = false // Unlock, by notification or by polling.
         #expect(try await installer.restoreDesktopAfterLockScreenSessionAsync() == false)
-        #expect(f.restarts == 2 * cycle + 1, "A restored Desktop needs no further reload")
+        #expect(try installer.restoreDesktopAfterLockScreenSession() == false)
+        #expect(try await installer.rearmForNextLock(videoURL: f.source, shouldProceed: { true }))
+        #expect(try f.load() == idle)
+        #expect(f.restarts == restarts, "No lock, wake or unlock restarts WallpaperAgent")
     }
-    f.onStop = nil
-    f.onStart = nil
     try await installer.uninstallAsync()
     #expect(try f.load() == f.original)
-    #expect(f.restarts == 8)
 }
 
-/// The system agent kept the promoted Desktop after a restore that only
-/// edited the file (an agent that quit while locked, or an older build), and
-/// wrote it back. The next unlock puts the user's exact Desktop back and
-/// makes the agent show it; during a lock nothing is reloaded.
+/// Earlier builds put the saver on the Desktop for each lock, and the system
+/// agent could write it back after a restore that only edited the file. While
+/// locked nothing is reloaded; the first unlock puts the user's exact Desktop
+/// back with one reload, and later sessions need none.
 @Test(arguments: [false, true])
-func lockEffectsUnlockRepairsADesktopTheSystemWroteBack(automatic: Bool) async throws {
+func lockEffectsUnlockRepairsADesktopAnEarlierBuildPromoted(automatic: Bool) async throws {
     let f = try EffectsRouteFixture(); defer { f.cleanup() }
     let installer = f.installer()
     try await installer.installLockScreenOnly(videoURL: f.source)
     let idle = try f.load()
-    var serverCache = idle
+    f.locked = true
+    #expect(try f.promoteLikeAnEarlierBuild())
+    let promoted = try f.load()
+    #expect(promoted != idle)
+    // The running agent read that promotion; it writes its cache back when
+    // it quits, and a restarted agent reads the file.
+    var serverCache = promoted
     f.onStop = {
         try PropertyListSerialization.data(fromPropertyList: serverCache, format: .binary, options: 0).write(to: f.storeURL)
     }
     f.onStart = { serverCache = try f.load() }
-    if automatic {
-        f.locked = false
-        #expect(try installer.activateLockScreenForCurrentSession() == false, "The idle saver is not a secure lock")
-    }
-    f.locked = true
-    #expect(try installer.activateLockScreenForCurrentSession())
-    let promoted = try f.load()
-    let restartsWhileLocked = f.restarts
-    // A restore while locked edits only the file and never blanks the Lock Screen.
+    let restarts = f.restarts
+    // A helper that starts during the lock restores only the file.
     #expect(try await installer.restoreDesktopAfterLockScreenSessionAsync())
-    #expect(f.restarts == restartsWhileLocked)
+    #expect(f.restarts == restarts)
     #expect(try f.load() == idle)
-    // The server never reread it and writes its cached promotion back.
-    #expect(serverCache == promoted)
+    // The agent never reread it and writes its cached promotion back.
     try PropertyListSerialization.data(fromPropertyList: serverCache, format: .binary, options: 0).write(to: f.storeURL)
+    #expect(try installer.activateLockScreenForCurrentSession() == false)
     #expect(try await installer.restoreDesktopAfterLockScreenSessionAsync() == false,
-        "Still locked: the promotion is the right Lock Screen")
+        "Still locked: reloading the agent would blank the Lock Screen")
+    if automatic {
+        f.locked = nil // The unlock notification is late and CGSession is unavailable.
+        #expect(try await installer.restoreDesktopAfterLockScreenSessionAsync() == false)
+        #expect(f.restarts == restarts)
+    }
     #expect(try f.load() == promoted)
 
     f.locked = false
     #expect(try await installer.restoreDesktopAfterLockScreenSessionAsync())
-    #expect(f.restarts == restartsWhileLocked + 1)
+    #expect(f.restarts == restarts + 1)
     #expect(try f.load() == idle)
-    #expect(serverCache == idle)
+    #expect(serverCache == idle, "The agent shows the user's Desktop again, not the live saver")
+    // The next session leaves everything alone.
+    f.locked = true
+    #expect(try installer.activateLockScreenForCurrentSession() == false)
+    f.locked = false
+    #expect(try await installer.restoreDesktopAfterLockScreenSessionAsync() == false)
+    #expect(f.restarts == restarts + 1)
+    #expect(try f.load() == idle)
     f.onStop = nil
     f.onStart = nil
     try await installer.uninstallAsync()
@@ -272,41 +276,6 @@ func lockEffectsUnlockRepairsADesktopTheSystemWroteBack(automatic: Bool) async t
     #expect(try await installer.restoreDesktopAfterLockScreenSessionAsync() == false)
     #expect(try f.load() == shared)
     #expect(f.restarts == restarts)
-    try await installer.uninstallAsync()
-    #expect(try f.load() == f.original)
-}
-
-@Test func lockEffectsUnlockDuringProviderRefreshRestoresTheExactDesktop() async throws {
-    let f = try EffectsRouteFixture(); defer { f.cleanup() }
-    let installer = f.installer()
-    try await installer.installLockScreenOnly(videoURL: f.source)
-    let idle = try f.load()
-    f.locked = true
-    f.onStop = { f.locked = false }
-    _ = try installer.activateLockScreenForCurrentSession()
-    #expect(try f.load() == idle)
-    #expect(f.restarts == 2)
-    #expect(try installer.activateLockScreenForCurrentSession() == false)
-    #expect(f.restarts == 2, "A delayed completion cannot rearm an unlocked Mac")
-    f.onStop = nil
-    try await installer.uninstallAsync()
-    #expect(try f.load() == f.original)
-}
-
-@Test func lockEffectsFailedProviderRefreshRemainsRetryableForTheSameLockSession() async throws {
-    let f = try EffectsRouteFixture(); defer { f.cleanup() }
-    let installer = f.installer()
-    try await installer.installLockScreenOnly(videoURL: f.source)
-    f.locked = true
-    f.onStop = { throw CocoaError(.fileReadUnknown) }
-    #expect(throws: CocoaError.self) { try installer.activateLockScreenForCurrentSession() }
-    f.onStop = nil
-    #expect(try installer.activateLockScreenForCurrentSession())
-    #expect(f.restarts == 3)
-    #expect(try installer.activateLockScreenForCurrentSession() == false)
-    #expect(f.restarts == 3)
-    f.locked = false
-    _ = try await installer.restoreDesktopAfterLockScreenSessionAsync()
     try await installer.uninstallAsync()
     #expect(try f.load() == f.original)
 }
@@ -388,16 +357,19 @@ private final class SimulatedWallpaperAgent {
     }
 }
 
-// Each secure lock restarts WallpaperAgent and rebases after its final write.
-// A lookup that missed the long-running agent skipped the exit wait, and its
-// late shutdown flush put the cached Desktop back over the promotion. Manual
-// and OS-initiated locks share this path.
+// Unlock repairs a Desktop an earlier build promoted, under a stopped
+// WallpaperAgent. A lookup that missed the long-running agent skipped the
+// exit wait, and its late shutdown flush put the cached saver back over the
+// repair. No lock restarts the agent. Manual and OS-initiated locks share
+// this path.
 @Test(arguments: [false, true])
-func lockEffectsWaitForTheRunningSystemAgentBeforeRebasingTheSecurePromotion(automatic: Bool) async throws {
+func lockEffectsUnlockWaitsForTheRunningSystemAgentBeforeRepairingAnOldPromotion(automatic: Bool) async throws {
     let f = try EffectsRouteFixture(); defer { f.cleanup() }
     let installer = f.installer()
     try await installer.installLockScreenOnly(videoURL: f.source)
     let idle = try f.load()
+    f.locked = true
+    #expect(try f.promoteLikeAnEarlierBuild())
     let agent = try SimulatedWallpaperAgent(storeURL: f.storeURL)
     f.onStop = {
         try LiveScreenSaverStoreCoordinator.restartWallpaperAgent(stopOnly: true, resetScreenSaver: false, actions: agent.actions)
@@ -406,39 +378,30 @@ func lockEffectsWaitForTheRunningSystemAgentBeforeRebasingTheSecurePromotion(aut
         try LiveScreenSaverStoreCoordinator.restartWallpaperAgent(stopOnly: false, resetScreenSaver: false, actions: agent.actions)
     }
     var waited: [Set<pid_t>] = []
-    for _ in 1...2 {
-        f.locked = false
-        if automatic {
-            #expect(try installer.activateLockScreenForCurrentSession() == false,
-                "An idle saver before the password lock cannot promote Desktop")
+    for cycle in 1...2 {
+        if cycle > 1 {
+            f.locked = false
+            if automatic {
+                #expect(try installer.activateLockScreenForCurrentSession() == false,
+                    "An idle saver before the password lock is not a secure lock")
+            }
+            f.locked = nil // Delayed or missing notification with unavailable CGSession.
+            #expect(try installer.activateLockScreenForCurrentSession() == false)
+            f.locked = true
         }
-        f.locked = nil // Delayed or missing notification with unavailable CGSession.
         #expect(try installer.activateLockScreenForCurrentSession() == false)
-        #expect(agent.awaitedExits == waited, "Only a confirmed secure lock restarts the agent")
-        let oldAgent = agent.pid
-        f.locked = true
-        #expect(try installer.activateLockScreenForCurrentSession())
-        waited.append([oldAgent])
-        #expect(agent.awaitedExits == waited, "The stop waits for the agent that is really running")
-        #expect(agent.pid != oldAgent && agent.processes.isRunning(agent.saverHost))
-        let secure = try f.load()
-        let live = secure["AllSpacesAndDisplays"] as! [String: Any]
-        #expect(live["Desktop"] as? NSDictionary == live["Idle"] as? NSDictionary,
-            "The old agent's shutdown flush cannot undo the secure promotion")
-        // Sleep/wake or a duplicate callback in the same session keeps the fresh agent.
+        // Sleep/wake or a duplicate callback in the same session.
         #expect(try installer.activateLockScreenForCurrentSession() == false)
         #expect(try await installer.repair(videoURL: f.source, shouldProceed: { true }) == false)
-        #expect(agent.awaitedExits == waited)
-        #expect(try f.load() == secure)
+        #expect(agent.awaitedExits == waited, "No lock restarts the agent")
         f.locked = false // Unlock.
-        let lockAgent = agent.pid
-        #expect(try await installer.restoreDesktopAfterLockScreenSessionAsync())
-        // The agent that showed the promotion quits before the restore, so
-        // its flush cannot undo it, and a fresh one reads the user's Desktop.
-        waited.append([lockAgent])
-        #expect(agent.awaitedExits == waited)
-        #expect(agent.pid != lockAgent)
-        #expect(try f.load() == idle)
+        let running = agent.pid
+        #expect(try await installer.restoreDesktopAfterLockScreenSessionAsync() == (cycle == 1))
+        if cycle == 1 { waited.append([running]) }
+        #expect(agent.awaitedExits == waited, "The repair waits for the agent that is really running")
+        #expect((agent.pid != running) == (cycle == 1))
+        #expect(agent.processes.isRunning(agent.saverHost))
+        #expect(try f.load() == idle, "The old agent's shutdown flush cannot undo the repair")
         agent.processes.launchUnrelated(800)
     }
     f.onStop = nil
@@ -486,10 +449,9 @@ func lockEffectsManualAndAutomaticSessionsPreserveCompleteNativeDescriptors(lock
     #expect(try installer.activateLockScreenForCurrentSession() == false)
     #expect(try f.load() == idle)
     f.locked = true
-    #expect(try installer.activateLockScreenForCurrentSession() == lockOnly)
+    #expect(try installer.activateLockScreenForCurrentSession() == false)
     let secure = try f.load()
-    #expect((secure == idle) == !lockOnly,
-        "Lock-only promotes the live source only after a confirmed secure lock")
+    #expect(secure == idle, "A lock keeps the user's complete Desktop descriptors in place")
     if !lockOnly {
         let coordinator = LiveScreenSaverStoreCoordinator(storeURL: f.storeURL,
             journalURL: f.root.appendingPathComponent("live-lock-screen-route.json"), saverURL: f.saverURL,
@@ -502,12 +464,12 @@ func lockEffectsManualAndAutomaticSessionsPreserveCompleteNativeDescriptors(lock
     #expect(try await installer.repair(videoURL: f.source, shouldProceed: { true }) == false)
     #expect(try f.load() == secure)
     f.locked = false // Unlock recovered by polling; no notification required.
-    #expect(try await installer.restoreDesktopAfterLockScreenSessionAsync() == lockOnly)
+    #expect(try await installer.restoreDesktopAfterLockScreenSessionAsync() == false)
     #expect(try f.load() == idle)
     try await installer.uninstallLockScreenOnlyPreservingCurrentDesktopAsync()
     #expect(try f.load() == f.original)
-    // Lock-only also reloads the agent on unlock so the Desktop drops the saver.
-    #expect(!installer.isInstalled && f.restarts == (lockOnly ? 4 : 2))
+    // Install and Remove reload the agent; no lock or unlock does.
+    #expect(!installer.isInstalled && f.restarts == 2)
 }
 
 @Test(arguments: ["scene.mp4", "still.png"])

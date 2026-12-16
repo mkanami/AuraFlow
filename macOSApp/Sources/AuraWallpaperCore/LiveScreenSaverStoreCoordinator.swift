@@ -97,25 +97,15 @@ public final class LiveScreenSaverStoreCoordinator {
         }
     }
 
-    /// WallpaperAgent does not reload an externally edited Index.plist. Its
-    /// cached Desktop can overwrite our secure promotion on a repeated lock.
-    /// Rebase after its final write and restart only that store owner; the
-    /// unchanged Screen Saver module keeps its renderer and decoded frames.
-    func refreshProviderForLockSession(shouldProceed: () -> Bool) throws {
-        guard shouldProceed(), isSelected else { return }
-        try withStoppedWallpaperAgent(preservingScreenSaver: true) {
-            _ = try routeRecovery.activateDesktopForLockSession(shouldProceed: shouldProceed)
-            if !shouldProceed() { _ = try routeRecovery.restoreDesktopAfterLockSession() }
-        }
-    }
-
-    /// Unlock ends a lock session's Desktop promotion. WallpaperAgent keeps
-    /// the promoted Desktop in memory: editing Index.plist alone leaves the
-    /// live saver playing on the Desktop, and the agent's next store write
-    /// puts the saver back into the file. Restore the user's exact Desktop
-    /// while the agent is stopped, then start it so it reads that route. A
-    /// Desktop that an earlier file-only restore lost this way is repaired
-    /// from the install journal in the same pass.
+    /// Puts back a Desktop that an earlier build's lock-session promotion
+    /// left on the saver. WallpaperAgent keeps that Desktop in memory:
+    /// editing Index.plist alone leaves the live saver playing on the
+    /// Desktop, and the agent's next store write puts the saver back into the
+    /// file. Restore the user's exact Desktop while the agent is stopped
+    /// (WallpaperAgent does not reload an externally edited Index.plist),
+    /// then start it so it reads that route. A Desktop that an earlier
+    /// file-only restore lost this way is repaired from the install journal
+    /// in the same pass. The unchanged Screen Saver module keeps its renderer.
     func restoreDesktopAfterLockSession(shouldProceed: () -> Bool) throws -> Bool {
         guard shouldProceed() else { return false }
         let hasStrayDesktop = try strayDesktopRepair(from: readStore()) != nil

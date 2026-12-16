@@ -58,6 +58,10 @@ struct LifecycleViewModelDependencies {
     let prepareCatalogVideo: @MainActor @Sendable (URL) async throws -> PreparedLifecycleVideo
     let prepareLockScreenVideo: @MainActor @Sendable (URL) async throws -> PreparedLifecycleVideo
     let isManagedCacheURL: @MainActor @Sendable (URL) -> Bool
+    /// The runtime is still starting at launch. Requests are accepted and
+    /// wait for it instead of being dropped.
+    var controllerIsStarting: @MainActor @Sendable () -> Bool = { false }
+    var awaitController: @MainActor @Sendable () async -> WallpaperControlling? = { nil }
 }
 
 struct LifecycleViewModelCallbacks {
@@ -94,7 +98,13 @@ final class LifecycleViewModel: ObservableObject {
     private var dependencies: LifecycleViewModelDependencies?
     private var callbacks = LifecycleViewModelCallbacks()
     private var lifecycleTask: Task<Void, Never>?
-    private var activeLifecycleIntent: WallpaperLifecycleIntent?
+    private var activeLifecycleIntent: WallpaperLifecycleIntent? {
+        didSet { if activeLifecycleIntent == nil, oldValue != nil { lastOperationEndedAt = .now } }
+    }
+    /// When the last Start, Lock, Stop, Resume or Remove finished. Background
+    /// health checks leave the runtime alone shortly after one: its helpers
+    /// are still being replaced and their status is in flux.
+    private(set) var lastOperationEndedAt: ContinuousClock.Instant?
     private var pendingLifecycleRequest: LifecycleRequest?
     private var latestLifecycleOperationID: UInt64 = 0
 
@@ -133,8 +143,13 @@ final class LifecycleViewModel: ObservableObject {
         )
     }
 
+    private var controllerIsUsable: Bool {
+        guard let dependencies else { return false }
+        return dependencies.controller() != nil || dependencies.controllerIsStarting()
+    }
+
     func resume() {
-        guard dependencies?.controller() != nil,
+        guard controllerIsUsable,
               isPlaybackPaused,
               !hasActiveOrPendingLifecycleOperation
         else {
@@ -156,7 +171,7 @@ final class LifecycleViewModel: ObservableObject {
             )
             return
         }
-        guard dependencies?.controller() != nil else {
+        guard controllerIsUsable else {
             callbacks.setAlertMessage("Native wallpaper runtime unavailable.")
             return
         }
@@ -164,7 +179,7 @@ final class LifecycleViewModel: ObservableObject {
     }
 
     func stop(selectedVideoURL: URL?) {
-        guard dependencies?.controller() != nil else { return }
+        guard controllerIsUsable else { return }
         guard isPlaybackRunningForControls
                 || isLockScreenOnlyActive
                 || activeLifecycleIntent?.name == "lock"
@@ -189,7 +204,7 @@ final class LifecycleViewModel: ObservableObject {
     }
 
     func clearWallpaper() {
-        guard dependencies?.controller() != nil else { return }
+        guard controllerIsUsable else { return }
         submitLifecycle(.remove(lockScreenOnly: isLockScreenOnlyActive))
     }
 
@@ -342,9 +357,14 @@ final class LifecycleViewModel: ObservableObject {
     private func executeLifecycle(
         _ request: LifecycleRequest
     ) async throws -> LifecycleResult {
-        guard let dependencies,
-              let controller = dependencies.controller()
-        else {
+        guard let dependencies else {
+            throw NativeWallpaperControllerError.unavailable(
+                "Native wallpaper runtime unavailable."
+            )
+        }
+        var available = dependencies.controller()
+        if available == nil { available = await dependencies.awaitController() }
+        guard let controller = available else {
             throw NativeWallpaperControllerError.unavailable(
                 "Native wallpaper runtime unavailable."
             )

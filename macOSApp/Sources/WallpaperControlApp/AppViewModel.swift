@@ -2858,6 +2858,7 @@ final class AppViewModel: ObservableObject {
     private var pendingLockScreenProviderFallbackReason: String?
     private var lockScreenProviderFallbackRetryTask: Task<Void, Never>?
     private var bridgeFailureCount = 0
+    private var backgroundFailureCount = 0
     private var daemonSuspiciousPolls = 0
     private var lowPowerAutoPauseActive = false
     private var fullscreenAutoPauseActive = false
@@ -2883,7 +2884,13 @@ final class AppViewModel: ObservableObject {
     private var successBannerTask: Task<Void, Never>?
     private var controllerBootstrapTask: Task<Void, Never>?
     private var cacheClearTask: Task<Void, Never>?
-    private var isControllerBootstrapInProgress = false
+    /// The runtime prepares in the background at launch. Controls stay
+    /// usable meanwhile; an action started early waits for it.
+    @Published private(set) var isControllerBootstrapInProgress = false
+    /// Set only when the runtime could not start; the panel then explains why.
+    @Published private(set) var controllerBootstrapFailure: String?
+    private var unexpectedStopPolls = 0
+    private var isReconcilingLockScreenAtLaunch = false
     let previewRenderingActivity = PreviewRenderingActivity()
     private var previewRenderingSuspended: Bool { previewRenderingActivity.isSuspended }
     private var previewWindowVisible = true
@@ -2921,7 +2928,14 @@ final class AppViewModel: ObservableObject {
     private let appSupportDirectoryURL: URL
 
     var isControllerAvailable: Bool {
-        controllerAvailable
+        controllerAvailable || isControllerBootstrapInProgress
+    }
+
+    /// Waits for the launch-time runtime preparation, if it is still running.
+    func awaitController() async -> WallpaperControlling? {
+        if let controller { return controller }
+        if let task = controllerBootstrapTask { await task.value }
+        return controller
     }
 
     var selectedVideoName: String {
@@ -4072,6 +4086,12 @@ final class AppViewModel: ObservableObject {
                 },
                 isManagedCacheURL: { [weak self] sourceURL in
                     self?.isManagedCacheURL(sourceURL) == true
+                },
+                controllerIsStarting: { [weak self] in
+                    self?.isControllerBootstrapInProgress == true
+                },
+                awaitController: { [weak self] in
+                    await self?.awaitController()
                 }
             ),
             callbacks: LifecycleViewModelCallbacks(
@@ -4145,21 +4165,32 @@ final class AppViewModel: ObservableObject {
             return
         }
         lockScreenCapabilities = controller.lockScreenCapabilities
-        guard !isBusy, !isLifecycleBusy else { return }
+        guard !isBusy, !isLifecycleBusy, !isReconcilingLockScreenAtLaunch else { return }
         isBusy = true
         defer {
-            isBusy = false
             if pendingLockScreenProviderFallback {
                 scheduleLockScreenProviderFallbackRetry()
             }
         }
 
         do {
-            let status = try await runAsync { try controller.status() }
+            let status: ControlStatus
+            do {
+                status = try await runAsync { try controller.status() }
+            } catch {
+                isBusy = false
+                throw error
+            }
             apply(status: status, reportAutostartWarning: false)
             let needsNormalizationURL = configuredVideoNeedingCompatibilityNormalization(from: status)
             recordBridgeSuccess()
             await startFromAutostartIfNeeded(using: status)
+            // The Lock Screen reconciliation below can restart system
+            // services. It holds the runtime's lifecycle gate, so the
+            // controls stay usable and an action taken now runs after it.
+            isBusy = false
+            isReconcilingLockScreenAtLaunch = true
+            defer { isReconcilingLockScreenAtLaunch = false }
             do {
                 try await runAsync {
                     try await controller.syncLockScreenSaver()
@@ -4173,6 +4204,9 @@ final class AppViewModel: ObservableObject {
                 let synchronizedStatus = try await runAsync {
                     try controller.status()
                 }
+                // An action the user started meanwhile owns the state now.
+                guard !isBusy, !isLifecycleBusy,
+                      !lifecycleViewModel.hasActiveOrPendingLifecycleOperation else { return }
                 apply(status: synchronizedStatus)
                 if autostartWarning(for: synchronizedStatus) == nil {
                     // Keep a Lock Screen fallback visible while it applies.
@@ -4595,7 +4629,10 @@ final class AppViewModel: ObservableObject {
                     self.pendingLockScreenProviderFallbackReason = nil
                     self.lockScreenProviderFallbackRetryTask?.cancel()
                     self.lockScreenProviderFallbackRetryTask = nil
-                    self.alertMessage = UserFacingErrorMessage.describe(error)
+                    self.controllerBootstrapFailure =
+                        "AuraFlow could not start its wallpaper helper. "
+                        + UserFacingErrorMessage.describe(error)
+                        + " Quit and reopen AuraFlow; if this repeats, reinstall it from the latest download."
                 }
             }
         }
@@ -5933,10 +5970,23 @@ final class AppViewModel: ObservableObject {
         return nil
     }
 
-    private func recoverPlaybackIfUnexpectedlyStopped() async {
+    /// A user action owns the runtime while it runs and shortly after: Set on
+    /// Lock Screen stops the Desktop player on purpose, and Stop or Remove
+    /// unload the helper. Restarting playback then would undo the action.
+    private var lifecycleOwnsRuntime: Bool {
+        if isBusy || isLifecycleBusy || isReconcilingLockScreenAtLaunch
+            || lifecycleViewModel.hasActiveOrPendingLifecycleOperation { return true }
+        guard let ended = lifecycleViewModel.lastOperationEndedAt else { return false }
+        return ended.duration(to: .now) < .seconds(8)
+    }
+
+    func recoverPlaybackIfUnexpectedlyStopped() async {
         guard !isShuttingDown else { return }
         guard let controller else { return }
-        guard !isBusy else { return }
+        guard !lifecycleOwnsRuntime else {
+            unexpectedStopPolls = 0
+            return
+        }
         guard !isHealthCheckInProgress else { return }
 
         isHealthCheckInProgress = true
@@ -5944,9 +5994,19 @@ final class AppViewModel: ObservableObject {
 
         do {
             let status = try await runAsync { try controller.status() }
+            // A user action that started during the read owns the result.
+            guard !lifecycleOwnsRuntime else {
+                unexpectedStopPolls = 0
+                return
+            }
             let hasVideo = !status.config.video_path.isEmpty
             let paused = status.paused ?? false
-            let shouldRecover = isRunning && !status.running && !paused && hasVideo
+            // Lock Screen-only playback has no Desktop player to restart.
+            let lockScreenOnly = status.lock_screen_only == true || isLockScreenOnlyActive
+            let looksStopped = isRunning && !status.running && !paused && hasVideo && !lockScreenOnly
+            unexpectedStopPolls = looksStopped ? unexpectedStopPolls + 1 : 0
+            // One stale read is not a crash: require two polls in a row.
+            let shouldRecover = looksStopped && unexpectedStopPolls >= 2
             apply(status: status, refreshPreview: false, backgroundUpdate: true)
 
             let healthSuspicious = status.health?.suspicious ?? false
@@ -5960,6 +6020,7 @@ final class AppViewModel: ObservableObject {
             )
 
             if shouldRecover || shouldRecoverSuspiciousDaemon {
+                unexpectedStopPolls = 0
                 let recoveredStatus = try await runAsync {
                     try await controller.start(videoURL: nil, speed: nil)
                 }
@@ -7096,6 +7157,7 @@ final class AppViewModel: ObservableObject {
             statusMessage = "Native wallpaper runtime recovered."
         }
         bridgeFailureCount = 0
+        backgroundFailureCount = 0
     }
 
     private func recordBridgeFailure(
@@ -7103,9 +7165,20 @@ final class AppViewModel: ObservableObject {
         context: String,
         surface: Bool = true
     ) {
-        bridgeFailureCount += 1
         let description = UserFacingErrorMessage.describe(error)
         lockScreenLifecycleLogger.error("Wallpaper action failed context=\(context, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+        // A background check that fails once, for example right after the
+        // user's own Stop, is not the user's problem. Tell them only when it
+        // keeps failing on its own.
+        guard surface else {
+            backgroundFailureCount += 1
+            if backgroundFailureCount >= bridgeFailureThreshold {
+                alertMessage = description
+                statusMessage = "Wallpaper action could not be completed."
+            }
+            return
+        }
+        bridgeFailureCount += 1
 
         if bridgeFailureCount >= bridgeFailureThreshold || UserFacingErrorMessage.knownProblem(error) != nil {
             alertMessage = description

@@ -540,11 +540,11 @@ struct ContentView: View {
                     )
                     .frame(width: controlPanelWidth)
                     .frame(maxWidth: .infinity, alignment: .center)
-                    .disabled(!viewModel.isControllerAvailable)
+                    .disabled(viewModel.controllerBootstrapFailure != nil)
                     .overlay(
                         Group {
-                            if !viewModel.isControllerAvailable {
-                                DisabledOverlay()
+                            if let failure = viewModel.controllerBootstrapFailure {
+                                DisabledOverlay(message: failure)
                             }
                         }
                     )
@@ -2080,6 +2080,7 @@ struct VisualEffectView: NSViewRepresentable {
 
 struct DisabledOverlay: View {
     @Environment(\.adaptiveGlassAppearance) private var adaptiveGlassAppearance
+    let message: String
 
     var body: some View {
         RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -2088,8 +2089,9 @@ struct DisabledOverlay: View {
                 VStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle")
                         .font(.title3.weight(.semibold))
-                    Text("Native wallpaper runtime unavailable")
+                    Text(message)
                         .font(.callout)
+                        .multilineTextAlignment(.center)
                         .foregroundStyle(adaptiveGlassAppearance.centerTextTone.primaryTextColor)
                 }
                 .padding(14)

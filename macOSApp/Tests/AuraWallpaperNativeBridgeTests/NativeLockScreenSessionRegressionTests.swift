@@ -63,7 +63,7 @@ private final class SecurePresentationFixture {
 @Suite(.serialized)
 struct NativeLockScreenSessionRegressionTests {
     @Test(arguments: [false, true]) @MainActor
-    func liveEffectsResolveThePromotedRouteBeforeManualAndAutomaticSecurePresentation(automatic: Bool) async throws {
+    func liveEffectsStartTheWarmIdleRouteAtManualAndAutomaticLocks(automatic: Bool) async throws {
         let fixture = try SecurePresentationFixture()
         defer { fixture.cleanup() }
         let marker: [String: Any] = ["path": "fixture.mp4", "signature": "fixture", "generation": 1]
@@ -74,7 +74,11 @@ struct NativeLockScreenSessionRegressionTests {
         if automatic { fixture.bridge.recoverAfterSystemChange() }
         else { fixture.bridge.showForLockTransition() }
         try await eventually { fixture.bridge.hasLockedPresentation && fixture.saverStarts.count == 1 }
-        #expect(fixture.requests.last?.locked == true && fixture.requests.last?.reload == true)
+        // Nothing about the route changes at the secure edge, so a lock keeps
+        // the warm display and starts the saver before the password UI loads.
+        // Recovery without a lock notification (wake, display change)
+        // rebinds a fresh display.
+        #expect(fixture.requests.last?.locked == true && fixture.requests.last?.reload == automatic)
         fixture.locked = false
         fixture.bridge.hideAfterUnlock()
         fixture.bridge.showForLockTransition()

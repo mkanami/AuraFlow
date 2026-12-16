@@ -22,9 +22,6 @@ public final class LiveEffectsLockScreenInstaller: ModernLockScreenInstalling {
     private let stopWallpaperAgent: (() throws -> Void)?
     private let startWallpaperAgent: (() throws -> Void)?
     private let mutations = AerialMutationCoordinator()
-    // The OS keeps a separate cached provider for loginwindow. A restored
-    // Desktop starts a new session even when the Idle descriptor is unchanged.
-    private var lockOnlyProviderPreparedForSession = false
     private var markerURL: URL { root.appendingPathComponent("live-lock-screen-effects.json") }
     private var installation: Installation? {
         guard let data = try? Data(contentsOf: markerURL) else { return nil }
@@ -67,6 +64,10 @@ public final class LiveEffectsLockScreenInstaller: ModernLockScreenInstalling {
     public var isAvailable: Bool { native.isAvailable || rendererAvailable }
     public var isInstalled: Bool { usesLiveEffects || native.isInstalled }
     public var installationConfirmed: Bool { usesLiveEffects ? lockScreenOnlyStatus(videoURL: nil).isReady : native.installationConfirmed }
+    /// Lock-only keeps the session hooks so unlock and launch can still put
+    /// back a Desktop that an earlier build promoted for a lock and the
+    /// system kept. The lock itself no longer promotes anything: see
+    /// activateLockScreenForCurrentSession().
     public var requiresLockScreenSessionPromotion: Bool {
         usesLiveEffects ? installation?.desktopIncluded != true : native.requiresLockScreenSessionPromotion
     }
@@ -121,12 +122,10 @@ public final class LiveEffectsLockScreenInstaller: ModernLockScreenInstalling {
         let generation = (installation?.generation ?? 0) &+ 1
         let next = Installation(path: videoURL.standardizedFileURL.path, signature: signature(videoURL), generation: generation,
             desktopIncluded: includeDesktop)
-        lockOnlyProviderPreparedForSession = false
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try JSONEncoder().encode(next).write(to: markerURL, options: .atomic)
-        // Shared playback binds both routes up front. Lock-only selects Idle;
-        // its existing secure-session handoff temporarily promotes Desktop
-        // only after a confirmed lock and restores it after unlock.
+        // Shared playback binds both routes up front. Lock-only selects Idle
+        // only; a secure lock starts the saver without touching Desktop.
         do { try routes.activate(includeDesktop: includeDesktop) }
         catch {
             try? routes.restoreIfOwned()
@@ -205,22 +204,13 @@ public final class LiveEffectsLockScreenInstaller: ModernLockScreenInstalling {
         }
         return try await native.rearmForNextLock(videoURL: videoURL, shouldProceed: shouldProceed)
     }
+    /// The live route never borrows the Desktop for a lock session.
+    /// WallpaperAgent reads a changed Desktop only when it restarts, and that
+    /// restart blanked the secure Lock Screen for about two seconds, then the
+    /// Desktop again after unlock. A lock shows the saver from the Idle route
+    /// instead, so the user's Desktop stays untouched throughout.
     public func activateLockScreenForCurrentSession() throws -> Bool {
-        if usesLiveEffects {
-            guard installation?.desktopIncluded != true else { return false }
-            return try mutations.withExclusive {
-                guard self.sessionIsLocked() == true, self.usesLiveEffects else { return false }
-                let changed = try recovery.activateDesktopForLockSession {
-                    self.sessionIsLocked() == true && self.usesLiveEffects
-                }
-                guard changed || !self.lockOnlyProviderPreparedForSession else { return false }
-                try self.routes.refreshProviderForLockSession {
-                    self.sessionIsLocked() == true && self.usesLiveEffects
-                }
-                self.lockOnlyProviderPreparedForSession = self.sessionIsLocked() == true && self.usesLiveEffects
-                return true
-            }
-        }
+        if usesLiveEffects { return false }
         return try native.activateLockScreenForCurrentSession()
     }
     public func restoreDesktopAfterLockScreenSession() throws -> Bool {
@@ -237,16 +227,16 @@ public final class LiveEffectsLockScreenInstaller: ModernLockScreenInstalling {
         }
         return try await native.restoreDesktopAfterLockScreenSessionAsync()
     }
-    /// On an unlocked Mac the system agent must also stop showing the saver
-    /// on the Desktop, which takes a reload. During a lock (an agent that
-    /// quits while locked) only the file is restored: reloading would blank
-    /// the Lock Screen, and the next unlock repairs what the system writes back.
+    /// Earlier builds put the saver on the Desktop for each lock, and the
+    /// system could keep it there after unlock. Put the user's exact Desktop
+    /// back. On an unlocked Mac the system agent must also stop showing the
+    /// saver, which takes one reload. While locked only the file is restored:
+    /// reloading would blank the Lock Screen, and the next repair after
+    /// unlock finishes the job.
     private func restoreLockOnlyDesktop() throws -> Bool {
-        let restored = sessionIsLocked() == false
+        sessionIsLocked() == false
             ? try routes.restoreDesktopAfterLockSession { self.sessionIsLocked() == false }
             : try recovery.restoreDesktopAfterLockSession()
-        if restored { lockOnlyProviderPreparedForSession = false }
-        return restored
     }
     public func pauseLockScreenOnlyPlayback(videoURL: URL) async throws -> Bool {
         usesLiveEffects ? false : try await native.pauseLockScreenOnlyPlayback(videoURL: videoURL)

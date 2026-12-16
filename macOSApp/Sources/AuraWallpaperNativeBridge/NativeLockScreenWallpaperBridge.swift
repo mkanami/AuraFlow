@@ -371,13 +371,11 @@ final class NativeLockScreenWallpaperBridge {
         // saver before its Locked replacement commits can resolve the user's
         // image or a blank first frame instead of the prepared Aura route.
         restartSaverWhenReady = true
-        // loginwindow's Desktop route was promoted to the live saver at the
-        // secure edge. A display bound before that promotion may retain the
-        // user's Desktop image even after taking a Locked assertion. Resolve
-        // the promoted route in a fresh display, keeping the warm host until
-        // its replacement commits. Plain Aerial retains its fast warm path.
-        presentationQueue.request(locked: true,
-            reloadRoute: LiveEffectsLockScreenInstaller.usesLiveRenderer(appSupportURL: store.appSupportURL))
+        // The warm display already holds the Idle route this lock presents:
+        // no route changes at the secure edge. loginwindow keeps the running
+        // saver behind its password UI only when the saver is up before that
+        // UI loads, so skip a fresh display and start it as early as possible.
+        presentationQueue.request(locked: true, reloadRoute: false)
     }
 
     private func finishShowRequests(
