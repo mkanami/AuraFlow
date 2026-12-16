@@ -31,13 +31,13 @@ struct MainControlPanelTests {
 
     @Test func interactionTimerDoesNotRetainClosedWindowActivity() async throws {
         var activity: WindowInteractionActivity? = WindowInteractionActivity()
-        weak var released = activity
+        let released = WeakReference(activity)
         var ends = 0
         activity?.onEnd = { ends += 1 }
         activity?.begin()
         activity?.moved()
         activity = nil
-        #expect(released == nil)
+        #expect(released.object == nil)
         try await Task.sleep(nanoseconds: 300_000_000)
         #expect(ends == 0)
     }

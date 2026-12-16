@@ -38,7 +38,7 @@ struct H264EncoderArgumentsTests {
         for purpose in purposes {
             let args = H264EncoderArguments.arguments(for: purpose, constantQuality: false)
             #expect(!args.contains("-q:v"))
-            let bitrate = try? #require(args.firstIndex(of: "-b:v").flatMap { Int(args[$0 + 1]) })
+            let bitrate = args.firstIndex(of: "-b:v").flatMap { Int(args[$0 + 1]) }
             #expect((bitrate ?? 0) >= 2_000_000)
         }
     }

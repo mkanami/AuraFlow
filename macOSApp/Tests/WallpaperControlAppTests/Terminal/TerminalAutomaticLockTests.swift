@@ -3,21 +3,10 @@ import notify
 import Testing
 @testable import AuraTerminalWallpaperAgent
 
-@MainActor private func settleAutomaticLock() async {
-    for _ in 0..<20 { await Task.yield() }
-}
-
-/// Preparers run off the main actor, so a loaded machine can return them
-/// after any fixed number of yields. Waits until the presentation queue has
-/// finished, or until a preparation the test deliberately holds is reached.
 @MainActor private func settleAutomaticLock(_ presentation: TerminalLockScreenPresentation,
-                                            holding: () -> Bool = { false }) async {
-    await settleAutomaticLock()
-    let settled = (try? await terminalEventually(timeout: terminalTestWaitLimit) {
-        holding() || presentation.presentationQueueIsIdle
-    }) ?? false
-    #expect(settled, "The Lock Screen presentation queue did not settle")
-    await settleAutomaticLock()
+                                            holding: () -> Bool = { false },
+                                            sourceLocation: SourceLocation = #_sourceLocation) async {
+    await terminalSettlePresentation(presentation, holding: holding, sourceLocation: sourceLocation)
 }
 
 @Suite(.serialized)

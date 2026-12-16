@@ -8,7 +8,7 @@ let cpuReadableStorage: MTLStorageMode =
 
 /// One queue for every readback. A new queue per read made the Intel
 /// runner's GPU driver report leaked contexts and crash in that report.
-nonisolated(unsafe) private let readbackQueue = MTLCreateSystemDefaultDevice()?.makeCommandQueue()
+private let readbackQueue = MTLCreateSystemDefaultDevice()?.makeCommandQueue()
 
 extension MTLTexture {
     /// getBytes after the GPU's finished writes are made visible to the CPU,

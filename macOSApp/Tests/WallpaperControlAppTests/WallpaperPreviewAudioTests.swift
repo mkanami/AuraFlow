@@ -40,27 +40,29 @@ func previewMusicPlaysEmbeddedAndCompanionTracksAndPausesItsClock(paired: Bool) 
     defer { try? FileManager.default.removeItem(at: root) }
     let source = root.appendingPathComponent("silent.wav")
     try silentMusicClock().write(to: source)
-    var locked: Bool? = false
-    var active = true, saver = false, awake = true
-    var desktopPlaying = true
+    let locked = TestState<Bool?>(false)
+    let active = TestState(true)
+    let saver = TestState(false)
+    let awake = TestState(true)
+    let desktopPlaying = TestState(true)
     let audio = WallpaperPreviewAudioPlayback(systemAllowsPlayback: {
-        WallpaperPreviewAudioPlayback.sessionAllowsPlayback(locked: locked, active: active, saver: saver, displayAwake: awake)
+        WallpaperPreviewAudioPlayback.sessionAllowsPlayback(locked: locked.value, active: active.value, saver: saver.value, displayAwake: awake.value)
     },
-        desktopOwnsAudio: { desktopPlaying }, applicationIsActive: { true }, automaticallyMonitor: false)
+        desktopOwnsAudio: { desktopPlaying.value }, applicationIsActive: { true }, automaticallyMonitor: false)
     defer { audio.stop() }
     audio.setSource(source)
     audio.update(volume: 0.4, visible: true)
     #expect(!audio.playback.isPrepared, "Wait for the installed Desktop music to pause before playing the preview")
-    desktopPlaying = false
+    desktopPlaying.value = false
     audio.refresh()
     try await waitForPreviewMusic { (audio.playback.time ?? 0) > 0.1 }
     // No notification is required: the sampled secure/saver/sleep state wins.
     switch scenario {
-    case "manual-lock": locked = true; active = false
-    case "os-lock", "missing-notification": locked = true
-    case "idle-saver": saver = true
-    case "sleep-wake": awake = false
-    case "unknown-session": locked = nil
+    case "manual-lock": locked.value = true; active.value = false
+    case "os-lock", "missing-notification": locked.value = true
+    case "idle-saver": saver.value = true
+    case "sleep-wake": awake.value = false
+    case "unknown-session": locked.value = nil
     default: Issue.record("Unknown scenario")
     }
     audio.refresh()
@@ -72,11 +74,11 @@ func previewMusicPlaysEmbeddedAndCompanionTracksAndPausesItsClock(paired: Bool) 
     #expect(audio.playback.rate == 0)
     #expect(abs((audio.playback.time ?? 0) - pausedAt) < 0.025)
     if scenario == "sleep-wake" {
-        awake = true; locked = true
+        awake.value = true; locked.value = true
         audio.refresh()
         #expect(audio.playback.rate == 0, "Wake must not unmute a still-locked session")
     }
-    locked = false; active = true; saver = false; awake = true
+    locked.value = false; active.value = true; saver.value = false; awake.value = true
     audio.refresh()
     try await waitForPreviewMusic { (audio.playback.time ?? 0) > pausedAt + 0.1 }
 }
@@ -134,20 +136,20 @@ func previewMusicRequiresAppFocusAndResumesTheSameClock(paired: Bool, missingLos
     defer { try? FileManager.default.removeItem(at: root) }
     let source = try await previewMusicSource(in: root, paired: paired)
     let notifications = NotificationCenter()
-    var active = false
+    let active = TestState(false)
     let audio = WallpaperPreviewAudioPlayback(systemAllowsPlayback: { true },
-        applicationIsActive: { active }, applicationNotifications: notifications)
+        applicationIsActive: { active.value }, applicationNotifications: notifications)
     defer { audio.stop() }
     audio.setSource(source)
     audio.update(volume: 0.4, visible: true)
     #expect(!audio.playback.isPrepared && !audio.isMonitoringSystem,
         "An unfocused visible preview must not start an audio decoder or polling timer")
 
-    active = true
+    active.value = true
     notifications.post(name: NSApplication.didBecomeActiveNotification, object: nil)
     try await waitForPreviewMusic { (audio.playback.time ?? 0) > 0.15 }
     #expect(audio.isMonitoringSystem)
-    active = false
+    active.value = false
     if missingLossNotification {
         try await waitForPreviewMusic { audio.playback.rate == 0 }
     } else {
@@ -163,13 +165,13 @@ func previewMusicRequiresAppFocusAndResumesTheSameClock(paired: Bool, missingLos
     #expect(audio.playback.rate == 0)
     #expect(abs((audio.playback.time ?? 0) - pausedAt) < 0.025)
 
-    active = true
+    active.value = true
     notifications.post(name: NSApplication.didBecomeActiveNotification, object: nil)
     try await waitForPreviewMusic { (audio.playback.time ?? 0) > pausedAt + 0.1 }
     audio.update(volume: 0.7, visible: false)
-    active = false
+    active.value = false
     notifications.post(name: NSApplication.didResignActiveNotification, object: nil)
-    active = true
+    active.value = true
     notifications.post(name: NSApplication.didBecomeActiveNotification, object: nil)
     #expect(audio.playback.rate == 0 && !audio.isMonitoringSystem,
         "Returning to AuraFlow must not unpause a hidden preview")

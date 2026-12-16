@@ -55,12 +55,12 @@ struct WallpaperEffectsPerformanceTests {
         let start = CACurrentMediaTime()
         #expect(source.take(from: layer) == nil)
         try #require(CACurrentMediaTime() - start < 0.15, "A busy Metal drawable pool must never wait on the main thread")
-        let didStart = await Task.detached { started.wait(timeout: .now() + 1) == .success }.value
+        let didStart = await Task.detached { semaphoreSignals(started, within: 1) }.value
         try #require(didStart)
         for _ in 0..<1_000 { source.stop(); #expect(source.take(from: layer) == nil) }
-        #expect(started.wait(timeout: .now()) == .timedOut, "Hide/show must retain only one in-flight drawable request")
+        #expect(!semaphoreSignals(started, within: 0), "Hide/show must retain only one in-flight drawable request")
         release.signal()
-        let didFinish = await Task.detached { finished.wait(timeout: .now() + 1) == .success }.value
+        let didFinish = await Task.detached { semaphoreSignals(finished, within: 1) }.value
         #expect(didFinish)
         source.stop()
     }
@@ -155,4 +155,10 @@ struct WallpaperEffectsPerformanceTests {
             "Source/Metal fallback must appear immediately at the same positions without advancing simulation twice")
         #expect(metal.sublayers?.contains { $0.sublayers?.contains { !$0.isHidden && $0.contents != nil } == true } == true)
     }
+}
+
+/// A semaphore wait blocks its thread, which Swift 6 rejects in async code;
+/// tests call it from a detached task or for an immediate poll.
+private func semaphoreSignals(_ semaphore: DispatchSemaphore, within seconds: TimeInterval) -> Bool {
+    semaphore.wait(timeout: .now() + seconds) == .success
 }

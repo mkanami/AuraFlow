@@ -8,13 +8,17 @@ import Testing
 @testable import AuraTerminalRendering
 @testable import AuraTerminalWallpaperAgent
 
+/// The agent publishes surfaces that other processes look up by ID, as
+/// TerminalMetalView does. The constant is deprecated, so use its key.
+private var globalSurfaceKey: CFString { "IOSurfaceIsGlobal" as CFString }
+
 private func speedSurface(width: Int, height: Int) throws -> IOSurfaceRef {
     let stride = ((width * 4 + 63) / 64) * 64
     return try #require(IOSurfaceCreate([
         kIOSurfaceWidth: width, kIOSurfaceHeight: height,
         kIOSurfaceBytesPerElement: 4, kIOSurfaceBytesPerRow: stride,
         kIOSurfaceAllocSize: stride * height,
-        kIOSurfacePixelFormat: UInt32(0x42475241), kIOSurfaceIsGlobal: true,
+        kIOSurfacePixelFormat: UInt32(0x42475241), globalSurfaceKey: true,
     ] as CFDictionary))
 }
 
@@ -136,7 +140,7 @@ private func speedDescriptor(_ surface: IOSurfaceRef) -> [String: Any] {
     let misaligned = try #require(IOSurfaceCreate([
         kIOSurfaceWidth: 2, kIOSurfaceHeight: 2, kIOSurfaceBytesPerElement: 4,
         kIOSurfaceBytesPerRow: 8, kIOSurfaceAllocSize: 16,
-        kIOSurfacePixelFormat: UInt32(0x42475241), kIOSurfaceIsGlobal: true,
+        kIOSurfacePixelFormat: UInt32(0x42475241), globalSurfaceKey: true,
     ] as CFDictionary))
     #expect(!renderer.updateDescriptor(speedDescriptor(misaligned), expectedAgentPID: getpid()))
     #expect(renderer.updateDescriptor(valid, expectedAgentPID: getpid()))

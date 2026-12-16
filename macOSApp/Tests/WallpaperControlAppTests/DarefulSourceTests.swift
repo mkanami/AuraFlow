@@ -232,7 +232,7 @@ private func darefulPost(id: Int, tags: [Int], title: String) -> DarefulPost {
 
 private final class DarefulDetailURLProtocol: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
-    private static var responseData = Data()
+    nonisolated(unsafe) private static var responseData = Data()
 
     static func configure(html: String) {
         lock.lock()
@@ -274,8 +274,8 @@ private final class DarefulDetailURLProtocol: URLProtocol, @unchecked Sendable {
 
 private final class DarefulMetadataURLProtocol: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
-    private static var _lastRangeHeader: String?
-    private static var _mediaProbeCount = 0
+    nonisolated(unsafe) private static var _lastRangeHeader: String?
+    nonisolated(unsafe) private static var _mediaProbeCount = 0
 
     static var lastRangeHeader: String? {
         lock.lock()

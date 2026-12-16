@@ -113,9 +113,12 @@ private final class SignatureTestClock: @unchecked Sendable {
     let preparer = AerialMediaPreparer(fileManager: .default, usesCanonicalWallpaperStore: false,
         preparedCacheDirectoryURL: root)
     let full = try preparer.fileSignature(at: file)
+    // The child task must use this preparer's cache; the test hands it over.
+    let childPreparer = TestState(preparer)
     let reused = try await AerialFileSignatureValidation.$allowsCachedRead.withValue(true) {
         #expect(AerialFileSignatureValidation.allowsCachedRead)
-        return try await Task { try preparer.fileSignature(at: file) }.value
+        // A child task inherits the task-local scope.
+        return try await Task { try childPreparer.value.fileSignature(at: file) }.value
     }
     #expect(full == reused && full.count == 16)
     #expect(!AerialFileSignatureValidation.allowsCachedRead)
@@ -138,8 +141,11 @@ private final class SignatureTestClock: @unchecked Sendable {
 }
 
 private final class PerformancePreviewPlayer: AVPlayer {
-    var starts = 0
-    var pauses = 0
+    // AVPlayer's own playback overrides are nonisolated, while a subclass's
+    // stored properties inherit the main actor. The tests drive the player
+    // only from the main actor.
+    nonisolated(unsafe) var starts = 0
+    nonisolated(unsafe) var pauses = 0
     override func playImmediately(atRate rate: Float) { starts += 1 }
     override func pause() { pauses += 1 }
 }
@@ -179,9 +185,9 @@ private final class PerformancePreviewPlayer: AVPlayer {
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let selection = WallpaperPreviewSelectionStore(selectionURL: root.appendingPathComponent("selection.json"))
-    var visible = true
+    let visible = TestState(true)
     let preview = TerminalWallpaperPreviewModel(selectionStore: selection,
-        runtimeStore: .init(appSupportURL: root.appendingPathComponent("runtime")), windowIsVisible: { visible })
+        runtimeStore: .init(appSupportURL: root.appendingPathComponent("runtime")), windowIsVisible: { visible.value })
     let pidFile = root.appendingPathComponent("pids")
     var allPIDs: [Int32] = []
     defer { selection.selectVideo() }
@@ -201,12 +207,12 @@ private final class PerformancePreviewPlayer: AVPlayer {
         #expect(pids.count == iteration + 1)
         let pid = try #require(pids.last)
         allPIDs.append(pid)
-        visible = false
+        visible.value = false
         preview.previewVisibilityDidChange()
         let frozen = preview.snapshot
         try await Task.sleep(for: .milliseconds(10))
         #expect(preview.snapshot == frozen)
-        visible = true
+        visible.value = true
         preview.previewVisibilityDidChange()
         #expect(kill(pid, 0) == 0) // Hide/show preserves this exact child.
         selection.selectVideo()
@@ -284,9 +290,9 @@ func performanceHiddenInstallStillValidatesAndKeepsItsSource(live: Bool) async t
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let selection = WallpaperPreviewSelectionStore(selectionURL: root.appendingPathComponent("selection.json"))
-    var visible = false
+    let visible = TestState(false)
     let preview = TerminalWallpaperPreviewModel(selectionStore: selection,
-        runtimeStore: .init(appSupportURL: root.appendingPathComponent("runtime")), windowIsVisible: { visible })
+        runtimeStore: .init(appSupportURL: root.appendingPathComponent("runtime")), windowIsVisible: { visible.value })
     defer { selection.selectVideo() }
     let starts = root.appendingPathComponent("starts")
     let config = TerminalWallpaperConfig(command: .init(executable: "/bin/sh",
@@ -307,7 +313,7 @@ func performanceHiddenInstallStillValidatesAndKeepsItsSource(live: Bool) async t
     let frame = preview.snapshot
     try await Task.sleep(for: .milliseconds(100))
     #expect(preview.snapshot == frame)
-    visible = true
+    visible.value = true
     preview.previewVisibilityDidChange()
     let pids = try String(contentsOf: starts, encoding: .utf8).split(separator: "\n").compactMap { Int32($0) }
     #expect(pids.count == 1)

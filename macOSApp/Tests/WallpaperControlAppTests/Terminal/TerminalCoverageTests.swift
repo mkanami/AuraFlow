@@ -60,7 +60,7 @@ func terminalCoverageTexturePresentationMatchesRasterPolicy(width: Int, height: 
     #expect(grid.columns == 80 && grid.rows == 30)
 }
 
-@Test(arguments: [(Double.nan, Double.infinity), (0, -1), (Double.greatestFiniteMagnitude, 1)])
+@Test(arguments: [(Double.nan, Double.infinity), (0, -1), (Double.greatestFiniteMagnitude, 1)] as [(Double, Double)])
 func terminalResponsiveGridBoundsInvalidAndExtremeViewports(width: Double, height: Double) {
     for render in [TerminalRenderConfiguration(), .init(columns: 153, rows: 48)] {
         let grid = TerminalRenderGeometry.viewportGrid(configuration: render,

@@ -249,10 +249,11 @@ func terminalDeferredUpgradeDiscardsAnInflightStoppedSnapshotWithoutRearmingTwic
         try await Task.sleep(for: .milliseconds(5))
     }
     let initialReconciliations = controller.lockScreenReconciliations
-    let started = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+    let release = DispatchSemaphore(value: 0)
     defer { release.signal() }
     let lock = NSLock()
     var nextStatusIsStale = true
+    var staleStatusStarted = false
     controller.statusProvider = {
         let stale = lock.withLock {
             let stale = nextStatusIsStale
@@ -260,7 +261,7 @@ func terminalDeferredUpgradeDiscardsAnInflightStoppedSnapshotWithoutRearmingTwic
             return stale
         }
         if stale {
-            started.signal()
+            lock.withLock { staleStatusStarted = true }
             _ = release.wait(timeout: .now() + 20)
             var snapshot = running
             snapshot.running = false
@@ -269,7 +270,7 @@ func terminalDeferredUpgradeDiscardsAnInflightStoppedSnapshotWithoutRearmingTwic
         return running
     }
     viewModel.refresh()
-    while started.wait(timeout: .now()) != .success {
+    while !lock.withLock({ staleStatusStarted }) {
         try #require(Date() < deadline)
         try await Task.sleep(for: .milliseconds(5))
     }

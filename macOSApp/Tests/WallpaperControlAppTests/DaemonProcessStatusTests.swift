@@ -31,7 +31,7 @@ private func launchStatusFixtureProcess() throws -> Process {
             &executablePath,
             UInt32(executablePath.count)
         ) > 0,
-           String(cString: executablePath) == "/usr/bin/tail" {
+           stringFromNullTerminated(executablePath) == "/usr/bin/tail" {
             return process
         }
         usleep(10_000)
@@ -240,4 +240,9 @@ private func stopStatusFixtureProcess(_ process: Process) {
     #expect(!observed(nil, "tail").matches(expected))
     #expect(!observed(nil, "").matches(expected))
     #expect(!observed("/usr/bin/tail", "AuraWallpaperAgent").matches(expected), "A readable path must match")
+}
+
+/// `String(cString:)` on an array is deprecated: read up to the terminator.
+private func stringFromNullTerminated(_ buffer: [CChar]) -> String {
+    String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
 }

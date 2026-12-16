@@ -338,11 +338,11 @@ struct WallpaperWakeRecoveryTests {
 
     @Test(arguments: [false, true]) @MainActor
     func displayChangesKeepTheDecodedSurfaceWhileStoppedOrCovered(manualStop: Bool) async throws {
-        var covering = false
+        let covering = TestState(false)
         var displaysAvailable = true
         let fixture = try WallpaperSessionFixture(presentWindow: { _, _ in },
             screensProvider: { displaysAvailable ? NSScreen.screens : [] },
-            fullscreenApplicationIsActive: { covering })
+            fullscreenApplicationIsActive: { covering.value })
         defer { fixture.cleanup() }
         let agent = try await fixture.start(pauseOnFullscreen: true)
         try await requireAdvancingWallpaper(agent)
@@ -354,7 +354,7 @@ struct WallpaperWakeRecoveryTests {
             try fixture.store.saveCommand(.init(action: .pause, config: fixture.store.loadConfig()))
             agent.pollCommand()
         } else {
-            covering = true
+            covering.value = true
             agent.startFullscreenMonitoring()
             let deadline = Date().addingTimeInterval(3)
             while player.rate > 0 {
@@ -410,9 +410,9 @@ struct WallpaperWakeRecoveryTests {
     @Test(arguments: [false, true]) @MainActor
     func missingWakeNotificationCannotLeaveDesktopPermanentlyAsleep(displaySleep: Bool) async throws {
         var now: TimeInterval = 100
-        var asleep: Bool? = false
+        let asleep = TestState<Bool?>(false)
         let fixture = try WallpaperSessionFixture(presentWindow: { _, _ in },
-            displaysAreAsleep: { asleep }, uptime: { now })
+            displaysAreAsleep: { asleep.value }, uptime: { now })
         defer { fixture.cleanup() }
         let agent = try await fixture.start()
         try await requireAdvancingWallpaper(agent)
@@ -423,13 +423,13 @@ struct WallpaperWakeRecoveryTests {
         agent.samplePlaybackHealth()
         #expect(player.rate == 0, "willSleep arrives before the display actually sleeps")
         now += 2
-        asleep = true
+        asleep.value = true
         agent.samplePlaybackHealth()
         #expect(player.rate == 0)
-        asleep = nil
+        asleep.value = nil
         agent.samplePlaybackHealth()
         #expect(player.rate == 0, "A missing display list is not proof of wake")
-        asleep = false
+        asleep.value = false
         agent.samplePlaybackHealth()
         try await requireAdvancingWallpaper(agent)
         #expect(agent.player === player && fixture.store.loadHealth()?.recovery_events == 0)
@@ -439,21 +439,21 @@ struct WallpaperWakeRecoveryTests {
     @Test @MainActor
     func missingSleepAndWakeNotificationsUseActualDisplayStateWithoutChangingTheSelection() async throws {
         var now: TimeInterval = 100
-        var asleep = false
+        let asleep = TestState(false)
         let fixture = try WallpaperSessionFixture(presentWindow: { _, _ in },
-            displaysAreAsleep: { asleep }, uptime: { now })
+            displaysAreAsleep: { asleep.value }, uptime: { now })
         defer { fixture.cleanup() }
         let agent = try await fixture.start()
         try await requireAdvancingWallpaper(agent)
         let player = try #require(agent.player)
         let config = fixture.store.loadConfig()
-        asleep = true
+        asleep.value = true
         agent.samplePlaybackHealth()
         #expect(player.rate == 0 && fixture.store.loadHealth()?.reason == "sleeping")
         now += 30
         agent.samplePlaybackHealth()
         #expect(agent.player === player && fixture.store.loadHealth()?.recovery_events == 0)
-        asleep = false
+        asleep.value = false
         agent.samplePlaybackHealth()
         try await requireAdvancingWallpaper(agent)
         #expect(agent.player === player && fixture.store.loadConfig() == config)
@@ -543,9 +543,9 @@ struct FullscreenResumeRegressionTests {
 
     @Test(arguments: [false, true]) @MainActor
     func videoResumesPromptlyWhenTheCoveringWindowLeaves(spaceChanged: Bool) async throws {
-        var coveringWindow = true
+        let coveringWindow = TestState(true)
         let fixture = try WallpaperSessionFixture(presentWindow: { _, _ in },
-            fullscreenApplicationIsActive: { coveringWindow })
+            fullscreenApplicationIsActive: { coveringWindow.value })
         defer { fixture.cleanup() }
         let agent = try await fixture.start(pauseOnFullscreen: true)
         let player = try #require(agent.player)
@@ -560,7 +560,7 @@ struct FullscreenResumeRegressionTests {
             agent.activeSpaceDidChange()
             #expect(player.rate == 0, "A Space change must keep playback paused while the Desktop remains covered")
         }
-        coveringWindow = false
+        coveringWindow.value = false
         if spaceChanged { agent.activeSpaceDidChange() }
         let resumeDeadline = Date().addingTimeInterval(0.75)
         while player.rate == 0 {

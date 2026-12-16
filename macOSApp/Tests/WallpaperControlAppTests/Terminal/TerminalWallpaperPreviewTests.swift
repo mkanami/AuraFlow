@@ -127,6 +127,11 @@ func matchingTerminalSelectionReusesOnlyTheCurrentAgentsSharedSurface() {
         descriptor: matchingDescriptor,
         surfaceAvailable: false
     ))
+    #expect(!TerminalWallpaperPreviewRuntimePolicy.canReuseActiveFrames(
+        selectedConfiguration: config,
+        runtimeStatus: status,
+        descriptor: staleDescriptor
+    ), "A surface published by a previous agent must not be reused")
     let differentSelection = TerminalWallpaperConfig(
         command: TerminalCommandConfiguration(catalogItemID: "lavat", executable: "/opt/homebrew/bin/lavat")
     )

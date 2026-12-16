@@ -116,16 +116,16 @@ struct CatalogPreviewImageLoaderTests {
         let loader = CatalogPreviewImageLoader(session: session)
         loader.load(url: source, referer: nil)
         try await eventually { loader.image != nil }
-        weak var bitmap = loader.image
+        let bitmap = WeakReference(loader.image)
         loader.cancel()
         #expect(loader.image == nil, "Retained lazy-card state must not retain decoded images")
-        #expect(bitmap != nil, "The shared cache still makes reverse scrolling instant")
+        #expect(bitmap.object != nil, "The shared cache still makes reverse scrolling instant")
         loader.load(url: source, referer: nil)
-        #expect(loader.image === bitmap)
+        #expect(loader.image === bitmap.object)
         #expect(PreviewImageURLProtocol.startedCount == 1)
         loader.cancel()
         CatalogPreviewImageLoader.clearCache()
-        try await eventually { bitmap == nil }
+        try await eventually { bitmap.object == nil }
     }
 
     @Test func cancellingCompletedImageCannotRepublishItAfterDisappearance() async throws {
@@ -246,10 +246,10 @@ struct CatalogPreviewImageLoaderTests {
 
 private final class PreviewImageURLProtocol: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
-    private static var body = Data()
-    private static var started = 0
-    private static var stopped = 0
-    private static var paths: [String] = []
+    nonisolated(unsafe) private static var body = Data()
+    nonisolated(unsafe) private static var started = 0
+    nonisolated(unsafe) private static var stopped = 0
+    nonisolated(unsafe) private static var paths: [String] = []
 
     static var startedCount: Int {
         lock.lock(); defer { lock.unlock() }; return started

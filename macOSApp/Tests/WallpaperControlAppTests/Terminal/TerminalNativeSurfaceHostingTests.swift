@@ -32,10 +32,6 @@ private final class RecordingTerminalNativeDriver: TerminalLockScreenNativeDrivi
     }
 }
 
-@MainActor private func settleTerminalNativePresentation() async {
-    for _ in 0..<20 { await Task.yield() }
-}
-
 @Suite(.serialized)
 struct TerminalNativeSurfaceHostingTests {
     @Test(arguments: [false, true], [false, true]) @MainActor
@@ -83,24 +79,24 @@ struct TerminalNativeSurfaceHostingTests {
             routeCoordinator: ScreenSaverRouteRecovery(storeURL: index, journalURL: journal, saverURL: saver))
         defer { presentation.stop() }
         presentation.start()
-        await settleTerminalNativePresentation()
+        await terminalSettlePresentation(presentation)
         #expect(starts == 0)
         let warmLayer = driver.layers.last
         let warmLayerCount = driver.layers.count
         if automatic {
             saverRunning = true
             presentation.handleScreenSaverNotification(true)
-            await settleTerminalNativePresentation()
+            await terminalSettlePresentation(presentation)
             #expect(try desktop().isEqual(user))
         }
         locked = true
         presentation.handleLockNotification(true)
-        await settleTerminalNativePresentation()
+        await terminalSettlePresentation(presentation)
         #expect(starts == (automatic ? 0 : 1))
         #expect(driver.layers.count == warmLayerCount && driver.layers.last === warmLayer,
             "The live Idle display must be reused at lock; retiring its host delays loginwindow's first source choice")
         presentation.handleScreenSaverNotification(true)
-        await settleTerminalNativePresentation()
+        await terminalSettlePresentation(presentation)
         #expect(try desktop().isEqual(aura), "A saver-start notification must not withdraw the locked Desktop source")
         let layers = driver.layers.count
         let liveLayer = driver.layers.last
@@ -109,7 +105,7 @@ struct TerminalNativeSurfaceHostingTests {
             try PropertyListSerialization.data(fromPropertyList: original, format: .binary, options: 0).write(to: index)
             now += 1
             presentation.pollSession()
-            await settleTerminalNativePresentation()
+            await terminalSettlePresentation(presentation)
             #expect(try desktop().isEqual(aura))
             #expect(driver.layers.count == layers && liveLayer?.superlayer != nil,
                 "Repairing native routes must retain the actual live display layer")
@@ -117,7 +113,7 @@ struct TerminalNativeSurfaceHostingTests {
         #expect(try desktop().isEqual(aura))
         #expect(starts == (automatic ? 0 : 1), "Retaining the source must not restart the saver")
         presentation.recoverAfterSystemChange()
-        await settleTerminalNativePresentation()
+        await terminalSettlePresentation(presentation)
         #expect(driver.layers.count == layers + 1 && liveLayer?.superlayer == nil,
             "A real wake still rebuilds the native display, unlike temporary Desktop route promotion")
         #expect(starts == (automatic ? 0 : 1))
@@ -125,16 +121,16 @@ struct TerminalNativeSurfaceHostingTests {
         saverRunning = false
         presentation.handleLockNotification(false)
         presentation.handleScreenSaverNotification(false)
-        await settleTerminalNativePresentation()
+        await terminalSettlePresentation(presentation)
         #expect(try desktop().isEqual(user))
         if automatic {
             saverRunning = true
             presentation.handleScreenSaverNotification(true)
-            await settleTerminalNativePresentation()
+            await terminalSettlePresentation(presentation)
         }
         locked = true
         presentation.handleLockNotification(true)
-        await settleTerminalNativePresentation()
+        await terminalSettlePresentation(presentation)
         #expect(starts == (automatic ? 0 : 2))
         presentation.stop()
         #expect(try desktop().isEqual(user))
@@ -154,17 +150,17 @@ struct TerminalNativeSurfaceHostingTests {
             try JSONSerialization.data(withJSONObject: ["show_on_lock_screen": true, "autostart": loginEnabled])
                 .write(to: root.appendingPathComponent("config.json"))
             presentation.start()
-            await settleTerminalNativePresentation()
+            await terminalSettlePresentation(presentation)
             let startsBeforeLock = starts
             if automatic {
                 saverRunning = true
                 presentation.handleScreenSaverNotification(true)
-                await settleTerminalNativePresentation()
+                await terminalSettlePresentation(presentation)
             }
             locked = true
             if cycle == 1 { presentation.recoverAfterSystemChange() }
             else { presentation.pollSession() }
-            await settleTerminalNativePresentation()
+            await terminalSettlePresentation(presentation)
             #expect(starts == startsBeforeLock + (automatic ? 0 : 1))
             #expect(driver.layers.last?.superlayer != nil)
             presentation.stop()
@@ -190,14 +186,14 @@ struct TerminalNativeSurfaceHostingTests {
             }, routeRecovery: { false }, nativeDriver: driver, displaysProvider: { screens }, orderNativeWindow: { windows.append($0) })
         defer { presentation.stop() }
         presentation.start()
-        await settleTerminalNativePresentation()
+        await terminalSettlePresentation(presentation)
         #expect(driver.layers.count == screens.count)
         #expect(driver.layers.allSatisfy { $0.superlayer != nil })
         #expect(windows.map(\.frame) == screens.map(\.frame))
         #expect(windows.allSatisfy { !$0.isVisible && $0.alphaValue == 0 && $0.ignoresMouseEvents && !$0.isOpaque })
         locked = true
         presentation.handleLockNotification(true)
-        await settleTerminalNativePresentation()
+        await terminalSettlePresentation(presentation)
         #expect(starts == 1)
         presentation.stop()
         #expect(driver.layers.allSatisfy { $0.superlayer == nil })
@@ -214,21 +210,21 @@ struct TerminalNativeSurfaceHostingTests {
             routeRecovery: { false }, nativeDriver: driver, displaysProvider: { screens }, orderNativeWindow: { _ in })
         defer { presentation.stop() }
         presentation.start()
-        await settleTerminalNativePresentation()
+        await terminalSettlePresentation(presentation)
         let original = driver.layers[0]
         driver.holdNextPresentation = true
         presentation.recoverAfterSystemChange()
-        await settleTerminalNativePresentation()
+        await terminalSettlePresentation(presentation, holding: { driver.held != nil })
         #expect(driver.held != nil && driver.layers.count == 2)
         #expect(original.superlayer != nil)
         driver.failNextPresentation = true
         driver.held?.resume()
-        await settleTerminalNativePresentation()
+        await terminalSettlePresentation(presentation)
         #expect(original.superlayer != nil)
         #expect(driver.layers[1].superlayer == nil)
         now += 5
         presentation.pollSession()
-        await settleTerminalNativePresentation()
+        await terminalSettlePresentation(presentation)
         #expect(driver.layers.count == 3)
         #expect(original.superlayer == nil)
         #expect(driver.layers[2].superlayer != nil)
@@ -246,16 +242,16 @@ struct TerminalNativeSurfaceHostingTests {
             nativeDriver: driver, displaysProvider: { screens }, orderNativeWindow: { _ in })
         defer { presentation.stop() }
         presentation.start()
-        await settleTerminalNativePresentation()
+        await terminalSettlePresentation(presentation)
         driver.holdNextPresentation = true
         locked = true
         presentation.handleLockNotification(true)
-        await settleTerminalNativePresentation()
+        await terminalSettlePresentation(presentation, holding: { driver.held != nil })
         #expect(driver.held != nil)
         if stop { presentation.stop() }
         else { locked = false; presentation.handleLockNotification(false) }
         driver.held?.resume()
-        await settleTerminalNativePresentation()
+        await terminalSettlePresentation(presentation)
         #expect(starts == 0)
         if stop { #expect(driver.layers.allSatisfy { $0.superlayer == nil }) }
         else { #expect(driver.layers.allSatisfy { $0.superlayer != nil }) }
@@ -266,25 +262,25 @@ struct TerminalNativeSurfaceHostingTests {
         _ = NSApplication.shared
         let driver = RecordingTerminalNativeDriver()
         var now: TimeInterval = 100
-        var screens: [TerminalLockScreenDisplay] = []
+        let screens = TestState<[TerminalLockScreenDisplay]>([])
         var locked = false
         var starts = 0
         let presentation = TerminalLockScreenPresentation(sessionIsLocked: { locked }, uptime: { now },
             startScreenSaver: { starts += 1; return 0 }, routeRecovery: { false }, nativeDriver: driver,
-            displaysProvider: { screens }, orderNativeWindow: { _ in })
+            displaysProvider: { screens.value }, orderNativeWindow: { _ in })
         defer { presentation.stop() }
         presentation.start()
-        await settleTerminalNativePresentation()
+        await terminalSettlePresentation(presentation)
         #expect(driver.layers.isEmpty && starts == 0)
-        screens = [TerminalLockScreenDisplay(id: 300, frame: NSRect(x: 0, y: -1080, width: 1920, height: 1080))]
+        screens.value = [TerminalLockScreenDisplay(id: 300, frame: NSRect(x: 0, y: -1080, width: 1920, height: 1080))]
         now += 5
         presentation.pollSession()
-        await settleTerminalNativePresentation()
+        await terminalSettlePresentation(presentation)
         #expect(driver.layers.count == 1 && driver.layers[0].superlayer != nil)
         #expect(starts == 0)
         locked = true
         presentation.pollSession()
-        await settleTerminalNativePresentation()
+        await terminalSettlePresentation(presentation)
         #expect(starts == 1)
     }
 }

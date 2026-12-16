@@ -100,24 +100,24 @@ struct LockScreenPresentationQueueTests {
         try await fixture.waitUntil { fixture.requests.last?.id == first }
         fixture.succeed(first)
         try await fixture.waitUntil { fixture.applied.last == first }
-        weak var retained = queue.surface
-        #expect(retained != nil)
+        let retained = WeakReference(queue.surface)
+        #expect(retained.object != nil)
 
         let failed = queue.request(locked: true, reloadRoute: true)
         try await fixture.waitUntil { fixture.requests.last?.id == failed }
-        #expect(queue.surface === retained)
+        #expect(queue.surface === retained.object)
         fixture.fail()
         try await fixture.waitUntil { fixture.errors == 1 }
-        #expect(queue.surface === retained)
+        #expect(queue.surface === retained.object)
         #expect(fixture.errors == 1)
 
         let replacement = queue.request(locked: true, reloadRoute: true)
         try await fixture.waitUntil { fixture.requests.last?.id == replacement }
-        #expect(queue.surface === retained)
+        #expect(queue.surface === retained.object)
         fixture.succeed(replacement)
         try await fixture.waitUntil { fixture.applied.last == replacement }
         #expect(queue.surface?.id == replacement)
-        #expect(retained == nil)
+        #expect(retained.object == nil)
     }
 
     @Test @MainActor func serializesUncancellableIdleCallBeforeLatestLockAndCoalescesWakeEvents() async throws {

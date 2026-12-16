@@ -212,7 +212,7 @@ import Testing
 
 private final class MotionBGSPreviewURLProtocol: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
-    private static var responseData = Data()
+    nonisolated(unsafe) private static var responseData = Data()
 
     static func configure(html: String) {
         lock.lock()
@@ -250,8 +250,8 @@ private final class MotionBGSPreviewURLProtocol: URLProtocol, @unchecked Sendabl
 
 private final class MotionBGSSearchURLProtocol: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
-    private static var responseData = Data()
-    private static var query: String?
+    nonisolated(unsafe) private static var responseData = Data()
+    nonisolated(unsafe) private static var query: String?
 
     static var requestedQuery: String? {
         lock.lock()

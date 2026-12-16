@@ -80,9 +80,9 @@ private func audioProbeDataWithSparsePayloadGap(_ original: Data) throws -> Data
 
 private final class AudioHeaderProtocol: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
-    private static var data = Data()
-    private static var mode = "range"
-    private static var recorded: [String] = []
+    nonisolated(unsafe) private static var data = Data()
+    nonisolated(unsafe) private static var mode = "range"
+    nonisolated(unsafe) private static var recorded: [String] = []
     static var ranges: [String] { lock.lock(); defer { lock.unlock() }; return recorded }
     static func configure(_ value: Data, mode: String) {
         lock.lock(); defer { lock.unlock() }; data = value; self.mode = mode; recorded = []

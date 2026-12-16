@@ -807,10 +807,10 @@ private func resolvedTestMedia(for wallpaper: CatalogWallpaper) -> CatalogResolv
 
 private final class CatalogPreviewURLProtocol: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
-    private static var responseStatusCode = 206
-    private static var responseData = Data(repeating: 7, count: 4_096)
-    private static var fullRequests = 0
-    private static var ranges: [String] = []
+    nonisolated(unsafe) private static var responseStatusCode = 206
+    nonisolated(unsafe) private static var responseData = Data(repeating: 7, count: 4_096)
+    nonisolated(unsafe) private static var fullRequests = 0
+    nonisolated(unsafe) private static var ranges: [String] = []
 
     static var fullRequestCount: Int {
         lock.lock()

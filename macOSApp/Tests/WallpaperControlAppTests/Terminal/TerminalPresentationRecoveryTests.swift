@@ -19,7 +19,7 @@ private final class PresentationRecoveryFixture {
             sessionIsLocked: { [unowned self] in locked },
             uptime: { [unowned self] in now },
             startScreenSaver: { [unowned self] in starts += 1; return startResult },
-            presentationPreparer: { [unowned self] locked, reload in
+            presentationPreparer: { @MainActor [unowned self] locked, reload in
                 preparations.append((locked, reload))
                 if failures > 0 {
                     failures -= 1
@@ -31,9 +31,8 @@ private final class PresentationRecoveryFixture {
         return presentation
     }()
 
-    func settle() async {
-        // All injected operations are immediate, but preparation runs in a Task.
-        for _ in 0..<10 { await Task.yield() }
+    func settle(sourceLocation: SourceLocation = #_sourceLocation) async {
+        await terminalSettlePresentation(presentation, sourceLocation: sourceLocation)
     }
 }
 
@@ -160,18 +159,24 @@ struct TerminalPresentationRecoveryTests {
         var locked = false
         var starts = 0
         var continuation: CheckedContinuation<Void, Error>?
+        var heldPreparations = 0
         let presentation = TerminalLockScreenPresentation(
             sessionIsLocked: { locked }, startScreenSaver: { starts += 1; return 0 },
             presentationPreparer: { _, reload in
-                if reload { try await withCheckedThrowingContinuation { continuation = $0 } }
+                if reload {
+                    try await withCheckedThrowingContinuation {
+                        continuation = $0
+                        heldPreparations += 1
+                    }
+                }
             }
         )
         defer { presentation.stop() }
         presentation.start()
-        for _ in 0..<10 { await Task.yield() }
+        await terminalSettlePresentation(presentation)
         locked = true
         presentation.recoverAfterSystemChange()
-        for _ in 0..<10 { await Task.yield() }
+        await terminalSettlePresentation(presentation, holding: { continuation != nil })
         #expect(continuation != nil)
         if stop { presentation.stop() }
         else {
@@ -179,7 +184,10 @@ struct TerminalPresentationRecoveryTests {
             presentation.handleLockNotification(false)
         }
         continuation?.resume()
-        for _ in 0..<10 { await Task.yield() }
+        // After unlock the route is still unprepared, so the unlocked request
+        // reloads it and is held like the first one; a stopped presentation
+        // has nothing left to prepare.
+        await terminalSettlePresentation(presentation, holding: { heldPreparations > 1 })
         #expect(starts == 0)
     }
 
@@ -335,18 +343,18 @@ struct TerminalPresentationRecoveryTests {
             })
         defer { presentation.stop() }
         presentation.start()
-        for _ in 0..<20 { await Task.yield() }
+        await terminalSettlePresentation(presentation)
         if locked {
             sessionLocked = true
             presentation.handleLockNotification(true)
-            for _ in 0..<20 { await Task.yield() }
+            await terminalSettlePresentation(presentation)
         }
         let previousStarts = starts
         let previousPreparations = preparations.count
         drifted = true
         now += 1
         presentation.pollSession()
-        for _ in 0..<20 { await Task.yield() }
+        await terminalSettlePresentation(presentation)
         #expect(repairs == 1)
         #expect(preparations.last?.0 == locked)
         #expect(preparations.count == previousPreparations + (locked ? 0 : 1))
@@ -423,7 +431,7 @@ func terminalLockStartsAuraOnlyAfterItsLockedPresentationIsReady() async throws 
         })
     defer { presentation.stop() }
     presentation.start()
-    for _ in 0..<10 { await Task.yield() }
+    await terminalSettlePresentation(presentation)
     locked = true
     presentation.handleLockNotification(true)
     try await terminalEventually(pollNanoseconds: 1_000_000) { held != nil }

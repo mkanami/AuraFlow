@@ -51,8 +51,10 @@ func desktopMusicPolicyRetainsSilenceForEveryHiddenDesktopState(state: String) {
 @Test @MainActor func desktopMusicCompositionContainsAudioWithoutASecondVideoDecoder() async throws {
     let source = try #require(Bundle.module.url(forResource: "wallpaper-with-audio", withExtension: "mp4"))
     let composition = try #require(try await WallpaperAudioPlayback.audioComposition(for: source))
-    #expect(try await composition.loadTracks(withMediaType: .audio).count == 1)
-    #expect(try await composition.loadTracks(withMediaType: .video).isEmpty)
+    // A composition is built in memory, so its tracks are read synchronously
+    // on the main actor that owns it.
+    #expect(composition.tracks(withMediaType: .audio).count == 1)
+    #expect(composition.tracks(withMediaType: .video).isEmpty)
     let silentVideo = try #require(Bundle.module.url(forResource: "wallpaper-without-audio", withExtension: "mp4"))
     #expect(try await WallpaperAudioPlayback.audioComposition(for: silentVideo) == nil)
 }
@@ -130,11 +132,11 @@ func desktopMusicLoginWarningRespectsAppliedEngineWithoutChangingPreferences(run
     let config = ControlConfig(video_path: url.path, playback_speed: 1, volume: 0.5, autostart: false,
         pause_on_fullscreen: false, show_on_lock_screen: false)
     try store.saveConfig(config)
-    var windowCount = 1
+    let windowCount = TestState(1)
     var locked = false
     let agent = WallpaperAgentDelegate(store: store, lockScreenPlatform: UnsupportedAdapter(),
         presentWindow: { _, _ in }, observesSystemEvents: false, sessionIsLocked: { locked },
-        applicationWindows: { .init(count: windowCount, fullscreen: false) })
+        applicationWindows: { .init(count: windowCount.value, fullscreen: false) })
     defer { agent.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification)) }
     agent.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
     func refresh(_ action: WallpaperRuntimeCommandAction = .updateVolume) throws {
@@ -147,11 +149,11 @@ func desktopMusicLoginWarningRespectsAppliedEngineWithoutChangingPreferences(run
     }
     try refresh()
     #expect(health()?.audio_prepared == false)
-    windowCount = 0
+    windowCount.value = 0
     try refresh()
     try await waitForMusic { (health()?.audio_time ?? 0) > 0.15 }
     #expect(agent.player?.volume == 0 && agent.player?.isMuted == true)
-    windowCount = 1
+    windowCount.value = 1
     try refresh()
     try await Task.sleep(for: .milliseconds(80))
     let pausedAt = try #require(health()?.audio_time)
@@ -163,7 +165,7 @@ func desktopMusicLoginWarningRespectsAppliedEngineWithoutChangingPreferences(run
     try refresh(.reload)
     #expect(agent.player !== video)
     #expect(abs((health()?.audio_time ?? 0) - pausedAt) < 0.025)
-    windowCount = 0
+    windowCount.value = 0
     try refresh()
     try await waitForMusic { (health()?.audio_time ?? 0) > pausedAt + 0.15 }
     for callback in ["screensWillSleep", "systemWillSleep"] {

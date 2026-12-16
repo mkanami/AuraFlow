@@ -331,7 +331,7 @@ private func launchReadyTestAgent(
             UInt32(executablePath.count)
         )
         if pathLength > 0,
-           URL(fileURLWithPath: String(cString: executablePath))
+           URL(fileURLWithPath: stringFromNullTerminated(executablePath))
                 .resolvingSymlinksInPath().path
                 == executableURL.resolvingSymlinksInPath().path {
             return agent
@@ -680,13 +680,13 @@ func runtimeNativeBridgeCancellationKeepsSecureRoute(reason: String) throws {
             UInt32(executablePath.count)
         )
         if pathLength > 0,
-           String(cString: executablePath) == shellURL.path {
+           stringFromNullTerminated(executablePath) == shellURL.path {
             break
         }
         usleep(20_000)
     }
     #expect(pathLength > 0)
-    #expect(String(cString: executablePath) == shellURL.path)
+    #expect(stringFromNullTerminated(executablePath) == shellURL.path)
     try fixture.store.savePID(agent.processIdentifier)
     try FileManager.default.removeItem(at: fixture.store.daemonIdentityURL)
 
@@ -861,8 +861,9 @@ func runtimeNativeBridgeCancellationKeepsSecureRoute(reason: String) throws {
         helperURL: fixture.helperURL,
         lockScreenSaverInstaller: installer
     )
+    let videoURL = fixture.videoURL
     let startTask = Task.detached {
-        try await controller.start(videoURL: fixture.videoURL, speed: 1.0)
+        try await controller.start(videoURL: videoURL, speed: 1.0)
     }
     defer { installGate.release() }
 
@@ -1532,13 +1533,14 @@ private func removeKeepsTheWallpaperUntilTheSystemOneIsDrawn(
     installer.requiresSessionPromotion = route == .nativeIsolated
     let events = OSAllocatedUnfairLock<[String]>(initialState: [])
     installer.onUninstall = { events.withLock { $0.append("restore") } }
+    let storeAccess = RuntimeStoreAccess(store)
     let controller = try NativeWallpaperController(
         store: store, helperURL: fixture.helperURL, lockScreenSaverInstaller: installer,
         nativeBridgeCapabilitiesOverride: usesNativeBridge ? .init(availability: .available) : nil,
         systemWallpaperHandoff: {
             events.withLock { $0.append("capture") }
             return {
-                let alive = store.processIsAlive(pid: store.loadPID())
+                let alive = storeAccess.agentIsAlive
                 events.withLock { $0.append(alive ? "drawn-while-covered" : "drawn-while-exposed") }
             }
         }
@@ -1582,12 +1584,13 @@ func failedRemoveKeepsTheVisibleWallpaperRunning(usesNativeBridge: Bool) async t
     defer { fixture.cleanup() }
     let store = fixture.store
     let coveredDuringWait = OSAllocatedUnfairLock<[Bool]>(initialState: [])
+    let storeAccess = RuntimeStoreAccess(store)
     let controller = try NativeWallpaperController(
         store: store, helperURL: fixture.helperURL,
         lockScreenSaverInstaller: RecordingLockScreenSaverInstaller(),
         systemWallpaperHandoff: {
             {
-                let alive = store.processIsAlive(pid: store.loadPID())
+                let alive = storeAccess.agentIsAlive
                 coveredDuringWait.withLock { $0.append(alive) }
             }
         }
@@ -3145,6 +3148,15 @@ func lockScreenReadinessFailuresNameTheCauseAndTheNextStep(reason: String, cause
     #expect(restores == 0)
 }
 
+/// Lets a background callback read and write the runtime files of a test
+/// store. The store's own state is immutable after init; every call goes to
+/// files and launchctl, which the agent also uses across processes.
+private struct RuntimeStoreAccess: @unchecked Sendable {
+    let store: WallpaperRuntimeStore
+    init(_ store: WallpaperRuntimeStore) { self.store = store }
+    var agentIsAlive: Bool { store.processIsAlive(pid: store.loadPID()) }
+}
+
 // AuraFlow 1.3.6 (19) from a GitHub download: the first Start after
 // installing failed with "The wallpaper agent stopped before Lock Screen was
 // ready". launchd had started the agent, but Gatekeeper's first-launch scan
@@ -3160,7 +3172,9 @@ private final class DelayedLoginAgent: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard !launched else { return }
         launched = true
+        let storeAccess = RuntimeStoreAccess(store)
         DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
+            let store = storeAccess.store
             if let exitReason {
                 try? store.saveHealth(DaemonHealth(reason: exitReason, updated_at: Date().timeIntervalSince1970))
                 return
@@ -3242,4 +3256,9 @@ private func delayedLoginAgentStore(root: URL, agent: DelayedLoginAgent, helper:
         #expect(error.localizedDescription.contains("runtime-identity-persistence-failed"))
     }
     #expect(Date().timeIntervalSince(started) < 10)
+}
+
+/// `String(cString:)` on an array is deprecated: read up to the terminator.
+private func stringFromNullTerminated(_ buffer: [CChar]) -> String {
+    String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
 }

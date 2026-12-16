@@ -317,8 +317,8 @@ private enum FixtureError: Error {
 
 private final class MoeWallsRedirectURLProtocol: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
-    private static var paths: [String] = []
-    private static var accepts: [String] = []
+    nonisolated(unsafe) private static var paths: [String] = []
+    nonisolated(unsafe) private static var accepts: [String] = []
 
     static var requestedPaths: [String] {
         lock.lock()
@@ -377,8 +377,8 @@ private final class MoeWallsRedirectURLProtocol: URLProtocol, @unchecked Sendabl
 
 private final class MoeWallsPaginationURLProtocol: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
-    private static var pageBodies: [Int: Data] = [:]
-    private static var pages: [Int] = []
+    nonisolated(unsafe) private static var pageBodies: [Int: Data] = [:]
+    nonisolated(unsafe) private static var pages: [Int] = []
 
     static var requestedPages: [Int] {
         lock.lock()

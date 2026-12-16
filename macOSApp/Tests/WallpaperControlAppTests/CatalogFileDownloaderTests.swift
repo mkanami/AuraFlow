@@ -120,7 +120,7 @@ private func scriptedDownload(
     return try await CatalogFileDownloader.download(
         request: request,
         session: session,
-        progress: progress.map { recorder in { recorder.append($0) } }
+        progress: progress.map { recorder -> CatalogDownloadProgress.Handler in { recorder.append($0) } }
     )
 }
 

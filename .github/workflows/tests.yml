@@ -423,6 +423,15 @@ jobs:
             echo "Skipping strict native bridge build: macOS 26 and both private frameworks are required."
           fi
 
+      - name: Build tests with Swift 6 strict concurrency
+        working-directory: macOSApp
+        shell: bash
+        run: |
+          swift build --build-tests \
+            -Xswiftc -swift-version -Xswiftc 6 \
+            -Xswiftc -strict-concurrency=complete \
+            -Xswiftc -warnings-as-errors
+
 
   native-bridge-smoke:
     runs-on: macos-26

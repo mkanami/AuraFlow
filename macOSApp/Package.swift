@@ -107,7 +107,10 @@ var targets: [Target] = [
         path: "Tests/WallpaperControlAppTests",
         resources: [
             .process("Fixtures")
-        ]
+        ],
+        // The Terminal agent imports the private Wallpaper module; tests that
+        // import the agent need the same module search path.
+        swiftSettings: canBuildNativeBridge ? [.unsafeFlags(["-I", privateWallpaperModulesDirectory])] : []
     ),
 ]
 

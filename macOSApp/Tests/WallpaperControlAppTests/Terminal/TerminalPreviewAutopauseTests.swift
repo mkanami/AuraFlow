@@ -53,9 +53,9 @@ struct TerminalPreviewAutopauseTests {
             previewActivityUptime: { leaseClock.now })
         agent.applicationDidFinishLaunching(.init(name: NSApplication.didFinishLaunchingNotification))
         let selection = WallpaperPreviewSelectionStore(selectionURL: root.appendingPathComponent("selection.json"))
-        var visible = true
+        let visible = TestState(true)
         let preview = TerminalWallpaperPreviewModel(selectionStore: selection, runtimeStore: store,
-            windowIsVisible: { visible })
+            windowIsVisible: { visible.value })
         defer {
             selection.selectVideo()
             preview.previewVisibilityDidChange()
@@ -80,7 +80,7 @@ struct TerminalPreviewAutopauseTests {
         #expect(try String(contentsOf: root.appendingPathComponent("starts"), encoding: .utf8) == "x",
             "A shared preview must not start a second copy of the command")
 
-        visible = false
+        visible.value = false
         preview.previewVisibilityDidChange()
         try await awaitPreviewActivity { previewChildIsStopped(child) }
         let unrelated = TerminalPreviewActivityMessage(agentPID: Int(Int32.max), clientPID: Int(getpid()), isVisible: true)
@@ -89,7 +89,7 @@ struct TerminalPreviewAutopauseTests {
             userInfo: unrelated.userInfo, deliverImmediately: true)
         try await Task.sleep(for: .milliseconds(250))
         #expect(previewChildIsStopped(child), "A preview belonging to a different runtime cannot resume this producer")
-        visible = true
+        visible.value = true
         preview.previewVisibilityDidChange()
         try await awaitPreviewActivity { !previewChildIsStopped(child) }
         #expect(agent.fullscreenPausePolicy.isPaused, "Showing the preview must not unpause the Desktop")
@@ -162,16 +162,16 @@ struct TerminalPreviewAutopauseTests {
             agentPID: Int(getpid())))
         let selection = WallpaperPreviewSelectionStore(selectionURL: root.appendingPathComponent("selection.json"))
         selection.selectTerminal(config)
-        var visible = true
+        let visible = TestState(true)
         var messages: [TerminalPreviewActivityMessage] = []
         let preview = TerminalWallpaperPreviewModel(selectionStore: selection, runtimeStore: store,
-            windowIsVisible: { visible }, publishPreviewActivity: { messages.append($0) })
+            windowIsVisible: { visible.value }, publishPreviewActivity: { messages.append($0) })
         #expect(messages.map(\.isVisible) == [true])
         preview.previewVisibilityDidChange()
         #expect(messages.count == 1, "Frame/visibility refreshes must not flood IPC")
-        visible = false
+        visible.value = false
         preview.previewVisibilityDidChange()
-        visible = true
+        visible.value = true
         preview.previewVisibilityDidChange()
         selection.selectVideo()
         preview.previewVisibilityDidChange()

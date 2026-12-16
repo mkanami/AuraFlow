@@ -1222,13 +1222,14 @@ private func writeAerialTestVideo(to url: URL) async throws {
         try testImageWallpaperStoreData(url: url, timestamp: Date())
     }
     let failures = ConcurrentFailureCounter()
+    let storeURL = fixture.storeURL, spacesURL = fixture.spacesURL, videosURL = fixture.videosURL
 
     DispatchQueue.concurrentPerform(iterations: 40) { index in
         let transaction = WallpaperStoreTransaction(
             fileManager: .default,
-            wallpaperStoreURL: fixture.storeURL,
-            spacesPreferencesURL: fixture.spacesURL,
-            aerialVideosURL: fixture.videosURL,
+            wallpaperStoreURL: storeURL,
+            spacesPreferencesURL: spacesURL,
+            aerialVideosURL: videosURL,
             latestUserWallpaperStoreURL: journalURL
         )
         do {

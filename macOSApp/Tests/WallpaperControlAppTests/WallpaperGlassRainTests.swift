@@ -755,7 +755,7 @@ struct WallpaperGlassRainTests {
         let command = try #require(queue.makeCommandBuffer())
         try renderer.encode(command: command,target: target,source: .init(image: CIImage(cgImage: image),gravity: .resizeAspectFill,revision: 999,label: "artifact"),
             settings: s,size: size,contentFrame: rect,instances: simulation.instances,airRain: rain.airRainInstances)
-        command.commit(); await command.completed()
+        commitAndWait(command)
         let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil,pixelsWide: 1920,pixelsHigh: 1080,bitsPerSample: 8,samplesPerPixel: 4,hasAlpha: true,isPlanar: false,colorSpaceName: .deviceRGB,bytesPerRow: 1920*4,bitsPerPixel: 32))
         var bytes = [UInt8](repeating: 0,count: 1920*1080*4)
         target.readBytes(&bytes,bytesPerRow: 1920*4,from: MTLRegionMake2D(0,0,1920,1080),mipmapLevel: 0)
@@ -769,7 +769,7 @@ struct WallpaperGlassRainTests {
             try renderer.encode(command: measured,target: target,
                 source: .init(image: CIImage(cgImage: image),gravity: .resizeAspectFill,revision: UInt64(1000+i),label: "benchmark"),
                 settings: s,size: size,contentFrame: rect,instances: simulation.instances,airRain: rain.airRainInstances)
-            measured.commit(); await measured.completed()
+            commitAndWait(measured)
             try #require(measured.status == .completed)
             gpuTimes.append((measured.gpuEndTime-measured.gpuStartTime)*1000)
         }
@@ -824,7 +824,7 @@ struct WallpaperGlassRainTests {
             try renderer.encode(command: command,target: target,
                 source: .init(image: CIImage(cgImage: image),gravity: .resizeAspectFill,revision: 10_000,label: "animation"),
                 settings: settings,size: size,contentFrame: rect,instances: instances,airRain: closeup ? [] : rain.airRainInstances)
-            command.commit(); await command.completed(); try #require(command.status == .completed)
+            commitAndWait(command); try #require(command.status == .completed)
             target.readBytes(&pixels,bytesPerRow: width*4,from: MTLRegionMake2D(0,0,width,height),mipmapLevel: 0)
             let provider=try #require(CGDataProvider(data: Data(pixels) as CFData))
             let overlay=try #require(CGImage(width: width,height: height,bitsPerComponent: 8,bitsPerPixel: 32,bytesPerRow: width*4,
@@ -850,4 +850,12 @@ struct WallpaperGlassRainTests {
         input.markAsFinished(); await writer.finishWriting(); try #require(writer.status == .completed)
     }
 
+}
+
+/// Metal's async `completed()` sends the non-Sendable command buffer to
+/// another isolation domain, and the tests read it afterwards; a synchronous
+/// wait keeps it on the test's thread.
+private func commitAndWait(_ command: any MTLCommandBuffer) {
+    command.commit()
+    command.waitUntilCompleted()
 }

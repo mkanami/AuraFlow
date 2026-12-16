@@ -85,7 +85,7 @@ struct TerminalLockScreenProgramTests {
             while !condition() {
                 let expired = Date() >= deadline
                 try #require(!expired, "Waiting at line \(line), Lock Screen colors: \(String(describing: lockFrameColors()))")
-                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                terminalPumpMainRunLoop()
                 try await Task.sleep(for: .milliseconds(10))
             }
         }
@@ -171,7 +171,7 @@ struct TerminalLockScreenProgramTests {
             while !condition() {
                 let expired = Date() >= deadline
                 try #require(!expired, "Waiting at line \(line), Lock Screen colors: \(String(describing: lockFrameColors()))")
-                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                terminalPumpMainRunLoop()
                 try await Task.sleep(for: .milliseconds(10))
             }
         }
@@ -197,7 +197,7 @@ struct TerminalLockScreenProgramTests {
         var login = withProgram.normalized()
         login.behavior.launchAtLogin = true
         try send(login)
-        for _ in 0..<80 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        for _ in 0..<80 { terminalPumpMainRunLoop() }
         #expect(try String(contentsOf: root.appendingPathComponent("lock-starts"), encoding: .utf8) == "x")
 
         try send(desktop)
