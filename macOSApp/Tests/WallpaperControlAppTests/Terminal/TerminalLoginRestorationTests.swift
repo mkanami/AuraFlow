@@ -57,7 +57,7 @@ struct TerminalLoginRestorationTests {
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let executable = root.appendingPathComponent("AuraTerminalWallpaperAgent")
-        try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: executable.path)
+        try RunningHelperFixture.installSleepExecutable(at: executable)
         let store = TerminalWallpaperRuntimeStore(appSupportURL: root.appendingPathComponent("terminal-wallpaper"),
             launchAgentURL: root.appendingPathComponent("unused.plist"))
         let process = Process()

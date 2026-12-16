@@ -217,7 +217,7 @@ func sessionRecoveryDefersWhileLockedOrUnknown(locked: Bool?) throws {
 func recoveryKeepsALiveTerminalAfterItsExecutableWasReplaced(autostart: Bool) throws {
     let f = try SessionRecoveryFixture()
     let executable = f.root.appendingPathComponent("AuraTerminalWallpaperAgent")
-    try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: executable.path)
+    try RunningHelperFixture.installSleepExecutable(at: executable)
     let process = Process()
     process.executableURL = executable
     process.arguments = ["60"]
