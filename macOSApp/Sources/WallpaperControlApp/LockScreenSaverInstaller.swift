@@ -159,6 +159,11 @@ struct ScreenSaverSelectionCoordinator {
         preferences.selectedModule?.pointsTo(destinationURL) == true
     }
 
+    /// This route changed the user's selection and keeps what to restore.
+    var holdsBackup: Bool {
+        fileManager.fileExists(atPath: backupURL.path)
+    }
+
     func activate() throws {
         let previousModule = preferences.selectedModule
         let previousIdleTime = preferences.idleTime
@@ -566,6 +571,16 @@ final class LockScreenSaverInstaller: LockScreenSaverInstalling {
     func uninstall() throws {
         operationLock.lock()
         defer { operationLock.unlock() }
+        // A Terminal or Web route that took the Lock Screen from the video
+        // selected AuraFlow itself and keeps the user's saver in its own
+        // backup. It restores that saver when it stops, and its animation
+        // still needs the saver bundle until then.
+        if selectionCoordinator.isSelected, !selectionCoordinator.holdsBackup,
+           terminalSelectionCoordinator.holdsBackup || webSelectionCoordinator.holdsBackup {
+            lockScreenSaverInstallerLogger.notice(
+                "Video removal left the screen saver to the Terminal or Web route that selected it")
+            return
+        }
         try selectionCoordinator.restoreIfNeeded()
         guard fileManager.fileExists(atPath: destinationURL.path) else { return }
         // This is AuraFlow's own installed copy. Removing it directly avoids

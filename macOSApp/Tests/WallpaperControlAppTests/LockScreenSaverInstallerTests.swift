@@ -426,3 +426,64 @@ func terminalAndWebLockScreenChangesPutBackTheUsersDesktop(failing: Bool) throws
     try installer.restoreAfterWeb()
     #expect((try? Data(contentsOf: systemStore)) == before)
 }
+
+/// A Desktop video beside a Terminal animation on the Lock Screen: the
+/// Terminal route selected AuraFlow and holds the user's saver. Removing both
+/// stops them together, in either order; the video removal must not fail for
+/// lack of its own backup, and the user's saver comes back.
+@Test(arguments: [false, true])
+func removingAVideoBesideATerminalLockScreenLeavesTheSaverToTheTerminal(terminalStopsFirst: Bool) throws {
+    let fixture = try ScreenSaverSelectionFixture()
+    defer { fixture.cleanup() }
+    let template = fixture.root.appendingPathComponent("Template.saver", isDirectory: true)
+    try FileManager.default.createDirectory(at: template, withIntermediateDirectories: true)
+    let installer = LockScreenSaverInstaller(
+        fileManager: .default,
+        templateURL: template,
+        destinationURL: fixture.destinationURL,
+        preferences: fixture.preferences,
+        preferenceBackupURL: fixture.root.appendingPathComponent("video-backup.json"),
+        terminalPreferenceBackupURL: fixture.root.appendingPathComponent("terminal-backup.json"),
+        terminalWallpaperStore: NoopTerminalWallpaperStore(),
+        signatureVerifier: { _ in }
+    )
+    try installer.activateForTerminal()
+    #expect(fixture.preferences.selectedModule?.pointsTo(fixture.destinationURL) == true)
+
+    if terminalStopsFirst {
+        try installer.restoreAfterTerminal()
+        try installer.uninstall()
+    } else {
+        try installer.uninstall()
+        #expect(fixture.preferences.selectedModule?.pointsTo(fixture.destinationURL) == true,
+                "The Terminal route still plays and restores the saver itself")
+        #expect(installer.isInstalled, "The Terminal animation still needs the saver bundle")
+        try installer.restoreAfterTerminal()
+    }
+    #expect(fixture.preferences.selectedModule == fixture.previousModule)
+    #expect(fixture.preferences.idleTime == 0)
+}
+
+/// With no route holding a backup, a selected AuraFlow saver still cannot be
+/// replaced by a guess.
+@Test func removingAVideoWithNoSaverBackupAnywhereStillReportsIt() throws {
+    let fixture = try ScreenSaverSelectionFixture()
+    defer { fixture.cleanup() }
+    let template = fixture.root.appendingPathComponent("Template.saver", isDirectory: true)
+    try FileManager.default.createDirectory(at: template, withIntermediateDirectories: true)
+    let installer = LockScreenSaverInstaller(
+        fileManager: .default,
+        templateURL: template,
+        destinationURL: fixture.destinationURL,
+        preferences: fixture.preferences,
+        preferenceBackupURL: fixture.root.appendingPathComponent("video-backup.json"),
+        terminalPreferenceBackupURL: fixture.root.appendingPathComponent("terminal-backup.json"),
+        terminalWallpaperStore: NoopTerminalWallpaperStore(),
+        signatureVerifier: { _ in }
+    )
+    try installer.activateForTerminal()
+    try FileManager.default.removeItem(at: fixture.root.appendingPathComponent("terminal-backup.json"))
+    let selected = fixture.preferences.selectedModule
+    #expect(throws: LockScreenSaverInstallerError.self) { try installer.uninstall() }
+    #expect(fixture.preferences.selectedModule == selected)
+}

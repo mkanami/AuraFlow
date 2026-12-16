@@ -956,6 +956,45 @@ func aTerminalAnimationGoesToTheLockScreenBesideADesktopVideo() async throws {
     #expect(!terminal.status.running && video.clearCallCount == 1)
 }
 
+/// × on the Desktop beside a Terminal animation on the Lock Screen gives the
+/// Desktop back and keeps the animation there. A failed video removal shows
+/// its own cause at once, instead of a timeout after 45 seconds.
+@Test(arguments: [false, true]) @MainActor
+func removingADesktopVideoKeepsTheTerminalOnTheLockScreen(videoRemovalFails: Bool) async throws {
+    let (model, video, terminal, controller, selection, videoURL, cleanup) =
+        try crossKindFixture("clear-desktop-video-\(videoRemovalFails)")
+    defer { cleanup() }
+    video.statusShowOnLockScreen = true
+    model.showOnLockScreenEnabled = true
+    model.selectLocalVideoForPreview(videoURL)
+    model.performMainPrimaryAction()
+    try await settleCrossKind(model, terminal) { model.isRunning }
+    selection.selectTerminal(.init(command: .init(executable: "/usr/bin/printf", arguments: ["lock animation"])))
+    model.place(.lockScreen)
+    try await settleCrossKind(model, terminal) { terminal.status.running }
+    #expect(model.desktopWallpaperKind == .video && model.lockScreenOnlyKind == .terminal)
+    #expect(model.canClear(.desktop))
+
+    if videoRemovalFails {
+        video.clearError = LockScreenSaverInstallerError.userSelectionUnavailable
+    }
+    let started = Date()
+    model.clear(.desktop)
+    try await settleCrossKind(model, terminal) { !model.isReplacingWallpaper }
+    #expect(Date().timeIntervalSince(started) < 20, "The result comes without waiting for the 45 s limit")
+
+    if videoRemovalFails {
+        let alert = try #require(model.alertMessage)
+        #expect(alert.contains("screen saver selection"), "The alert names the actual cause: \(alert)")
+        #expect(!alert.contains("stopped waiting"))
+    } else {
+        #expect(model.alertMessage == nil)
+        #expect(model.currentArrangement.desktop == nil)
+        #expect(model.lockScreenOnlyKind == .terminal && terminal.status.running)
+        #expect(controller.currentStatus.config.behavior.lockScreenOnly)
+    }
+}
+
 @Test @MainActor
 func aPausedTerminalAnimationCanBeResumedOrKeptWhileAVideoIsInThePreview() async throws {
     let (model, video, terminal, controller, selection, videoURL, cleanup) = try crossKindFixture("keep-terminal")

@@ -542,8 +542,16 @@ extension AppViewModel {
     }
 
     private func removeEverything() async throws {
+        let removesVideo = hasInstalledWallpaperSessionForControls
         clearWallpaper()
-        try await waitUntil("the playing wallpaper to stop") { self.installedWallpaperKind == nil }
+        // A failed video removal reports its own cause; waiting would only
+        // end in a timeout that hides it.
+        try await waitUntil("the playing wallpaper to stop") {
+            self.installedWallpaperKind == nil || removesVideo && self.lifecycleState == .failed
+        }
+        if installedWallpaperKind != nil {
+            throw PlacementError.unsupported(alertMessage ?? "The playing wallpaper did not stop.")
+        }
     }
 
     /// Stops the runtime of one place's wallpaper while the other place's

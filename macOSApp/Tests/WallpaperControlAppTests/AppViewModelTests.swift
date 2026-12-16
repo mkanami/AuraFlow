@@ -2612,6 +2612,8 @@ final class MockNativeWallpaperController: WallpaperControlling, @unchecked Send
     var lastConfiguredVideoURL: URL?
     var startCallCount = 0
     var clearCallCount = 0
+    /// Remove fails with this, leaving the video as it plays.
+    var clearError: (any Error)?
     var resumeCallCount = 0
     var stopCallCount = 0
     var resumeError: Error?
@@ -2688,6 +2690,7 @@ final class MockNativeWallpaperController: WallpaperControlling, @unchecked Send
 
     func clearWallpaper() async throws -> ControlStatus {
         clearCallCount += 1
+        if let clearError { throw clearError }
         statusRunning = false
         statusPaused = false
         configuredVideoURL = nil
