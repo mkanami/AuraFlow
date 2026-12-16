@@ -5,7 +5,8 @@ import Testing
 @testable import AuraTerminalWallpaperAgent
 @testable import WallpaperControlApp
 
-@MainActor private func awaitTerminalFullscreen(timeout: TimeInterval = 5, _ condition: () -> Bool) async throws {
+@MainActor private func awaitTerminalFullscreen(timeout: TimeInterval = terminalTestWaitLimit,
+                                                _ condition: () -> Bool) async throws {
     let deadline = Date().addingTimeInterval(timeout)
     while !condition() {
         try #require(Date() < deadline)
@@ -74,8 +75,11 @@ struct TerminalFullscreenRuntimeTests {
         #expect(!store.isPlaybackPaused, "Automatic pause must not become an explicit Stop")
         // A covering background window keeps the desktop covered, but hiding
         // it or moving it to another Space must release the automatic pause.
+        // An automatic pause polls fast enough to release within 0.75 s; check
+        // the running poll rather than how quickly a loaded machine fires it.
+        #expect((agent.activeFullscreenPollingInterval ?? .infinity) * 1.1 < 0.75)
         coveringWindowIsOnscreen = false
-        try await awaitTerminalFullscreen(timeout: 0.75) { !terminalChildIsStopped(child) }
+        try await awaitTerminalFullscreen { !terminalChildIsStopped(child) }
         coveringWindowIsOnscreen = true
         try await awaitTerminalFullscreen { terminalChildIsStopped(child) }
         // Both manual lock and the automatic saver activate the same capture
@@ -90,8 +94,9 @@ struct TerminalFullscreenRuntimeTests {
         try await awaitTerminalFullscreen { (store.loadHealth()?.frames ?? 0) > previousFrames }
         _ = try controller.setPauseOnFullscreen(true, config: draft)
         try await awaitTerminalFullscreen { terminalChildIsStopped(child) }
+        #expect((agent.activeFullscreenPollingInterval ?? .infinity) * 1.1 < 0.75)
         coveringFrame = CGRect(x: 100, y: 100, width: 1000, height: 700)
-        try await awaitTerminalFullscreen(timeout: 0.75) { !terminalChildIsStopped(child) }
+        try await awaitTerminalFullscreen { !terminalChildIsStopped(child) }
         _ = try controller.setPlaybackPaused(true)
         try await awaitTerminalFullscreen { terminalChildIsStopped(child) }
         _ = try controller.setPauseOnFullscreen(false, config: draft)

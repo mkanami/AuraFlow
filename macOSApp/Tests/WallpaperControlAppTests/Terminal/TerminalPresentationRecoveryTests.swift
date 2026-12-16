@@ -290,7 +290,7 @@ struct TerminalPresentationRecoveryTests {
         }
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
         let window = try #require(NSApp.windows.first { $0 is TerminalWallpaperWindow && !previousWindows.contains(ObjectIdentifier($0)) })
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(terminalTestWaitLimit)
         while store.loadHealth()?.childRunning != false || store.loadSharedFrameDescriptor() == nil {
             try #require(Date() < deadline)
             pumpPresentationRecoveryAppKit()
@@ -305,7 +305,7 @@ struct TerminalPresentationRecoveryTests {
             #expect(!window.isVisible)
             let previousPresentations = presentedWindows.count
             NSWorkspace.shared.notificationCenter.post(name: name, object: nil)
-            pumpPresentationRecoveryAppKit()
+            try await terminalEventuallyPumpingAppKit { presentedWindows.count > previousPresentations }
             #expect(presentedWindows.count == previousPresentations + 1)
             #expect(presentedWindows.last == ObjectIdentifier(window))
             #expect(!window.isVisible, "Tests intercept ordering instead of covering the active Desktop")
@@ -374,8 +374,11 @@ struct TerminalPresentationRecoveryTests {
             try? FileManager.default.removeItem(at: root)
         }
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
-        let deadline = Date().addingTimeInterval(5)
-        while store.loadSharedFrameDescriptor() == nil || store.loadLockScreenHeartbeat() == nil {
+        // The heartbeat can precede the PNG: a shared GPU descriptor keeps the
+        // live source usable while its optional PNG is still being encoded.
+        let deadline = Date().addingTimeInterval(terminalTestWaitLimit)
+        while store.loadSharedFrameDescriptor() == nil || store.loadLockScreenHeartbeat() == nil
+                || !FileManager.default.fileExists(atPath: store.lockScreenFrameURL.path) {
             try #require(Date() < deadline)
             pumpPresentationRecoveryAppKit()
             try await Task.sleep(for: .milliseconds(10))
@@ -393,7 +396,7 @@ struct TerminalPresentationRecoveryTests {
         // No new GPU callback has run yet. The old cross-process source must
         // still be published and retained, including for a completed command.
         #expect(store.loadSharedFrameDescriptor() == surface)
-        let replacementDeadline = Date().addingTimeInterval(5)
+        let replacementDeadline = Date().addingTimeInterval(terminalTestWaitLimit)
         while store.loadSharedFrameDescriptor() == surface {
             try #require(Date() < replacementDeadline)
             pumpPresentationRecoveryAppKit()
@@ -410,7 +413,7 @@ struct TerminalPresentationRecoveryTests {
 }
 
 @Test @MainActor
-func terminalLockStartsAuraOnlyAfterItsLockedPresentationIsReady() async {
+func terminalLockStartsAuraOnlyAfterItsLockedPresentationIsReady() async throws {
     var locked = false
     var starts = 0
     var held: CheckedContinuation<Void, Never>?
@@ -423,11 +426,10 @@ func terminalLockStartsAuraOnlyAfterItsLockedPresentationIsReady() async {
     for _ in 0..<10 { await Task.yield() }
     locked = true
     presentation.handleLockNotification(true)
-    for _ in 0..<10 { await Task.yield() }
+    try await terminalEventually(pollNanoseconds: 1_000_000) { held != nil }
     #expect(held != nil)
     #expect(starts == 0, "Starting the saver against Idle can display the system wallpaper instead of Aura")
     held?.resume()
-    let deadline = Date().addingTimeInterval(3)
-    while starts == 0 && Date() < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+    try await terminalEventually(pollNanoseconds: 5_000_000) { starts > 0 }
     #expect(starts == 1)
 }

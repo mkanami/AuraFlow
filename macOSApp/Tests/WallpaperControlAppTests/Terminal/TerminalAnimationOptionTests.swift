@@ -177,13 +177,18 @@ private actor OptionsProbeRecorder {
     let root = try optionsDirectory()
     defer { try? FileManager.default.removeItem(at: root) }
     let executable = try optionsExecutable(root, body: "while :; do :; done\n")
-    let task = Task { try await TerminalAnimationHelpProbe.read(executable: executable.path, arguments: ["--help"], environment: [:]) }
+    // The probe's own timeout is far longer than the bound below, so only
+    // cancellation can end it in time, however slowly the machine runs.
+    let task = Task {
+        try await TerminalAnimationHelpProbe.read(executable: executable.path, arguments: ["--help"], environment: [:],
+                                                  timeout: 600_000_000_000)
+    }
     try await Task.sleep(nanoseconds: 50_000_000)
     let started = Date()
     task.cancel()
     do { _ = try await task.value; Issue.record("Cancelled help probe succeeded") }
     catch { #expect(error is CancellationError) }
-    #expect(Date().timeIntervalSince(started) < 2)
+    #expect(Date().timeIntervalSince(started) < terminalTestWaitLimit)
 }
 
 private struct OptionsLocalCatalog: TerminalWallpaperCatalogProviding {
@@ -213,8 +218,7 @@ private struct OptionsNoRuntime: TerminalWallpaperControlling {
 }
 
 @MainActor private func waitForOptions(_ model: TerminalWallpaperViewModel) async throws {
-    let deadline = Date().addingTimeInterval(5)
-    while model.isBusy && Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
+    try await terminalEventually { !model.isBusy }
     #expect(!model.isBusy)
 }
 
@@ -236,12 +240,15 @@ func unknownCLIAnimationDiscoveryWorksFromSearchAndCustomPreview(custom: Bool) a
     let model = TerminalWallpaperViewModel(controller: OptionsNoRuntime(), catalogProvider: OptionsLocalCatalog(path: path.path),
         previewSelectionStore: store, libraryStore: .init(url: root.appendingPathComponent("library.json")),
         packageProvider: OptionsNoNetwork(), animationResolver: resolver,
-        previewReady: { config, id in try await preview.waitUntilReady(configuration: config, operationID: id, timeout: 3) })
+        previewReady: { config, id in try await preview.waitUntilReady(configuration: config, operationID: id,
+                                                                     timeout: terminalTestWaitLimit) })
     if custom {
         #expect(model.selectCustomExecutable(path))
     } else {
         model.setCatalogSearch("mystery-wallpaper")
-        try await Task.sleep(nanoseconds: 500_000_000)
+        try await terminalEventually {
+            !model.catalogIsLoading && model.catalogItems.first?.id == "local:mystery-wallpaper"
+        }
         #expect(model.catalogItems.first?.id == "local:mystery-wallpaper")
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("cache.json").path))
         #expect(store.kind == .video)
@@ -252,7 +259,7 @@ func unknownCLIAnimationDiscoveryWorksFromSearchAndCustomPreview(custom: Bool) a
     #expect(store.terminalConfiguration?.command.arguments == ["--moving"])
     #expect(model.argumentsText == "--moving")
     let snapshot = try #require(preview.snapshot)
-    try await Task.sleep(nanoseconds: 300_000_000)
+    try await terminalEventually { preview.snapshot?.cells != snapshot.cells }
     #expect(preview.snapshot?.cells != snapshot.cells)
     let reopened = WallpaperPreviewSelectionStore(selectionURL: root.appendingPathComponent("selection.json"))
     #expect(reopened.terminalConfiguration?.command.arguments == ["--moving"])

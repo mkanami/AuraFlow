@@ -130,7 +130,7 @@ func terminalScaleApplyRetainsLivePIDAndCompletedStaticSource(animated: Bool) as
     }
     delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
     func pumpUntil(_ condition: () -> Bool) async {
-        let deadline = Date().addingTimeInterval(4)
+        let deadline = Date().addingTimeInterval(terminalTestWaitLimit)
         repeat {
             while let event = NSApp.nextEvent(matching: .any, until: Date(), inMode: .default, dequeue: true) { NSApp.sendEvent(event) }
             NSApp.updateWindows()
@@ -138,7 +138,11 @@ func terminalScaleApplyRetainsLivePIDAndCompletedStaticSource(animated: Bool) as
             try? await Task.sleep(nanoseconds: 20_000_000)
         } while Date() < deadline
     }
-    await pumpUntil { store.loadSharedFrameDescriptor() != nil && store.loadHealth()?.childRunning == animated && store.loadLockScreenHeartbeat() != nil }
+    // The heartbeat can precede the PNG while its encode is still running.
+    await pumpUntil {
+        store.loadSharedFrameDescriptor() != nil && store.loadHealth()?.childRunning == animated
+            && store.loadLockScreenHeartbeat() != nil && FileManager.default.fileExists(atPath: store.lockScreenFrameURL.path)
+    }
     let initial = try #require(store.loadSharedFrameDescriptor())
     let health = try #require(store.loadHealth())
     let png = try Data(contentsOf: store.lockScreenFrameURL)

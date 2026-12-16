@@ -43,7 +43,7 @@ struct TerminalLoginLockIndependenceTests {
         for _ in 0..<4 {
             now += 1
             publisher.publishDesktopSeed(pixels, width: 2, height: 2)
-            let deadline = Date().addingTimeInterval(3)
+            let deadline = Date().addingTimeInterval(terminalTestWaitLimit)
             while publisher.isWritingFrame {
                 try #require(Date() < deadline)
                 try await Task.sleep(for: .milliseconds(10))
@@ -80,7 +80,11 @@ struct TerminalLoginLockIndependenceTests {
         try app.saveConfig(shared)
         try controller.setShowOnLockScreen(false)
         #expect(store.loadCommand()?.action == .update && store.loadCommand()?.config == nil)
-        try await Task.sleep(for: .milliseconds(650))
+        // The agent polls commands every 0.5 s; a loaded machine may be later.
+        try await terminalEventually {
+            store.loadLockScreenHeartbeat() == nil && !FileManager.default.fileExists(atPath: store.lockScreenFrameURL.path)
+                && coordinator.restorations == 1
+        }
         #expect(store.loadLockScreenHeartbeat() == nil)
         #expect(!FileManager.default.fileExists(atPath: store.lockScreenFrameURL.path))
         #expect(coordinator.restorations == 1)
@@ -88,7 +92,7 @@ struct TerminalLoginLockIndependenceTests {
         try app.saveConfig(shared)
         try controller.setShowOnLockScreen(true)
         #expect(store.loadCommand()?.action == .update && store.loadCommand()?.config == nil)
-        try await Task.sleep(for: .milliseconds(650))
+        try await terminalEventually { publisher.needsDesktopSeed && coordinator.activations == 1 }
         #expect(publisher.needsDesktopSeed && coordinator.activations == 1)
         #expect(store.loadHealth()?.childPID == child && store.loadHealth()?.childRunning == true)
         // Once its live GPU source is ready, rapid OFF/ON must not need new

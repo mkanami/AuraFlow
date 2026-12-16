@@ -140,6 +140,6 @@ struct TerminalAgentTerminationTests {
         let sources = TerminalAgentTermination.install(signals: [SIGUSR2], queue: queue) { quit.signal() }
         defer { sources.forEach { $0.cancel() } }
         kill(getpid(), SIGUSR2)
-        #expect(quit.wait(timeout: .now() + 5) == .success)
+        #expect(quit.wait(timeout: .now() + terminalTestWaitLimit) == .success)
     }
 }

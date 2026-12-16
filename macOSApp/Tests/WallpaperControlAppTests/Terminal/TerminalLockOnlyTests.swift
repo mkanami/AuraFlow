@@ -55,7 +55,7 @@ struct TerminalLockOnlyTests {
         agent.applicationDidFinishLaunching(.init(name: NSApplication.didFinishLaunchingNotification))
         presentation.start()
         func until(_ condition: () -> Bool) async throws {
-            let deadline = Date().addingTimeInterval(5)
+            let deadline = Date().addingTimeInterval(terminalTestWaitLimit)
             while !condition() {
                 try #require(Date() < deadline)
                 pumpLockOnlyAppKit()

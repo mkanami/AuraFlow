@@ -33,7 +33,7 @@ func terminalRendererReenablesLockScreenWithoutRestartingCommand(animated: Bool)
     }
     delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
     func pumpUntil(_ condition: () -> Bool) async {
-        let deadline = Date().addingTimeInterval(4)
+        let deadline = Date().addingTimeInterval(terminalTestWaitLimit)
         repeat {
             while let event = NSApp.nextEvent(matching: .any, until: Date(), inMode: .default, dequeue: true) {
                 NSApp.sendEvent(event)

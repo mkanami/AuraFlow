@@ -234,6 +234,9 @@ final class TerminalWallpaperPreviewModel: ObservableObject {
     private var observationLifetime: TerminalPreviewObservationLifetime?
     private var rateUpdateTask: Task<Void, Never>?
     private var previewRateUpdateTask: Task<Void, Never>?
+    /// How long a committed speed must stay unchanged before it is applied.
+    /// Injected so tests decide when the window ends instead of racing it.
+    private let speedSettleDelay: @Sendable () async -> Void
     private var speedRestartInFlight = false
     private let rateUpdateQueue = DispatchQueue(label: "com.andrijvergeles.auraflow.preview-speed", qos: .userInitiated)
     @Published private(set) var previewGeneration: UInt64 = 0
@@ -254,9 +257,13 @@ final class TerminalWallpaperPreviewModel: ObservableObject {
             DistributedNotificationCenter.default().postNotificationName(
                 TerminalWallpaperRuntimeNotifications.previewActivityDidChange,
                 object: nil, userInfo: message.userInfo, deliverImmediately: true)
+        },
+        speedSettleDelay: @escaping @Sendable () async -> Void = {
+            try? await Task.sleep(nanoseconds: 300_000_000)
         }
     ) {
         self.selectionStore = selectionStore
+        self.speedSettleDelay = speedSettleDelay
         self.runtimeStore = runtimeStore
         self.windowIsVisible = windowIsVisible
         self.publishPreviewActivity = publishPreviewActivity
@@ -404,8 +411,9 @@ final class TerminalWallpaperPreviewModel: ObservableObject {
 
     private func scheduleSpeedUpdate(_ selected: TerminalWallpaperConfig, forPreview: Bool = false, action: @escaping @MainActor () async -> Void) {
         if forPreview { previewRateUpdateTask?.cancel() } else { rateUpdateTask?.cancel() }
+        let delay = speedSettleDelay
         let task = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 300_000_000)
+            await delay()
             guard !Task.isCancelled, let self,
                   forPreview || self.selectionStore.pendingOperationID == nil,
                   !self.selectionStore.isAdjustingTerminalSpeed,
@@ -508,7 +516,11 @@ final class TerminalWallpaperPreviewModel: ObservableObject {
     var previewProcessIsRunning: Bool { previewSession?.isRunning == true }
     var previewProcessExitCode: Int32? { previewSession?.exitCode }
 
-    func waitUntilReady(configuration: TerminalWallpaperConfig, operationID: UUID, timeout: TimeInterval = 10) async throws {
+    /// `exitGrace` is how long a visible, still-running program has to report
+    /// a failing exit before it counts as ready. Tests of failing one-shot
+    /// commands lengthen it so a loaded machine cannot report the exit late.
+    func waitUntilReady(configuration: TerminalWallpaperConfig, operationID: UUID, timeout: TimeInterval = 10,
+                        exitGrace: TimeInterval = 0.15) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         var firstVisibleFrame: Date?
         reconcile()
@@ -531,7 +543,7 @@ final class TerminalWallpaperPreviewModel: ObservableObject {
                 if firstVisibleFrame == nil { firstVisibleFrame = Date() }
                 // Give a one-shot command time to report its true exit code;
                 // a quick error with printed diagnostics is not a good preview.
-                if Date().timeIntervalSince(firstVisibleFrame!) >= 0.15 { return }
+                if Date().timeIntervalSince(firstVisibleFrame!) >= exitGrace { return }
             }
             if sharedFrame != nil, frameSequence > 0, runtimeStore.status().health?.running == true { return }
             try await Task.sleep(nanoseconds: 20_000_000)

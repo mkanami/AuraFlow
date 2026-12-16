@@ -35,7 +35,7 @@ func wallpaperCardFailureShowsFriendlyMessageKeepsSearchAndRollsBack(cancel: Boo
             throw TerminalWallpaperControllerError.unavailable("No wallpaper output")
         })
     model.setCatalogSearch("htop")
-    let deadline = Date().addingTimeInterval(3)
+    let deadline = Date().addingTimeInterval(terminalTestWaitLimit)
     while model.catalogIsLoading && Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
     model.use(try #require(model.catalogItems.first))
     while model.isBusy && Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
@@ -58,7 +58,7 @@ func wallpaperCardFailureShowsFriendlyMessageKeepsSearchAndRollsBack(cancel: Boo
         resolveExecutable: { _ in nil }, libraryStore: library, packageProvider: CompatibilityOfflinePackages())
     model.prepareCatalogIfNeeded()
     model.setCatalogSearch("uname")
-    try await Task.sleep(nanoseconds: 400_000_000)
+    try await terminalEventually { !model.catalogIsLoading }
     #expect(model.catalogItems.isEmpty)
     #expect(model.libraryPresets.contains { $0.id == old.id })
     #expect(try await library.load() == [old.id])
@@ -122,7 +122,7 @@ func wallpaperSearchIncludesGeneralCLIs(_ name: String) {
     let operation = UUID()
     store.beginTemporaryTerminal(config, operationID: operation)
     defer { store.selectVideo() }
-    try await preview.waitUntilReady(configuration: config, operationID: operation, timeout: 10)
+    try await preview.waitUntilReady(configuration: config, operationID: operation, timeout: terminalTestWaitLimit)
     try store.commitTemporaryTerminal(operationID: operation)
     let first = try #require(preview.snapshot)
     #expect(first.hasVisibleContent)
@@ -181,9 +181,12 @@ private struct GeneralCLIErrorCatalog: TerminalWallpaperCatalogProviding {
     let model = TerminalWallpaperViewModel(controller: ProgramTestController(), catalogProvider: GeneralCLIErrorCatalog(path: executable.path),
         previewSelectionStore: store, libraryStore: library, packageProvider: CompatibilityOfflinePackages(),
         animationResolver: CompatibilityDefaultLaunch(),
-        previewReady: { config, id in try await preview.waitUntilReady(configuration: config, operationID: id, timeout: 2) })
+        // The CLI prints usage and exits 1. Its exit must be seen however late
+        // a loaded machine reports it, so it can never pass as a preview.
+        previewReady: { config, id in try await preview.waitUntilReady(configuration: config, operationID: id,
+            timeout: terminalTestWaitLimit, exitGrace: terminalTestWaitLimit) })
     model.setCatalogSearch("input-cli")
-    let deadline = Date().addingTimeInterval(5)
+    let deadline = Date().addingTimeInterval(terminalTestWaitLimit)
     while model.catalogIsLoading && Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
     let card = try #require(model.catalogItems.first)
     #expect(card.id == "local:input-cli")

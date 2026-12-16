@@ -24,7 +24,10 @@ struct TerminalLoginRestorationTests {
             managesLockScreenPresentation: false, screensProvider: { [] })
         agent.applicationDidFinishLaunching(.init(name: NSApplication.didFinishLaunchingNotification))
         defer { agent.applicationWillTerminate(.init(name: NSApplication.willTerminateNotification)) }
+        // Let several command polls pass, then wait for a health sample that
+        // shows the restored command drawing, however late it is published.
         try await Task.sleep(for: .milliseconds(2300))
+        try await terminalEventually { store.loadHealth().map { $0.childRunning && $0.frames > 2 } ?? false }
         let health = try #require(store.loadHealth())
         #expect(health.childRunning && health.frames > 2)
         #expect(health.screens == 0)

@@ -42,10 +42,7 @@ struct TerminalPreviewWindowResizeTests {
             let previousCount = deliveredFrames
             parser.feed(Data("\u{1B}[\(index % 2 == 0 ? 41 : 44)m\u{1B}[2J".utf8))
             renderer.update(snapshot: parser.grid.snapshot(), configuration: render)
-            let deadline = Date().addingTimeInterval(2)
-            while deliveredFrames == previousCount && Date() < deadline {
-                try await Task.sleep(nanoseconds: 5_000_000)
-            }
+            try await terminalEventually(pollNanoseconds: 5_000_000) { deliveredFrames > previousCount }
             #expect(deliveredFrames > previousCount)
         }
         #expect(drawableIDs.count >= 24)
@@ -86,12 +83,10 @@ struct TerminalPreviewWindowResizeTests {
             parser.feed(Data("\u{1B}[\(ansi)m\u{1B}[2J".utf8))
             let previousSequence = lastSequence
             renderer.update(snapshot: parser.grid.snapshot(), configuration: render)
-            let deadline = Date().addingTimeInterval(2)
-            while Date() < deadline {
-                if lastSequence > previousSequence, latestPixel.count == 4,
-                   latestPixel[channel] > latestPixel[(channel + 1) % 3],
-                   latestPixel[channel] > latestPixel[(channel + 2) % 3] { break }
-                try await Task.sleep(nanoseconds: 10_000_000)
+            try await terminalEventually {
+                lastSequence > previousSequence && latestPixel.count == 4
+                    && latestPixel[channel] > latestPixel[(channel + 1) % 3]
+                    && latestPixel[channel] > latestPixel[(channel + 2) % 3]
             }
             #expect(lastSequence > previousSequence)
             let pixel = try #require(latestPixel.count == 4 ? latestPixel : nil)
@@ -119,10 +114,11 @@ struct TerminalPreviewWindowResizeTests {
         window.contentView = hosting
         window.orderFront(nil)
         defer { window.orderOut(nil); window.close() }
-        let deadline = Date().addingTimeInterval(4)
-        while model.snapshot == nil && Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
-        hosting.layoutSubtreeIfNeeded()
-        try await Task.sleep(nanoseconds: 100_000_000)
+        try await terminalEventually { model.snapshot != nil }
+        try await terminalEventually {
+            hosting.layoutSubtreeIfNeeded()
+            return findRenderer(in: hosting) != nil
+        }
         let renderer = try #require(findRenderer(in: hosting))
         let presentation = TerminalPreviewPresentationModel(model: model)
         var compositionUpdates = 0
@@ -132,9 +128,13 @@ struct TerminalPreviewWindowResizeTests {
         let frameObservation = model.$snapshot.dropFirst().sink { _ in snapshots += 1 }
         defer { uiObservation.cancel(); frameObservation.cancel() }
         renderer.onSharedFrame = { _, _ in frames += 1 }
-        for _ in 0..<30 {
+        // At least 30 draws, and as many more as a loaded machine needs for
+        // the child to print five frames; none of them may touch SwiftUI.
+        var draws = 0
+        try await terminalEventually(pollNanoseconds: 20_000_000) {
             renderer.draw(renderer.bounds)
-            try await Task.sleep(nanoseconds: 20_000_000)
+            draws += 1
+            return draws >= 30 && snapshots >= 5 && frames >= 5
         }
         #expect(snapshots >= 5)
         #expect(frames >= 5)
@@ -143,12 +143,14 @@ struct TerminalPreviewWindowResizeTests {
         var changed = config
         changed.render.scaleMode = .stretch
         selection.selectTerminal(changed)
-        try await Task.sleep(nanoseconds: 100_000_000)
+        try await terminalEventually {
+            presentation.state.configuration?.render.scaleMode == .stretch && compositionUpdates > 0
+        }
         #expect(presentation.state.configuration?.render.scaleMode == .stretch)
         #expect(compositionUpdates > 0)
         #expect(findRenderer(in: hosting) === renderer)
         selection.selectVideo()
-        try await Task.sleep(nanoseconds: 50_000_000)
+        try await terminalEventually { !presentation.state.hasSnapshot && !presentation.state.hasSharedFrame }
         #expect(!presentation.state.hasSnapshot && !presentation.state.hasSharedFrame)
     }
 
@@ -179,11 +181,13 @@ struct TerminalPreviewWindowResizeTests {
         window.isReleasedWhenClosed = false
         window.contentView = hosting
         defer { window.orderOut(nil); window.close() }
-        hosting.layoutSubtreeIfNeeded()
-        try await Task.sleep(nanoseconds: 50_000_000)
         func sharedView(_ view: NSView) -> TerminalIOSurfacePreviewView? {
             if let view = view as? TerminalIOSurfacePreviewView { return view }
             return view.subviews.lazy.compactMap(sharedView).first
+        }
+        try await terminalEventually {
+            hosting.layoutSubtreeIfNeeded()
+            return sharedView(hosting) != nil
         }
         let renderer = try #require(sharedView(hosting))
         let presentation = TerminalPreviewPresentationModel(model: model)
@@ -211,7 +215,9 @@ struct TerminalPreviewWindowResizeTests {
         let config = TerminalWallpaperConfig(command: .init(executable: executable, arguments: ["-n", "-s"]))
         selection.selectTerminal(config)
         defer { selection.selectVideo() }
+        // Give the CLI time to paint, then allow a loaded machine more.
         try await Task.sleep(nanoseconds: 600_000_000)
+        try await terminalEventually { model.snapshot != nil }
         let snapshot = try #require(model.snapshot)
         // The real CLI leaves both of these cells untouched in its odd-width grid.
         #expect(snapshot.cell(column: snapshot.columns - 1, row: 0).style.background == .default)
@@ -227,14 +233,17 @@ struct TerminalPreviewWindowResizeTests {
             window.setContentSize(size)
             hosting.layoutSubtreeIfNeeded()
             try await Task.sleep(nanoseconds: 150_000_000)
+            try await terminalEventually {
+                hosting.layoutSubtreeIfNeeded()
+                return findRenderer(in: hosting) != nil
+            }
             let renderer = try #require(findRenderer(in: hosting))
             var frame: (Data, Int, Int)?
             renderer.onLockScreenFrame = { frame = ($0, $1, $2) }
             renderer.setLockScreenCaptureEnabled(true)
-            let deadline = Date().addingTimeInterval(4)
-            while frame == nil && Date() < deadline {
-                renderer.draw(renderer.bounds)
-                try await Task.sleep(nanoseconds: 20_000_000)
+            try await terminalEventually(pollNanoseconds: 20_000_000) {
+                if frame == nil { renderer.draw(renderer.bounds) }
+                return frame != nil
             }
             let (pixels, width, height) = try #require(frame)
             // GPU readback is BGRA. Check the reserved column and row, and their
@@ -271,8 +280,7 @@ struct TerminalPreviewWindowResizeTests {
         window.isReleasedWhenClosed = false
         window.contentView = hosting
         defer { window.orderOut(nil); window.close() }
-        let deadline = Date().addingTimeInterval(4)
-        while model.snapshot == nil && Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        try await terminalEventually(pollNanoseconds: 20_000_000) { model.snapshot != nil }
         let initial = try #require(model.snapshot)
         let generation = model.previewGeneration
         var firstRenderer: TerminalMetalView?
@@ -280,7 +288,13 @@ struct TerminalPreviewWindowResizeTests {
             window.setContentSize(size)
             hosting.layoutSubtreeIfNeeded()
             try await Task.sleep(nanoseconds: 150_000_000)
-            hosting.layoutSubtreeIfNeeded()
+            // SwiftUI can apply the new size on a later pass when busy.
+            try await terminalEventually {
+                hosting.layoutSubtreeIfNeeded()
+                guard let renderer = findRenderer(in: hosting) else { return false }
+                let frame = renderer.convert(renderer.bounds, to: hosting)
+                return abs(frame.width - hosting.bounds.width) < 1 && abs(frame.height - hosting.bounds.height) < 1
+            }
             let renderer = try #require(findRenderer(in: hosting))
             if let firstRenderer { #expect(renderer === firstRenderer) }
             else { firstRenderer = renderer }

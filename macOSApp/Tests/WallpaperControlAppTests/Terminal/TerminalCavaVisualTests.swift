@@ -72,7 +72,17 @@ func cavaInstalledRealPTYAnimatesWithoutAudioAndSupportsPauseResizeAndStop(colum
     let pid = try session.start(command: .init(catalogItemID: "local:cava", executable: executable),
         columns: columns, rows: rows, onData: { output.append($0) }, onExit: { output.finish($0) })
     defer { session.stop() }
-    try await Task.sleep(nanoseconds: 1_000_000_000)
+    func showsBars(_ bytes: Data) -> Bool {
+        var parser = VTParser(columns: columns, rows: rows)
+        parser.feed(bytes)
+        let snapshot = parser.grid.snapshot()
+        return snapshot.cells.contains { $0.text.unicodeScalars.contains { (0x2580...0x259F).contains($0.value) } }
+            && snapshot.cells.contains { $0.style.foreground != .default }
+    }
+    try await terminalEventually(pollNanoseconds: 50_000_000) {
+        let (bytes, code) = output.read()
+        return code != nil || showsBars(bytes)
+    }
     let (first, exit) = output.read()
     try #require(exit == nil && session.childPID == pid, "CAVA exited: \(String(decoding: first.prefix(2000), as: UTF8.self))")
     var parser = VTParser(columns: columns, rows: rows)
@@ -80,28 +90,30 @@ func cavaInstalledRealPTYAnimatesWithoutAudioAndSupportsPauseResizeAndStop(colum
     let before = parser.grid.snapshot()
     #expect(before.cells.contains { $0.text.unicodeScalars.contains { (0x2580...0x259F).contains($0.value) } })
     #expect(before.cells.contains { $0.style.foreground != .default })
-    try await Task.sleep(nanoseconds: 900_000_000)
-    let subsequent = output.read().0.dropFirst(first.count)
-    parser.feed(Data(subsequent))
+    var consumed = first.count
+    try await terminalEventually(pollNanoseconds: 50_000_000) {
+        let bytes = output.read().0
+        parser.feed(Data(bytes.dropFirst(consumed)))
+        consumed = bytes.count
+        return parser.grid.snapshot().cells != before.cells
+    }
     let animated = parser.grid.snapshot().cells != before.cells
     #expect(animated)
     try session.setPaused(true)
     #expect(session.isPaused)
-    try await Task.sleep(nanoseconds: 200_000_000)
+    let master = try #require(session.masterFileDescriptor)
+    #expect(try await terminalStoppedOutputDrains(pid: pid, master: master) { output.read().0.count })
     let pausedBytes = output.read().0.count
     try await Task.sleep(nanoseconds: 200_000_000)
     #expect(output.read().0.count == pausedBytes)
     try session.resize(columns: 100, rows: 30)
     try session.setPaused(false)
-    try await Task.sleep(nanoseconds: 400_000_000)
+    try await terminalEventually { output.read().0.count > pausedBytes }
     #expect(output.read().0.count > pausedBytes)
     session.stop()
     #expect(session.childPID == nil)
     // stop bounds foreground work and may reap a slow CLI on its worker.
-    let stopDeadline = Date().addingTimeInterval(2)
-    while kill(pid, 0) == 0, Date() < stopDeadline {
-        try await Task.sleep(for: .milliseconds(10))
-    }
+    try await terminalEventually { kill(pid, 0) != 0 }
     #expect(kill(pid, 0) == -1 && errno == ESRCH)
 }
 
@@ -117,10 +129,10 @@ func cavaPreviewIsReadyAndContinuesWithoutAnyRuntimeOrAudioStart() async throws 
     config.command = .init(catalogItemID: "brew:cava:cava", executable: executable)
     let operation = UUID()
     store.beginTemporaryTerminal(config, operationID: operation)
-    try await preview.waitUntilReady(configuration: config, operationID: operation, timeout: 3)
+    try await preview.waitUntilReady(configuration: config, operationID: operation, timeout: terminalTestWaitLimit)
     let snapshot = try #require(preview.snapshot)
     try store.commitTemporaryTerminal(operationID: operation)
-    try await Task.sleep(nanoseconds: 600_000_000)
+    try await terminalEventually { preview.snapshot?.cells != snapshot.cells }
     let animated = preview.snapshot?.cells != snapshot.cells
     #expect(animated)
     #expect(!runtime.status().running)
@@ -140,7 +152,8 @@ func terminalFailedLaunchShowsProgramReasonWithoutANSIEscapes() async throws {
     let operation = UUID()
     store.beginTemporaryTerminal(config, operationID: operation)
     do {
-        try await preview.waitUntilReady(configuration: config, operationID: operation, timeout: 2)
+        try await preview.waitUntilReady(configuration: config, operationID: operation,
+                                         timeout: terminalTestWaitLimit, exitGrace: terminalTestWaitLimit)
         Issue.record("A failed program was accepted")
     } catch {
         #expect(error.localizedDescription.contains("Invalid configuration"))

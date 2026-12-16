@@ -48,21 +48,23 @@ import Testing
         appSupportURL: root.appendingPathComponent("terminal-wallpaper", isDirectory: true),
         launchAgentURL: root.appendingPathComponent("LaunchAgents/terminal.plist")
     )
-    let publisher = TerminalLockScreenFramePublisher(store: store)
+    let clock = TerminalTestClock()
+    let publisher = TerminalLockScreenFramePublisher(store: store, clock: { clock.now })
+    defer { publisher.revoke() }
     let pixel = Data([0, 0, 0, 255])
 
+    // An accepted frame starts its encode synchronously; a rejected one
+    // never queues anything that could write the file later.
     publisher.publish(pixel, width: 1, height: 1)
-    try await Task.sleep(nanoseconds: 100_000_000)
+    #expect(!publisher.isWritingFrame)
     #expect(!FileManager.default.fileExists(atPath: store.lockScreenFrameURL.path))
 
     publisher.setLockScreenActive(true)
     publisher.publish(pixel, width: 1, height: 1)
-    let deadline = Date().addingTimeInterval(2)
-    while !FileManager.default.fileExists(atPath: store.lockScreenFrameURL.path), Date() < deadline {
-        try await Task.sleep(nanoseconds: 20_000_000)
-    }
+    #expect(publisher.isWritingFrame)
+    try await terminalEventually { !publisher.isWritingFrame }
+    #expect(!publisher.isWritingFrame)
     #expect(FileManager.default.fileExists(atPath: store.lockScreenFrameURL.path))
-    publisher.revoke()
 }
 
 @Test @MainActor func terminalLockScreenPublisherThrottlesDesktopSeedAndRestartsGeneration() async throws {
@@ -73,50 +75,50 @@ import Testing
         appSupportURL: root.appendingPathComponent("terminal-wallpaper", isDirectory: true),
         launchAgentURL: root.appendingPathComponent("LaunchAgents/terminal.plist")
     )
-    let publisher = TerminalLockScreenFramePublisher(store: store)
+    // The seed throttle is measured on this clock, so a slow encode or a busy
+    // main actor cannot open the 0.5 s settling window early.
+    let clock = TerminalTestClock()
+    let publisher = TerminalLockScreenFramePublisher(store: store, clock: { clock.now })
+    defer { publisher.revoke() }
     let firstPixel = Data([0, 0, 0, 255])
     let secondPixel = Data([0, 0, 255, 255])
     let thirdPixel = Data([0, 255, 0, 255])
 
     publisher.beginDesktopGeneration()
     publisher.publishDesktopSeed(firstPixel, width: 1, height: 1)
-    let firstDeadline = Date().addingTimeInterval(2)
+    #expect(publisher.isWritingFrame)
     // The atomic PNG becomes visible before the main-thread completion saves
     // its heartbeat. Wait for the publication, not merely for its file.
-    while publisher.isWritingFrame, Date() < firstDeadline {
-        try await Task.sleep(nanoseconds: 20_000_000)
-    }
+    try await terminalEventually { !publisher.isWritingFrame }
     #expect(!publisher.isWritingFrame)
     let firstFrame = try #require(try? Data(contentsOf: store.lockScreenFrameURL))
     #expect(store.loadLockScreenHeartbeat()?.pid == Int(getpid()))
 
+    // Inside the settling window neither a seed nor an unlocked live frame
+    // starts an encode, so nothing can replace the first frame.
+    clock.advance(by: 0.49)
+    #expect(!publisher.needsDesktopSeed)
     publisher.publishDesktopSeed(secondPixel, width: 1, height: 1)
     publisher.publish(secondPixel, width: 1, height: 1)
-    try await Task.sleep(nanoseconds: 100_000_000)
+    #expect(!publisher.isWritingFrame)
     #expect(try Data(contentsOf: store.lockScreenFrameURL) == firstFrame)
 
     publisher.setLockScreenActive(true)
     publisher.publish(secondPixel, width: 1, height: 1)
-    let lockedDeadline = Date().addingTimeInterval(2)
-    while (try? Data(contentsOf: store.lockScreenFrameURL)) == firstFrame, Date() < lockedDeadline {
-        try await Task.sleep(nanoseconds: 20_000_000)
-    }
+    #expect(publisher.isWritingFrame)
+    try await terminalEventually { !publisher.isWritingFrame }
+    #expect(!publisher.isWritingFrame)
     let lockedFrame = try #require(try? Data(contentsOf: store.lockScreenFrameURL))
     #expect(lockedFrame != firstFrame)
-    let encodingDeadline = Date().addingTimeInterval(2)
-    while publisher.isWritingFrame && Date() < encodingDeadline {
-        try await Task.sleep(nanoseconds: 10_000_000)
-    }
 
     publisher.setLockScreenActive(false)
     publisher.beginDesktopGeneration()
+    #expect(publisher.needsDesktopSeed)
     publisher.publishDesktopSeed(thirdPixel, width: 1, height: 1)
-    let restartedDeadline = Date().addingTimeInterval(2)
-    while (try? Data(contentsOf: store.lockScreenFrameURL)) == lockedFrame, Date() < restartedDeadline {
-        try await Task.sleep(nanoseconds: 20_000_000)
-    }
+    #expect(publisher.isWritingFrame)
+    try await terminalEventually { !publisher.isWritingFrame }
+    #expect(!publisher.isWritingFrame)
     #expect(try Data(contentsOf: store.lockScreenFrameURL) != lockedFrame)
-    publisher.revoke()
 }
 
 @Test func terminalPTYSessionSpawnsDirectChildAndResizes() throws {
@@ -145,13 +147,11 @@ import Testing
     defer { session.stop() }
 
     #expect(childPID > 0)
-    let deadline = Date().addingTimeInterval(2)
-    while Date() < deadline {
+    terminalEventuallyBlocking {
         outputLock.lock()
         let text = String(decoding: output, as: UTF8.self)
         outputLock.unlock()
-        if text.contains("xterm-256color:truecolor:unset:unset:48 153") { break }
-        Thread.sleep(forTimeInterval: 0.02)
+        return text.contains("xterm-256color:truecolor:unset:unset:48 153")
     }
 
     outputLock.lock()
@@ -166,7 +166,7 @@ import Testing
     #expect(session.masterFileDescriptor == nil)
 }
 
-@Test func terminalPTYSessionPausesAndResumesItsChild() throws {
+@Test func terminalPTYSessionPausesAndResumesItsChild() async throws {
     let session = TerminalPTYSession()
     let outputLock = NSLock()
     var output = Data()
@@ -187,45 +187,29 @@ import Testing
     )
     defer { session.stop() }
 
-    let outputDeadline = Date().addingTimeInterval(2)
-    while Date() < outputDeadline {
-        outputLock.lock()
-        let count = output.count
-        outputLock.unlock()
-        if count >= 4 { break }
-        Thread.sleep(forTimeInterval: 0.01)
+    func outputCount() -> Int {
+        outputLock.lock(); defer { outputLock.unlock() }
+        return output.count
     }
-    outputLock.lock()
-    let initialCount = output.count
-    outputLock.unlock()
+    try await terminalEventually { outputCount() >= 4 }
+    let initialCount = outputCount()
     #expect(initialCount >= 4)
 
     try session.setPaused(true)
     #expect(session.isPaused)
-    Thread.sleep(forTimeInterval: 0.1)
-    outputLock.lock()
-    let pausedCount = output.count
-    outputLock.unlock()
-    Thread.sleep(forTimeInterval: 0.15)
-    outputLock.lock()
-    let stillPausedCount = output.count
-    outputLock.unlock()
-    #expect(stillPausedCount == pausedCount)
+    let pid = try #require(session.childPID)
+    let master = try #require(session.masterFileDescriptor)
+    #expect(try await terminalStoppedOutputDrains(pid: pid, master: master, deliveredBytes: outputCount))
+    let pausedCount = outputCount()
+    try await Task.sleep(nanoseconds: 150_000_000)
+    #expect(terminalProcessIsStopped(pid))
+    #expect(outputCount() == pausedCount)
 
     try session.setPaused(false)
     #expect(!session.isPaused)
-    let resumeDeadline = Date().addingTimeInterval(1)
-    while Date() < resumeDeadline {
-        outputLock.lock()
-        let count = output.count
-        outputLock.unlock()
-        if count > pausedCount { break }
-        Thread.sleep(forTimeInterval: 0.01)
-    }
-    outputLock.lock()
-    let resumedCount = output.count
-    outputLock.unlock()
-    #expect(resumedCount > pausedCount)
+    try await terminalEventually { outputCount() > pausedCount }
+    #expect(!terminalProcessIsStopped(pid))
+    #expect(outputCount() > pausedCount)
 }
 
 @Test func terminalConfigNormalizesToSafeBounds() {

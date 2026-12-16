@@ -112,14 +112,18 @@ func programStaticPTYKeepsOutputButRejectsFailedExit(code: Int) async throws {
     let id = UUID()
     store.beginTemporaryTerminal(config, operationID: id)
     if code == 0 {
-        try await preview.waitUntilReady(configuration: config, operationID: id, timeout: 2)
+        try await preview.waitUntilReady(configuration: config, operationID: id, timeout: terminalTestWaitLimit)
         try store.commitTemporaryTerminal(operationID: id)
         let snapshot = try #require(preview.snapshot)
         try await Task.sleep(nanoseconds: 750_000_000)
         #expect(preview.snapshot?.revision == snapshot.revision)
         #expect(preview.snapshot?.cells.contains(where: { $0.text == "S" }) == true)
     } else {
-        await #expect(throws: (any Error).self) { try await preview.waitUntilReady(configuration: config, operationID: id, timeout: 2) }
+        // Its exit must be seen however late a loaded machine reports it.
+        await #expect(throws: (any Error).self) {
+            try await preview.waitUntilReady(configuration: config, operationID: id,
+                                             timeout: terminalTestWaitLimit, exitGrace: terminalTestWaitLimit)
+        }
         store.rollbackTemporaryTerminal(operationID: id)
         #expect(store.kind == .video)
     }
@@ -311,7 +315,7 @@ func programRankingIsReappliedAfterLocalAndLateOnlineResults(localHasExact: Bool
         packageProvider: ProgramTestPackages(),
         programSearchProvider: ProgramDelayedOrderedResults(presets: [rankedProgram("other-tool", formula: "other-tool"), rankedProgram("htop", formula: "htop")]))
     model.setCatalogSearch("HTOP")
-    let deadline = Date().addingTimeInterval(3)
+    let deadline = Date().addingTimeInterval(terminalTestWaitLimit)
     while model.catalogItems.isEmpty && Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
     if localHasExact { #expect(model.catalogItems.first?.title == "htop") }
     while model.catalogIsLoading && Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }

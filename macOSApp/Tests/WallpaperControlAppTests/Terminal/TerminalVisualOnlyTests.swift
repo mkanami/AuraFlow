@@ -48,7 +48,8 @@ private func silentPTYOutput(command: TerminalCommandConfiguration) async throws
     try session.start(command: command, columns: 80, rows: 24,
                       onData: { output.append($0) }, onExit: { output.finish($0) })
     defer { session.stop() }
-    for _ in 0..<300 {
+    let deadline = Date().addingTimeInterval(terminalTestWaitLimit)
+    while Date() < deadline {
         let (bytes, code) = output.read()
         if let code { try #require(code == 0, "\(String(decoding: bytes, as: UTF8.self))"); return bytes }
         try await Task.sleep(nanoseconds: 20_000_000)
@@ -100,7 +101,23 @@ func visualOnlyInstalledAnimationsStillRenderInRealPTY(id: String) async throws 
     let pid = try session.start(command: item.commandConfiguration(), columns: 100, rows: 30,
         onData: { output.append($0) }, onExit: { output.finish($0) })
     defer { session.stop() }
+    func drawsSomething(_ bytes: Data) -> Bool {
+        var parser = VTParser(columns: 100, rows: 30)
+        parser.feed(bytes)
+        // Nyan Cat draws colored spaces rather than printable glyphs.
+        return parser.grid.snapshot().cells.contains {
+            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || ($0.style.background != .default && $0.style.background != .indexed(0)
+                    && $0.style.background != .rgb(0, 0, 0))
+        }
+    }
+    // Run for at least a second, as before, and longer if the machine is slow
+    // to show the first screen.
     try await Task.sleep(nanoseconds: 1_000_000_000)
+    try await terminalEventually(pollNanoseconds: 50_000_000) {
+        let (bytes, code) = output.read()
+        return code != nil || drawsSomething(bytes)
+    }
     let (first, exit) = output.read()
     try #require(exit == nil && session.childPID == pid, "\(id): \(String(decoding: first.prefix(1200), as: UTF8.self))")
     var parser = VTParser(columns: 100, rows: 30)
@@ -111,6 +128,6 @@ func visualOnlyInstalledAnimationsStillRenderInRealPTY(id: String) async throws 
             || ($0.style.background != .default && $0.style.background != .indexed(0)
                 && $0.style.background != .rgb(0, 0, 0))
     })
-    try await Task.sleep(nanoseconds: 1_000_000_000)
+    try await terminalEventually { output.read().0.count > first.count }
     #expect(output.read().0.count > first.count)
 }

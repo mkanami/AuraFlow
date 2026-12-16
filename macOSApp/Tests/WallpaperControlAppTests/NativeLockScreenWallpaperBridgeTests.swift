@@ -465,12 +465,19 @@ func nativeBridgeCancellationKeepsTransportReady(reason: String, structured: Boo
     // next Set.
     let fixture = try NativeBridgeFixture(.slowColdStart(0.8))
     defer { fixture.cleanup() }
+    // By default the launch requests get four request bounds.
+    let defaults = NativeLockScreenWallpaperBridge(executableURL: fixture.executableURL, requestTimeout: 0.5)
+    #expect(defaults.timeout(for: .capabilities) == 2)
+    #expect(defaults.timeout(for: .prepare) == 2)
+    #expect(defaults.timeout(for: .show) == 0.5)
+    // The cold answer still takes longer than one request bound. The launch
+    // bound is raised so that process launch on a loaded machine cannot use
+    // it up; only a bridge that fails slow first answers fails here.
     let bridge = NativeLockScreenWallpaperBridge(
         executableURL: fixture.executableURL,
-        requestTimeout: 0.5
+        requestTimeout: 0.5,
+        launchTimeout: 20
     )
-    #expect(bridge.timeout(for: .capabilities) == 2)
-    #expect(bridge.timeout(for: .prepare) == 2)
     #expect(bridge.timeout(for: .show) == 0.5)
     #expect(await awaitBridgeResult { bridge.prepare(completion: $0) })
     #expect(bridge.isReady)

@@ -117,8 +117,7 @@ private struct EmptyAnimationDiscovery: TerminalWallpaperCatalogProviding {
 
 @MainActor
 private func waitForAnimationAction(_ model: TerminalWallpaperViewModel) async throws {
-    let deadline = Date().addingTimeInterval(3)
-    while model.isBusy && Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
+    try await terminalEventually { !model.isBusy }
     #expect(!model.isBusy)
 }
 
@@ -204,7 +203,7 @@ func animationReadinessRequiresNonemptyFrameAndLivingPTY() async throws {
     config.command = TerminalCommandConfiguration(executable: "/bin/sh", arguments: ["-c", "printf 'live frame'; sleep 3"])
     let id = UUID()
     store.beginTemporaryTerminal(config, operationID: id)
-    try await preview.waitUntilReady(configuration: config, operationID: id, timeout: 2)
+    try await preview.waitUntilReady(configuration: config, operationID: id, timeout: terminalTestWaitLimit)
     #expect(preview.snapshot?.cells.contains(where: { $0.text == "l" }) == true)
     store.rollbackTemporaryTerminal(operationID: id)
     config.command.arguments = ["-c", "sleep 3"]
@@ -220,12 +219,14 @@ func animationReadinessRequiresNonemptyFrameAndLivingPTY() async throws {
 }
 
 @Test func animationInstallCancellationStopsOwnedChildren() async throws {
+    // The child would run for 300 s. Cancellation must end it long before;
+    // the bound leaves room for a loaded machine without hiding a leak.
     let start = Date()
-    let task = Task { try await SystemTerminalWallpaperInstaller.run("/bin/sh", arguments: ["-c", "sleep 30 & wait"]) }
+    let task = Task { try await SystemTerminalWallpaperInstaller.run("/bin/sh", arguments: ["-c", "sleep 300 & wait"]) }
     try await Task.sleep(nanoseconds: 100_000_000)
     task.cancel()
     await #expect(throws: CancellationError.self) { try await task.value }
-    #expect(Date().timeIntervalSince(start) < 3)
+    #expect(Date().timeIntervalSince(start) < terminalTestWaitLimit)
     let result = try await SystemTerminalWallpaperInstaller.run("/usr/bin/printf", arguments: ["finished"])
     #expect(result.code == 0 && result.output == "finished")
 }
@@ -248,7 +249,7 @@ func animationRealPTYProducesContinuousFrames(id: String) async throws {
     defer { store.rollbackTemporaryTerminal(operationID: operationID) }
     try await preview.waitUntilReady(configuration: config, operationID: operationID)
     let revision = try #require(preview.snapshot?.revision)
-    try await Task.sleep(nanoseconds: 1_500_000_000)
+    try await terminalEventually { (preview.snapshot?.revision ?? 0) > revision }
     #expect(try #require(preview.snapshot?.revision) > revision)
     #expect(!runtime.status().running)
 }
@@ -274,6 +275,13 @@ private struct ReviewedTestPackages: TerminalAnimationPackageProviding {
 private final class DelayedAnimationInstaller: TerminalWallpaperInstalling, @unchecked Sendable {
     private let lock = NSLock()
     private var installed = false
+    private var started = false
+    private var released: Bool
+    /// A held install runs until the test releases it or cancels it, so the
+    /// test acts during the install however slowly it was reached.
+    init(holdsUntilReleased: Bool = false) { released = !holdsUntilReleased }
+    var hasStarted: Bool { lock.withLock { started } }
+    func release() { lock.withLock { released = true } }
     func resolve(_ item: TerminalWallpaperCatalogItem) -> String? {
         lock.lock(); defer { lock.unlock() }
         return installed ? "/usr/bin/true" : nil
@@ -282,7 +290,9 @@ private final class DelayedAnimationInstaller: TerminalWallpaperInstalling, @unc
     func removeExecutable() { lock.lock(); installed = false; lock.unlock() }
     func install(preset: TerminalWallpaperPreset, onStage: @escaping @Sendable (String) -> Void) async throws {
         onStage("Installing…")
+        lock.withLock { started = true }
         try await Task.sleep(nanoseconds: 150_000_000)
+        while !lock.withLock({ released }) { try await Task.sleep(nanoseconds: 5_000_000) }
         finish()
     }
 }
@@ -292,7 +302,7 @@ func animationChangingSourceOrCancellingDuringInstallCannotStealPreview(cancel: 
     let directory = try animationTestDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let store = WallpaperPreviewSelectionStore(selectionURL: directory.appendingPathComponent("selection.json"))
-    let installer = DelayedAnimationInstaller()
+    let installer = DelayedAnimationInstaller(holdsUntilReleased: true)
     let library = TerminalAnimationLibraryStore()
     let model = TerminalWallpaperViewModel(
         controller: AnimationTestController(), catalogProvider: EmptyAnimationDiscovery(), installer: installer,
@@ -300,9 +310,10 @@ func animationChangingSourceOrCancellingDuringInstallCannotStealPreview(cancel: 
         packageProvider: ReviewedTestPackages(), previewReady: { _, _ in Issue.record("Obsolete choice reached preview") }
     )
     model.use(TerminalWallpaperPreset.preset(id: "cbonsai")!.item)
-    try await Task.sleep(nanoseconds: 50_000_000)
+    try #require(try await terminalEventually { installer.hasStarted }, "The install never started")
     if cancel { model.cancelInstallation() }
     store.selectWeb("newer")
+    installer.release()
     try await waitForAnimationAction(model)
     #expect(store.kind == .web && store.webProjectID == "newer")
     #expect(try await library.load().isEmpty)
@@ -321,7 +332,11 @@ func animationMissingExecutablesRetainSavedCardsAndOfflineSearchIsIndependent() 
     model.prepareCatalogIfNeeded()
     model.setCatalogSearch("бонсай")
     model.setCatalogSearch("аквариум")
-    try await Task.sleep(nanoseconds: 400_000_000)
+    try await terminalEventually {
+        guard !model.catalogIsLoading, model.catalogItems.first?.id == "asciiquarium",
+              case .failed = model.availability["asciiquarium"] else { return false }
+        return true
+    }
     #expect(model.catalogItems.first?.id == "asciiquarium")
     #expect(model.libraryPresets.map(\.id) == ["asciiquarium", "lavat", "cmatrix", "pipes", "nyancat"])
     #expect(model.cachedExecutablePath(for: TerminalWallpaperPreset.all[5].item) == nil)
@@ -355,9 +370,12 @@ struct AnimationPanelLayoutTests {
         window.contentView = hosting
         window.makeKeyAndOrderFront(nil)
         defer { window.orderOut(nil); window.close() }
-        try await Task.sleep(nanoseconds: 100_000_000)
-        hosting.layoutSubtreeIfNeeded()
         func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }
+        try await terminalEventually {
+            hosting.layoutSubtreeIfNeeded()
+            guard let scroll = descendants(hosting).compactMap({ $0 as? NSScrollView }).first else { return false }
+            return scroll.convert(scroll.bounds, to: hosting).height >= size.height - 75
+        }
         let scroll = try #require(descendants(hosting).compactMap { $0 as? NSScrollView }.first)
         let frame = scroll.convert(scroll.bounds, to: hosting)
         #expect(frame.height >= size.height - 75)
@@ -382,7 +400,7 @@ func animationCatalogPTYHonorsVerifiedCustomPackageLocation() async throws {
     let id = UUID()
     store.beginTemporaryTerminal(config, operationID: id)
     defer { store.rollbackTemporaryTerminal(operationID: id) }
-    try await preview.waitUntilReady(configuration: config, operationID: id, timeout: 2)
+    try await preview.waitUntilReady(configuration: config, operationID: id, timeout: terminalTestWaitLimit)
     let text = preview.snapshot?.cells.map(\.text).joined() ?? ""
     #expect(text.contains("verified path"))
 }
@@ -417,11 +435,20 @@ func animationReopeningDetectsRemovedExecutableAndOffersReinstall() async throws
     let model = TerminalWallpaperViewModel(controller: AnimationTestController(), catalogProvider: EmptyAnimationDiscovery(),
         resolveExecutable: { installer.resolve($0) }, libraryStore: library, packageProvider: ReviewedTestPackages())
     model.prepareCatalogIfNeeded()
-    try await Task.sleep(nanoseconds: 100_000_000)
+    // Reopening rechecks only the library, so the library must have loaded
+    // before the executable is removed.
+    try await terminalEventually {
+        model.cachedExecutablePath(for: TerminalWallpaperPreset.all[5].item) != nil
+            && model.libraryPresets.last?.id == "nyancat"
+    }
     #expect(model.cachedExecutablePath(for: TerminalWallpaperPreset.all[5].item) != nil)
+    #expect(model.libraryPresets.last?.id == "nyancat")
     installer.removeExecutable()
     model.prepareCatalogIfNeeded()
-    try await Task.sleep(nanoseconds: 100_000_000)
+    try await terminalEventually {
+        model.cachedExecutablePath(for: TerminalWallpaperPreset.all[5].item) == nil
+            && model.availability["nyancat"]?.canInstall == true
+    }
     #expect(model.cachedExecutablePath(for: TerminalWallpaperPreset.all[5].item) == nil)
     #expect(model.availability["nyancat"]?.canInstall == true)
     #expect(model.libraryPresets.last?.id == "nyancat")

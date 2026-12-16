@@ -32,8 +32,7 @@ private final class PlaybackTerminalController: TerminalWallpaperControlling, @u
 }
 
 @MainActor private func awaitPlayback(_ condition: () -> Bool) async throws {
-    let deadline = Date().addingTimeInterval(3)
-    while !condition(), Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    try await terminalEventually(condition)
     #expect(condition())
 }
 
@@ -147,6 +146,20 @@ private struct PlaybackLockScreen: TerminalLockScreenCoordinating {
     RunLoop.main.run(until: Date().addingTimeInterval(0.01))
 }
 
+/// The agent publishes health every two seconds. Returns the first sample
+/// written after `previous`, however late a loaded machine fires the timer.
+@MainActor private func nextPlaybackHealth(
+    _ store: TerminalWallpaperRuntimeStore, after previous: TerminalWallpaperHealth?
+) async throws -> TerminalWallpaperHealth {
+    try await terminalEventuallyPumpingAppKit {
+        guard let health = store.loadHealth() else { return false }
+        return previous.map { health.updatedAt > $0.updatedAt } ?? true
+    }
+    return try #require(store.loadHealth().flatMap { health in
+        previous.map { health.updatedAt > $0.updatedAt } ?? true ? health : nil
+    }, "The agent stopped publishing health")
+}
+
 @Test @MainActor func terminalPlaybackRealPTYRetainsPIDFrameAndLeaseThenResumes() async throws {
     try await checkRealTerminalPlayback(staticOutput: false)
 }
@@ -175,21 +188,34 @@ private struct PlaybackLockScreen: TerminalLockScreenCoordinating {
         try? FileManager.default.removeItem(at: root)
     }
     delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
-    try await pumpPlayback(for: 2.5)
-    let original = try #require(store.loadHealth())
+    try await terminalEventuallyPumpingAppKit {
+        guard let health = store.loadHealth() else { return false }
+        return health.running && health.childRunning == !staticOutput && store.loadSharedFrameDescriptor() != nil
+            && store.loadLockScreenHeartbeat() != nil
+            && FileManager.default.fileExists(atPath: store.lockScreenFrameURL.path)
+    }
+    // Take the next periodic sample, so a static command's frame count
+    // already includes the frame it drew when it finished.
+    let original = try await nextPlaybackHealth(store, after: store.loadHealth())
     #expect(original.running && original.childRunning == !staticOutput)
     #expect(store.loadSharedFrameDescriptor() != nil)
     try store.setPlaybackPaused(true)
     try store.saveCommand(.init(action: .pause, config: config))
-    // Health is published every two seconds. Wait for the first periodic
-    // sample after the last in-flight frame completes before comparing it.
-    try await pumpPlayback(for: 2.5)
-    let paused = try #require(store.loadHealth())
+    // Health is published every two seconds, and the command is polled every
+    // half second. Wait until two consecutive samples agree, so the last
+    // in-flight frame has completed; while playing, frames never stop.
+    var paused = try await nextPlaybackHealth(store, after: original)
+    let pauseDeadline = Date().addingTimeInterval(terminalTestWaitLimit)
+    while Date() < pauseDeadline {
+        let next = try await nextPlaybackHealth(store, after: paused)
+        let stable = next.frames == paused.frames && next.renderedFrames == paused.renderedFrames
+        paused = next
+        if stable { break }
+    }
     let heartbeat = try #require(store.loadLockScreenHeartbeat())
     let frame = try Data(contentsOf: store.lockScreenFrameURL)
     let sharedFrame = store.loadSharedFrameDescriptor()
-    try await pumpPlayback(for: 2.5)
-    let settled = try #require(store.loadHealth())
+    let settled = try await nextPlaybackHealth(store, after: paused)
     #expect(settled.frames == paused.frames)
     #expect(settled.renderedFrames == paused.renderedFrames)
     #expect(settled.childPID == original.childPID)
@@ -209,8 +235,14 @@ private struct PlaybackLockScreen: TerminalLockScreenCoordinating {
     #expect(store.loadHealth()?.columns == original.columns)
     try store.setPlaybackPaused(false)
     try store.saveCommand(.init(action: .resume, config: updated))
-    try await pumpPlayback(for: 2.5)
-    let resumed = try #require(store.loadHealth())
+    var resumed = try await nextPlaybackHealth(store, after: settled)
+    if !staticOutput {
+        // Resuming is seen on the next sample after the command is polled.
+        let deadline = Date().addingTimeInterval(terminalTestWaitLimit)
+        while resumed.frames <= settled.frames || resumed.renderedFrames <= settled.renderedFrames, Date() < deadline {
+            resumed = try await nextPlaybackHealth(store, after: resumed)
+        }
+    }
     #expect(resumed.childPID == original.childPID)
     #expect(resumed.running && resumed.lastError == nil)
     if staticOutput {
@@ -225,6 +257,7 @@ private struct PlaybackLockScreen: TerminalLockScreenCoordinating {
         terminated = true
         #expect(store.loadPID() == nil && store.loadLockScreenHeartbeat() == nil)
         if let childPID = original.childPID {
+            try await terminalEventually { kill(pid_t(childPID), 0) != 0 }
             #expect(kill(pid_t(childPID), 0) == -1 && errno == ESRCH)
         }
     }

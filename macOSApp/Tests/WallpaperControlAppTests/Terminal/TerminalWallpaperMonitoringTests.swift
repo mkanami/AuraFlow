@@ -24,10 +24,10 @@ import Testing
         if agent.isRunning { kill(agent.processIdentifier, SIGKILL) }
         agent.waitUntilExit()
     }
-    for _ in 0..<100 where child == nil || descendant == nil {
+    try await terminalEventually {
         child = (try? String(contentsOf: childFile)).flatMap(Int32.init)
         descendant = (try? String(contentsOf: descendantFile)).flatMap(Int32.init)
-        if child == nil || descendant == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+        return child != nil && descendant != nil
     }
     let childPID = try #require(child)
     let descendantPID = try #require(descendant)
@@ -46,14 +46,24 @@ import Testing
     #expect(!first.pids.contains(Int(unrelated.processIdentifier)))
     #expect(first.memoryMB > 0 && first.virtualMemoryMB >= first.memoryMB)
     #expect(first.threadCount >= 3)
-    try await Task.sleep(nanoseconds: 250_000_000)
-    let busy = try #require(sampler.sample(rootPID: Int(agent.processIdentifier), expectedExecutableName: "bash"))
+    // Each sample measures CPU since the previous one. A loaded machine can
+    // starve the busy loop for a while, so sample until it gets its share.
+    var busy = first
+    try await terminalEventually(pollNanoseconds: 250_000_000) {
+        guard let sample = sampler.sample(rootPID: Int(agent.processIdentifier), expectedExecutableName: "bash") else { return false }
+        busy = sample
+        return sample.cpuPercent > 10
+    }
     #expect(busy.cpuPercent > 10)
     #expect(kill(descendantPID, SIGSTOP) == 0)
-    try await Task.sleep(nanoseconds: 100_000_000)
+    try await terminalEventually { terminalProcessIsStopped(descendantPID) }
     _ = sampler.sample(rootPID: Int(agent.processIdentifier), expectedExecutableName: "bash")
-    try await Task.sleep(nanoseconds: 250_000_000)
-    let paused = try #require(sampler.sample(rootPID: Int(agent.processIdentifier), expectedExecutableName: "bash"))
+    var paused = busy
+    try await terminalEventually(pollNanoseconds: 250_000_000) {
+        guard let sample = sampler.sample(rootPID: Int(agent.processIdentifier), expectedExecutableName: "bash") else { return false }
+        paused = sample
+        return sample.cpuPercent < busy.cpuPercent
+    }
     #expect(paused.cpuPercent < busy.cpuPercent)
     #expect(sampler.sample(rootPID: Int(agent.processIdentifier), expectedExecutableName: "AuraTerminalWallpaperAgent") == nil)
 }
@@ -113,17 +123,13 @@ private final class MonitoringSnapshotSource: @unchecked Sendable {
                              previewSelectionStore: selection, terminalMonitoringSnapshot: { source.read() })
     defer { model.closeMonitoring() }
     model.openMonitoring()
-    for _ in 0..<100 where model.monitoringSnapshot?.isTerminal != true {
-        try await Task.sleep(nanoseconds: 10_000_000)
-    }
+    try await terminalEventually { model.monitoringSnapshot?.isTerminal == true }
     #expect(model.monitoringSnapshot?.terminalProgram == "cbonsai")
     #expect(model.monitoringSnapshot?.metrics.cpu_percent == 35)
     #expect(model.monitoringErrorMessage == nil)
     source.set(nil)
     model.refreshMonitoring()
-    for _ in 0..<100 where model.monitoringSnapshot?.isTerminal != false {
-        try await Task.sleep(nanoseconds: 10_000_000)
-    }
+    try await terminalEventually { model.monitoringSnapshot?.isTerminal == false }
     #expect(model.monitoringSnapshot?.isTerminal == false)
     #expect(model.monitoringSnapshot?.metrics.running == false)
     #expect(model.monitoringSnapshot?.metrics.pid == nil)

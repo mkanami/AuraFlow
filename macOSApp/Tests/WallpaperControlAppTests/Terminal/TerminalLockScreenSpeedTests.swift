@@ -61,7 +61,8 @@ private func speedDescriptor(_ surface: IOSurfaceRef) -> [String: Any] {
     defer { if process.isRunning { process.terminate() } }
     try process.run()
     let timeout = Task.detached {
-        try await Task.sleep(nanoseconds: 10_000_000_000)
+        // A watchdog only; the probe normally exits in well under a second.
+        try await Task.sleep(nanoseconds: UInt64(terminalTestWaitLimit * 1_000_000_000))
         if process.isRunning { process.terminate() }
     }
     defer { timeout.cancel() }
@@ -186,7 +187,7 @@ private func speedDescriptor(_ surface: IOSurfaceRef) -> [String: Any] {
         let previous = completed
         parser.feed(Data("\u{1b}[Hcurrent frame \(frame)".utf8))
         view.update(snapshot: parser.grid.snapshot(), configuration: render)
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(terminalTestWaitLimit)
         while completed == previous && Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
         #expect(completed > previous)
     }
@@ -204,12 +205,12 @@ private func speedDescriptor(_ surface: IOSurfaceRef) -> [String: Any] {
     #expect(publisher.isWritingFrame)
     // Advance time while the encoder owns the operation, as on a large frame.
     now += 0.2
-    let deadline = Date().addingTimeInterval(2)
+    let deadline = Date().addingTimeInterval(terminalTestWaitLimit)
     while publisher.isWritingFrame && Date() < deadline { try await Task.sleep(nanoseconds: 5_000_000) }
     #expect(!publisher.isWritingFrame)
     publisher.publish(Data([0,255,0,255]), width: 1, height: 1)
     #expect(publisher.isWritingFrame) // No extra post-encode frame interval.
-    let finished = Date().addingTimeInterval(2)
+    let finished = Date().addingTimeInterval(terminalTestWaitLimit)
     while publisher.isWritingFrame && Date() < finished { try await Task.sleep(nanoseconds: 5_000_000) }
     publisher.revoke()
 }

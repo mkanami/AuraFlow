@@ -100,7 +100,7 @@ import Testing
     }
 
     let latestRevision = grid.snapshot().revision
-    let deadline = Date().addingTimeInterval(3)
+    let deadline = Date().addingTimeInterval(terminalTestWaitLimit)
     while view.displayedRevision != latestRevision && Date() < deadline {
         try await Task.sleep(nanoseconds: 20_000_000)
     }

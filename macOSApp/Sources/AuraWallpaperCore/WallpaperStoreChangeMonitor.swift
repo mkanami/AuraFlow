@@ -15,6 +15,12 @@ internal final class WallpaperStoreChangeMonitor: @unchecked Sendable {
     private let queue: DispatchQueue
     private let queueKey = DispatchSpecificKey<Bool>()
     private let callback: (Data) -> Void
+    /// WallpaperAgent can replace an image route within about 65 ms, so the
+    /// store is read at least this often.
+    internal static let defaultPollingInterval = DispatchTimeInterval.milliseconds(50)
+    /// `nil` turns the timer off; tests then poll with `pollNow()` and decide
+    /// exactly which replacements happen between two reads.
+    internal let pollingInterval: DispatchTimeInterval?
     private let stateLock = NSLock()
     private var source: DispatchSourceFileSystemObject?
     private var pollingTimer: DispatchSourceTimer?
@@ -26,10 +32,12 @@ internal final class WallpaperStoreChangeMonitor: @unchecked Sendable {
     internal init(
         directoryURL: URL,
         storeURL: URL,
+        pollingInterval: DispatchTimeInterval? = WallpaperStoreChangeMonitor.defaultPollingInterval,
         callback: @escaping (Data) -> Void
     ) {
         self.directoryURL = directoryURL
         self.storeURL = storeURL
+        self.pollingInterval = pollingInterval
         self.queue = DispatchQueue(
             label: "com.andrijvergeles.auraflow.wallpaper-store-monitor",
             qos: .utility
@@ -85,20 +93,24 @@ internal final class WallpaperStoreChangeMonitor: @unchecked Sendable {
         // the store for less than a second before the agent reasserts Aerial.
         // Polling the small plist closes that race when the directory event is
         // coalesced or delivered after the second replacement.
-        let pollingTimer = DispatchSource.makeTimerSource(queue: queue)
-        pollingTimer.schedule(
-            deadline: .now() + .milliseconds(50),
-            repeating: .milliseconds(50),
-            leeway: .milliseconds(15)
-        )
-        pollingTimer.setEventHandler { [weak self] in
-            self?.observeStoreForChanges()
+        let pollingTimer = pollingInterval.map { interval in
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(15))
+            timer.setEventHandler { [weak self] in
+                self?.observeStoreForChanges()
+            }
+            return timer
         }
         self.pollingTimer = pollingTimer
         stateLock.unlock()
         source.resume()
-        pollingTimer.resume()
+        pollingTimer?.resume()
         return true
+    }
+
+    /// Performs one polling read now, on the monitor queue.
+    internal func pollNow() {
+        queue.sync { observeStoreForChanges() }
     }
 
     internal func stop() {

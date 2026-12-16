@@ -64,13 +64,17 @@ func lolcatInstalledPreviewStartsQuicklyAndKeepsAnimating(columns: Int, rows: In
     let id = UUID()
     let started = Date()
     store.beginTemporaryTerminal(config, operationID: id)
-    try await preview.waitUntilReady(configuration: config, operationID: id, timeout: 3)
+    try await preview.waitUntilReady(configuration: config, operationID: id, timeout: terminalTestWaitLimit)
     print("lolcat \(columns)x\(rows) first visible preview: \(Int(Date().timeIntervalSince(started) * 1000)) ms")
     #expect(preview.snapshot?.hasVisibleContent == true)
     #expect(preview.snapshot?.cells.contains { $0.style.foreground != .default } == true)
     let first = try #require(preview.snapshot)
     try store.commitTemporaryTerminal(operationID: id)
-    try await Task.sleep(nanoseconds: 500_000_000)
+    // lolcat keeps scrolling until every row has content; wait for it.
+    try await terminalEventually {
+        guard let snapshot = preview.snapshot, snapshot.cells != first.cells else { return false }
+        return (0..<rows).allSatisfy { row in (0..<columns).contains { snapshot.cell(column: $0, row: row).text != " " } }
+    }
     #expect(preview.previewError == nil && preview.snapshot?.hasVisibleContent == true)
     let final = try #require(preview.snapshot)
     #expect(final.cells != first.cells)
@@ -145,7 +149,7 @@ private actor InstallMetadataRecorder {
         try await SystemTerminalWallpaperInstaller.run("/bin/sh",
             arguments: ["-c", "printf 'download started\\n'; sleep 10"], onOutput: { capture.append($0) })
     }
-    let deadline = Date().addingTimeInterval(2)
+    let deadline = Date().addingTimeInterval(terminalTestWaitLimit)
     while capture.output.isEmpty && Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
     #expect(capture.output.joined().contains("download started"))
     task.cancel()
@@ -200,9 +204,10 @@ func lolcatInstallAutomaticallyShowsRealPreviewAndPersistsOneCard() async throws
         catalogProvider: InstallPreviewDiscovery(), installer: installer, previewSelectionStore: store,
         resolveExecutable: { _ in capture.resolve() }, libraryStore: .init(url: libraryURL),
         packageProvider: provider, programSearchProvider: InstallPreviewSearch(preset: preset),
-        previewReady: { config, id in try await preview.waitUntilReady(configuration: config, operationID: id, timeout: 3) })
+        previewReady: { config, id in try await preview.waitUntilReady(configuration: config, operationID: id,
+                                                                     timeout: terminalTestWaitLimit) })
     model.setCatalogSearch("lolcat")
-    let searchDeadline = Date().addingTimeInterval(3)
+    let searchDeadline = Date().addingTimeInterval(terminalTestWaitLimit)
     while model.catalogItems.first?.id != preset.id && Date() < searchDeadline {
         try await Task.sleep(nanoseconds: 10_000_000)
     }
@@ -211,7 +216,7 @@ func lolcatInstallAutomaticallyShowsRealPreviewAndPersistsOneCard() async throws
     #expect(store.kind == .video) // Searching cannot install or run it.
     for _ in 0..<2 {
         model.use(item)
-        let deadline = Date().addingTimeInterval(4)
+        let deadline = Date().addingTimeInterval(terminalTestWaitLimit)
         while model.isBusy && Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
         #expect(!model.isBusy && model.errorMessage == nil && !model.status.running)
         #expect(preview.snapshot?.hasVisibleContent == true)

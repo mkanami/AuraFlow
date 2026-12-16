@@ -216,7 +216,7 @@ func terminalDeferredUpgradeRetriesWhenTheExistingProcessUnlocksWithoutAGUIReope
     let viewModel = TerminalWallpaperViewModel(controller: controller, resolveExecutable: { _ in nil },
         sessionEventCenter: events, runtimeRecoveryInterval: 0.05)
     events.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
-    let deadline = Date().addingTimeInterval(3)
+    let deadline = Date().addingTimeInterval(terminalTestWaitLimit)
     while controller.deferredUpdateChecks == 0 {
         try #require(Date() < deadline)
         try await Task.sleep(for: .milliseconds(5))
@@ -353,7 +353,7 @@ func terminalSettingsEditsStillPersistButMessagesCannotOverwriteSelection() asyn
     viewModel.fontSize = 20
     viewModel.fontSize = 24
     viewModel.textScale = 1.5
-    let deadline = Date().addingTimeInterval(2)
+    let deadline = Date().addingTimeInterval(terminalTestWaitLimit)
     while store.terminalConfiguration?.render.fontSize != 24
             || store.terminalConfiguration?.render.textScale != 1.5 {
         #expect(Date() < deadline)
@@ -485,12 +485,7 @@ private func waitForCatalogDiscovery(
     _ viewModel: TerminalWallpaperViewModel,
     recorder: TerminalDiscoveryRecorder
 ) async throws {
-    for _ in 0..<50 {
-        if recorder.count > 0 && !viewModel.catalogIsLoading {
-            return
-        }
-        try await Task.sleep(nanoseconds: 100_000_000)
-    }
+    try await terminalEventually { recorder.count > 0 && !viewModel.catalogIsLoading }
 }
 
 @Test @MainActor
@@ -688,7 +683,7 @@ func terminalDiscoveredSearchDoesNotRunOrInstallAndRejectsUnregisteredItem() asy
     )
 
     viewModel.setCatalogSearch("mytool")
-    try await Task.sleep(nanoseconds: 300_000_000)
+    try await waitForCatalogDiscovery(viewModel, recorder: recorder)
     #expect(viewModel.catalogItems.map(\.id) == ["local:true"])
     #expect(recorder.count == 1)
     #expect(installer.calls.isEmpty && controller.startCount == 0 && previewStore.kind == .video)
@@ -790,8 +785,7 @@ private struct StubAvailableAnimationPackages: TerminalAnimationPackageProviding
 
 @MainActor
 private func waitForTerminalAction(_ viewModel: TerminalWallpaperViewModel) async throws {
-    let deadline = Date().addingTimeInterval(3)
-    while viewModel.isBusy && Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
+    try await terminalEventually { !viewModel.isBusy }
     #expect(!viewModel.isBusy)
 }
 
@@ -858,10 +852,9 @@ private func crossKindFixture(_ name: String) throws -> (AppViewModel, MockNativ
 @MainActor
 private func settleCrossKind(_ model: AppViewModel, _ terminal: TerminalWallpaperViewModel,
                              until condition: () -> Bool) async throws {
-    for _ in 0..<200 {
-        if condition(), !model.isReplacingWallpaper, !terminal.isBusy, !model.isLifecycleBusy,
-           !model.lifecycleViewModel.hasActiveOrPendingLifecycleOperation { return }
-        try await Task.sleep(for: .milliseconds(20))
+    try await terminalEventually(pollNanoseconds: 20_000_000) {
+        condition() && !model.isReplacingWallpaper && !terminal.isBusy && !model.isLifecycleBusy
+            && !model.lifecycleViewModel.hasActiveOrPendingLifecycleOperation
     }
 }
 
@@ -1206,11 +1199,10 @@ private func preview(_ terminal: TerminalWallpaperViewModel, _ selection: Wallpa
 @MainActor
 private func settlePlacement(_ model: AppViewModel, _ terminal: TerminalWallpaperViewModel,
                              until condition: () -> Bool) async throws {
-    for _ in 0..<300 {
-        if condition(), !model.isReplacingWallpaper, !terminal.isBusy, !model.isLifecycleBusy,
-           !model.lifecycleViewModel.hasActiveOrPendingLifecycleOperation { return }
-        try await Task.sleep(for: .milliseconds(20))
-    }
+    if try await terminalEventually(pollNanoseconds: 20_000_000, {
+        condition() && !model.isReplacingWallpaper && !terminal.isBusy && !model.isLifecycleBusy
+            && !model.lifecycleViewModel.hasActiveOrPendingLifecycleOperation
+    }) { return }
     Issue.record("The arrangement did not settle: \(model.currentArrangement)")
 }
 

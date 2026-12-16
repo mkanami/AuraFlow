@@ -20,7 +20,8 @@ private func previewChildIsStopped(_ pid: Int) -> Bool {
         .trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("T")
 }
 
-@MainActor private func awaitPreviewActivity(timeout: TimeInterval = 4, _ condition: () -> Bool) async throws {
+@MainActor private func awaitPreviewActivity(timeout: TimeInterval = terminalTestWaitLimit,
+                                             _ condition: () -> Bool) async throws {
     let deadline = Date().addingTimeInterval(timeout)
     while !condition() {
         try #require(Date() < deadline, "Preview and Desktop pause must react independently")
@@ -43,8 +44,13 @@ struct TerminalPreviewAutopauseTests {
             workingDirectory: root.path), render: .init(columns: 20, rows: 4, maxFPS: 15),
             behavior: .init(pauseOnFullscreen: true))
         try store.saveConfig(config)
+        // The preview's visibility lease lasts 2 s of this clock. Frozen, it
+        // cannot lapse while a loaded machine delays the preview's renewals,
+        // and only the preview's own messages can pause or resume the child.
+        let leaseClock = TerminalTestClock()
         let agent = TerminalWallpaperAgentDelegate(configurationURL: store.configURL, managesLockScreenPresentation: false,
-            screensProvider: { [] }, fullscreenApplicationIsActive: { true })
+            screensProvider: { [] }, fullscreenApplicationIsActive: { true },
+            previewActivityUptime: { leaseClock.now })
         agent.applicationDidFinishLaunching(.init(name: NSApplication.didFinishLaunchingNotification))
         let selection = WallpaperPreviewSelectionStore(selectionURL: root.appendingPathComponent("selection.json"))
         var visible = true
@@ -68,7 +74,7 @@ struct TerminalPreviewAutopauseTests {
         #expect(!previewChildIsStopped(child), "The source must keep producing frames for the visible preview")
         let ticks = root.appendingPathComponent("ticks")
         let count = try Data(contentsOf: ticks).count
-        try await Task.sleep(for: .milliseconds(250))
+        try await awaitPreviewActivity { ((try? Data(contentsOf: ticks))?.count ?? 0) > count }
         #expect(try Data(contentsOf: ticks).count > count)
         #expect(preview.sharedFrame == descriptor && preview.snapshot == nil)
         #expect(try String(contentsOf: root.appendingPathComponent("starts"), encoding: .utf8) == "x",
@@ -76,7 +82,7 @@ struct TerminalPreviewAutopauseTests {
 
         visible = false
         preview.previewVisibilityDidChange()
-        try await awaitPreviewActivity(timeout: 0.75) { previewChildIsStopped(child) }
+        try await awaitPreviewActivity { previewChildIsStopped(child) }
         let unrelated = TerminalPreviewActivityMessage(agentPID: Int(Int32.max), clientPID: Int(getpid()), isVisible: true)
         DistributedNotificationCenter.default().postNotificationName(
             TerminalWallpaperRuntimeNotifications.previewActivityDidChange, object: nil,
@@ -85,7 +91,7 @@ struct TerminalPreviewAutopauseTests {
         #expect(previewChildIsStopped(child), "A preview belonging to a different runtime cannot resume this producer")
         visible = true
         preview.previewVisibilityDidChange()
-        try await awaitPreviewActivity(timeout: 0.75) { !previewChildIsStopped(child) }
+        try await awaitPreviewActivity { !previewChildIsStopped(child) }
         #expect(agent.fullscreenPausePolicy.isPaused, "Showing the preview must not unpause the Desktop")
 
         try store.setPlaybackPaused(true)

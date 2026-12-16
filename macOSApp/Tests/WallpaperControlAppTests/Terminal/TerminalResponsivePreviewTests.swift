@@ -33,7 +33,7 @@ import Testing
         let expected = TerminalRenderGeometry.viewportGrid(configuration: config.render,
             logicalWidth: 153 * metrics.width, logicalHeight: 48 * metrics.height, cellWidth: metrics.width, lineHeight: metrics.height)
         var complete = false
-        let deadline = Date().addingTimeInterval(4)
+        let deadline = Date().addingTimeInterval(terminalTestWaitLimit)
         while Date() < deadline {
             if let snapshot = preview.snapshot, snapshot.columns == expected.columns, snapshot.rows == expected.rows {
                 let footer = (0..<snapshot.columns).map { snapshot.cell(column: $0, row: snapshot.rows - 1).text }.joined()
@@ -66,13 +66,14 @@ func terminalScalePreviewKeepsGridAndChildAfterViewportResize(live: Bool) async 
     let config = TerminalWallpaperConfig(command: .init(executable: "/bin/sh", arguments: ["-c", script, "fixture", starts.path]),
         render: .init(columns: 153, rows: 48, fontSize: 18, textScale: 1))
     selection.selectTerminal(config)
-    let initialDeadline = Date().addingTimeInterval(3)
-    while preview.snapshot?.hasVisibleContent != true, Date() < initialDeadline {
-        try await Task.sleep(nanoseconds: 10_000_000)
+    // A one-shot fixture must also have exited, so its final image is the
+    // one the resize below has to keep.
+    try await terminalEventually {
+        preview.snapshot?.hasVisibleContent == true && (live || preview.previewProcessExitCode == 0)
     }
     let initial = try #require(preview.snapshot)
     #expect(initial.hasVisibleContent)
-    if !live { try await Task.sleep(nanoseconds: 150_000_000) }
+    if !live { #expect(preview.previewProcessExitCode == 0) }
     preview.updateViewportSize(CGSize(width: 480, height: 760))
     try await Task.sleep(nanoseconds: 150_000_000)
     let resized = try #require(preview.snapshot)

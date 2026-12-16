@@ -3256,8 +3256,11 @@ func completedIsolatedStartPreparesBothNativeSurfacesBeforeTheNextLock(entry: St
 
     let latestUserStoreURL = fixture.stateURL
         .appendingPathComponent("Index.latest-user.plist")
+    // The store watcher captures the journal asynchronously. Wait for it
+    // with an upper bound that a loaded machine cannot reach.
     var captured = false
-    for _ in 0..<10 {
+    let captureDeadline = Date().addingTimeInterval(20)
+    while Date() < captureDeadline {
         if FileManager.default.fileExists(atPath: latestUserStoreURL.path) {
             captured = true
             break
@@ -3331,8 +3334,11 @@ func completedIsolatedStartPreparesBothNativeSurfacesBeforeTheNextLock(entry: St
 
     let latestUserStoreURL = fixture.stateURL
         .appendingPathComponent("Index.latest-user.plist")
+    // The store watcher captures the journal asynchronously. Wait for it
+    // with an upper bound that a loaded machine cannot reach.
     var captured = false
-    for _ in 0..<20 {
+    let captureDeadline = Date().addingTimeInterval(20)
+    while Date() < captureDeadline {
         if FileManager.default.fileExists(atPath: latestUserStoreURL.path) {
             captured = true
             break
@@ -3414,8 +3420,11 @@ func completedIsolatedStartPreparesBothNativeSurfacesBeforeTheNextLock(entry: St
 
     let latestUserStoreURL = fixture.stateURL
         .appendingPathComponent("Index.latest-user.plist")
+    // The store watcher captures the journal asynchronously. Wait for it
+    // with an upper bound that a loaded machine cannot reach.
     var captured = false
-    for _ in 0..<20 {
+    let captureDeadline = Date().addingTimeInterval(20)
+    while Date() < captureDeadline {
         if FileManager.default.fileExists(atPath: latestUserStoreURL.path) {
             captured = true
             break
@@ -3479,8 +3488,11 @@ func completedIsolatedStartPreparesBothNativeSurfacesBeforeTheNextLock(entry: St
 
     let latestUserStoreURL = fixture.stateURL
         .appendingPathComponent("Index.latest-user.plist")
+    // The store watcher captures the journal asynchronously. Wait for it
+    // with an upper bound that a loaded machine cannot reach.
     var captured = false
-    for _ in 0..<20 {
+    let captureDeadline = Date().addingTimeInterval(20)
+    while Date() < captureDeadline {
         if FileManager.default.fileExists(atPath: latestUserStoreURL.path) {
             captured = true
             break
@@ -4093,10 +4105,15 @@ func incompleteIsolatedGenerationRecoversWithoutRepeatingProviderRestarts(entry:
     let laterData = try plistData("aerial")
     try initialData.write(to: storeURL, options: .atomic)
 
+    // Production reads the store every 50 ms, inside the ~65 ms that an image
+    // route can survive before WallpaperAgent reasserts Aerial. The read
+    // itself is driven by the test, so a busy queue cannot skip it.
+    #expect(WallpaperStoreChangeMonitor.defaultPollingInterval == .milliseconds(50))
     let snapshots = WallpaperStoreSnapshotBox()
     let monitor = WallpaperStoreChangeMonitor(
         directoryURL: root,
         storeURL: storeURL,
+        pollingInterval: nil,
         callback: { snapshots.append($0) }
     )
     let started = monitor.start()
@@ -4104,18 +4121,12 @@ func incompleteIsolatedGenerationRecoversWithoutRepeatingProviderRestarts(entry:
     guard started else { return }
     defer { monitor.stop() }
 
-    // Let the polling timer settle, then rewrite the store again before the
+    // One polling read lands between two replacements, before the
     // directory-event debounce can fire. The callback must retain the image
     // snapshot observed at the first write, not reread the later Aerial data.
-    try await Task.sleep(nanoseconds: 100_000_000)
     try changedData.write(to: storeURL, options: .atomic)
-    try await Task.sleep(nanoseconds: 65_000_000)
+    monitor.pollNow()
     try laterData.write(to: storeURL, options: .atomic)
-
-    for _ in 0..<20 {
-        if snapshots.contains(changedData) { break }
-        try await Task.sleep(nanoseconds: 20_000_000)
-    }
     #expect(snapshots.contains(changedData))
 }
 

@@ -81,7 +81,7 @@ struct TerminalLockScreenProgramTests {
         agent.applicationDidFinishLaunching(.init(name: NSApplication.didFinishLaunchingNotification))
         presentation.start()
         func until(line: Int = #line, _ condition: () -> Bool) async throws {
-            let deadline = Date().addingTimeInterval(6)
+            let deadline = Date().addingTimeInterval(terminalTestWaitLimit)
             while !condition() {
                 let expired = Date() >= deadline
                 try #require(!expired, "Waiting at line \(line), Lock Screen colors: \(String(describing: lockFrameColors()))")
@@ -167,7 +167,7 @@ struct TerminalLockScreenProgramTests {
         agent.applicationDidFinishLaunching(.init(name: NSApplication.didFinishLaunchingNotification))
         agent.lockScreenStateChanged(true)
         func until(line: Int = #line, _ condition: () -> Bool) async throws {
-            let deadline = Date().addingTimeInterval(6)
+            let deadline = Date().addingTimeInterval(terminalTestWaitLimit)
             while !condition() {
                 let expired = Date() >= deadline
                 try #require(!expired, "Waiting at line \(line), Lock Screen colors: \(String(describing: lockFrameColors()))")

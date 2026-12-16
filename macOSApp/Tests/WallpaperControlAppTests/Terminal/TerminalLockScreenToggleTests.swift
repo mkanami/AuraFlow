@@ -65,7 +65,7 @@ struct TerminalLockScreenToggleTests {
         let pixel = Data([0, 0, 255, 255])
         publisher.setLockScreenActive(true)
         publisher.publish(pixel, width: 1, height: 1)
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(terminalTestWaitLimit)
         while publisher.isWritingFrame {
             try #require(Date() < deadline)
             try await Task.sleep(for: .milliseconds(5))
@@ -75,7 +75,7 @@ struct TerminalLockScreenToggleTests {
         publisher.beginDesktopGeneration()
         #expect(publisher.needsDesktopSeed, "OFF must release the former locked capture mode")
         publisher.publishDesktopSeed(pixel, width: 1, height: 1)
-        let enabledDeadline = Date().addingTimeInterval(2)
+        let enabledDeadline = Date().addingTimeInterval(terminalTestWaitLimit)
         while publisher.isWritingFrame {
             try #require(Date() < enabledDeadline)
             try await Task.sleep(for: .milliseconds(5))

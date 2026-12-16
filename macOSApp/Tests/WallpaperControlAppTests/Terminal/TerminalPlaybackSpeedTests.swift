@@ -11,6 +11,19 @@ private final class NativeSpeedOutput: @unchecked Sendable {
     var count: Int { lock.lock(); defer { lock.unlock() }; return bytes.count }
 }
 
+/// Holds every speed settle window open until the test ends it, so a busy
+/// machine cannot close the window between two committed values.
+private final class SpeedSettleGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var opened = false
+    func open() { lock.withLock { opened = true } }
+    func wait() async {
+        while !lock.withLock({ opened }), !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+    }
+}
+
 @Suite(.serialized)
 struct TerminalPlaybackSpeedTests {
     private func config(_ executable: String, _ args: [String] = [], native: Double? = nil) -> TerminalWallpaperConfig {
@@ -37,14 +50,12 @@ struct TerminalPlaybackSpeedTests {
             defer { try? FileManager.default.removeItem(at: root) }
             let selection = WallpaperPreviewSelectionStore(selectionURL: root.appendingPathComponent("selection.json"))
             selection.selectTerminal(config(binary.path, native: 5))
+            let settle = SpeedSettleGate()
             let model = TerminalWallpaperPreviewModel(selectionStore: selection,
                 runtimeStore: TerminalWallpaperRuntimeStore(appSupportURL: root.appendingPathComponent("runtime")),
-                windowIsVisible: { true })
+                windowIsVisible: { true }, speedSettleDelay: { await settle.wait() })
             func text() -> String { model.snapshot?.cells.prefix(40).map(\.text).joined() ?? "" }
-            for _ in 0..<100 {
-                if text().contains("SPEED:05") { break }
-                try await Task.sleep(nanoseconds: 20_000_000)
-            }
+            try await terminalEventually(pollNanoseconds: 20_000_000) { text().contains("SPEED:05") }
             #expect(text().contains("SPEED:05"))
             let oldGeneration = model.previewGeneration
             selection.setAdjustingTerminalSpeed(true)
@@ -60,16 +71,16 @@ struct TerminalPlaybackSpeedTests {
             selection.setAdjustingTerminalSpeed(false)
             try await Task.sleep(nanoseconds: 100_000_000)
             #expect(text().contains("SPEED:05"))
-            for _ in 0..<100 {
-                if text().contains("SPEED:03") { break }
-                try await Task.sleep(nanoseconds: 20_000_000)
-            }
+            // End the settle window only now: the earlier value was replaced
+            // inside it, however long the steps above took.
+            settle.open()
+            try await terminalEventually(pollNanoseconds: 20_000_000) { text().contains("SPEED:03") }
             #expect(text().contains("SPEED:03"))
             #expect((model.snapshot?.revision ?? 0) > oldRevision)
             #expect(model.previewGeneration == (name == "cmatrix" ? oldGeneration : oldGeneration + 2))
             selection.setTerminalNativeSpeed(9)
             selection.selectVideo()
-            try await Task.sleep(nanoseconds: 400_000_000)
+            try await terminalEventually { model.configuration == nil && model.snapshot == nil }
             #expect(model.configuration == nil)
             #expect(model.snapshot == nil)
         }
@@ -170,7 +181,7 @@ struct TerminalPlaybackSpeedTests {
         let script = "stty raw -echo; if test -z \"${DYLD_INSERT_LIBRARIES-}${AURAFLOW_TERMINAL_CLOCK_CONTROL-}${AURAFLOW_TERMINAL_CLOCK_BIN-}\"; then printf clean; fi; printf ready; dd bs=1 count=1 2>/dev/null; printf done; sleep 2"
         let pid = try session.start(command: TerminalCommandConfiguration(executable: "/bin/sh", arguments: ["-c", script]),
                                     columns: 80, rows: 24, onData: { output.append($0) }, onExit: { _ in })
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = Date().addingTimeInterval(terminalTestWaitLimit)
         while !output.text.contains("ready"), Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
         #expect(output.text.contains("cleanready"))
         try session.writeInput(Data("2".utf8))
@@ -249,13 +260,13 @@ struct TerminalPlaybackSpeedTests {
             defer { session.stop() }
             let pid = try session.start(command: TerminalNativeSpeed.launchCommand(for: selected), columns: 100, rows: 32,
                                         onData: { output.append($0) }, onExit: { _ in })
-            Thread.sleep(forTimeInterval: 0.35)
+            terminalEventuallyBlocking { output.count > 0 }
             #expect(output.count > 0)
             #expect(session.childPID == pid)
             if TerminalNativeSpeed.profile(for: selected.command) == .cmatrix {
                 try session.writeInput(Data("1".utf8))
                 let before = output.count
-                Thread.sleep(forTimeInterval: 0.2)
+                terminalEventuallyBlocking { output.count > before }
                 #expect(output.count > before)
                 #expect(session.childPID == pid)
             }

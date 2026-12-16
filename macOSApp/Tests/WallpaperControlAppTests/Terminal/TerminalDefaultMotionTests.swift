@@ -42,16 +42,12 @@ func installedVisualProgramsKeepChangingInOnePTYByDefault(name: String) async th
     let pid = try session.start(command: .init(executable: executable), columns: 80, rows: 24,
                                 onData: { capture.feed($0) }, onExit: { capture.finish($0) })
     defer { session.stop() }
-    let deadline = Date().addingTimeInterval(5)
-    while !capture.read().0.hasVisibleContent && capture.read().1 == nil && Date() < deadline {
-        try await Task.sleep(nanoseconds: 20_000_000)
+    try await terminalEventually(pollNanoseconds: 20_000_000) {
+        capture.read().0.hasVisibleContent || capture.read().1 != nil
     }
     let (first, exit, _) = capture.read()
     try #require(exit == nil && first.hasVisibleContent, "\(name): launch failed, exit \(String(describing: exit))")
-    let animationDeadline = Date().addingTimeInterval(3)
-    while capture.read().0.cells == first.cells && Date() < animationDeadline {
-        try await Task.sleep(nanoseconds: 50_000_000)
-    }
+    try await terminalEventually(pollNanoseconds: 50_000_000) { capture.read().0.cells != first.cells }
     #expect(capture.read().0.cells != first.cells, "\(name) should keep moving")
     #expect(capture.read().1 == nil && session.childPID == pid)
 }
@@ -63,31 +59,28 @@ func installedVisualProgramsKeepChangingInOnePTYByDefault(name: String) async th
     let pid = try session.start(command: .init(executable: executable), columns: 80, rows: 24,
                                 onData: { capture.feed($0) }, onExit: { capture.finish($0) })
     defer { session.stop() }
-    try await Task.sleep(nanoseconds: 600_000_000)
+    try await terminalEventually(pollNanoseconds: 20_000_000) { capture.read().0.hasVisibleContent }
     #expect(capture.read().0.hasVisibleContent)
     try session.setPaused(true)
-    try await Task.sleep(nanoseconds: 150_000_000)
+    let master = try #require(session.masterFileDescriptor)
+    #expect(try await terminalStoppedOutputDrains(pid: pid, master: master) { capture.read().2 })
     let frozen = capture.read()
     try await Task.sleep(nanoseconds: 300_000_000)
     #expect(capture.read().2 == frozen.2)
     capture.resize(columns: 100, rows: 30)
     try session.resize(columns: 100, rows: 30)
     try session.setPaused(false)
-    let deadline = Date().addingTimeInterval(3)
-    while Date() < deadline {
+    try await terminalEventually(pollNanoseconds: 20_000_000) {
         let snapshot = capture.read().0
-        if (0..<100).contains(where: { snapshot.cell(column: $0, row: 29).text != " " }) { break }
-        try await Task.sleep(nanoseconds: 20_000_000)
+        return capture.read().2 > frozen.2
+            && (0..<100).contains(where: { snapshot.cell(column: $0, row: 29).text != " " })
     }
     #expect(capture.read().2 > frozen.2)
     #expect((0..<100).contains { capture.read().0.cell(column: $0, row: 29).text != " " })
     #expect(session.childPID == pid && capture.read().1 == nil)
     session.stop()
     #expect(session.childPID == nil)
-    let stopDeadline = Date().addingTimeInterval(2)
-    while kill(pid, 0) == 0 && Date() < stopDeadline {
-        try await Task.sleep(nanoseconds: 10_000_000)
-    }
+    try await terminalEventually { kill(pid, 0) != 0 }
     #expect(kill(pid, 0) == -1 && errno == ESRCH)
 }
 
@@ -103,10 +96,17 @@ func installedVisualProgramsKeepChangingInOnePTYByDefault(name: String) async th
         try session.start(command: .init(executable: "/bin/sh", arguments: ["-c", script]), columns: 80, rows: 24,
                           onData: { capture.feed($0) }, onExit: { capture.finish($0) })
         defer { session.stop() }
-        try await Task.sleep(nanoseconds: 200_000_000)
+        // A one-shot command must have finished and been reaped; a live one
+        // must have painted. Neither depends on how fast this machine is.
+        try await terminalEventually(pollNanoseconds: 20_000_000) {
+            capture.read().0.hasVisibleContent && (live || (capture.read().1 != nil && session.childPID == nil))
+        }
         let first = capture.read()
         #expect(first.0.hasVisibleContent)
+        // A one-shot command stays as it is for this whole window; a live
+        // command changes within it however late it is scheduled.
         try await Task.sleep(nanoseconds: 300_000_000)
+        if live { try await terminalEventually { capture.read().0.cells != first.0.cells } }
         let later = capture.read()
         if live {
             #expect(later.0.cells != first.0.cells && later.1 == nil)

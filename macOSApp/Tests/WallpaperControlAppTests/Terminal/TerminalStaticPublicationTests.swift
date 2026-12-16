@@ -40,50 +40,55 @@ import Testing
 
 /// Real PTY → parser → Metal → PNG/IOSurface, without touching the user's
 /// configuration, saver route, library, or native Lock Screen assertions.
-@Test @MainActor func terminalStaticUnamePublishesNonblackLockFrameAfterChildExit() async throws {
-    try await checkTerminalPublication(
-        command: TerminalCommandConfiguration(executable: "/usr/bin/uname"),
-        staticOutput: true
-    )
-}
+/// Each case runs a real child process and the agent's Metal renderer while
+/// pumping AppKit. They run one at a time so they do not compete with each
+/// other for the GPU, the PTY reader and the main run loop.
+@Suite(.serialized) @MainActor struct TerminalLivePublicationTests {
+    @Test func terminalStaticUnamePublishesNonblackLockFrameAfterChildExit() async throws {
+        try await checkTerminalPublication(
+            command: TerminalCommandConfiguration(executable: "/usr/bin/uname"),
+            staticOutput: true
+        )
+    }
 
-@Test @MainActor func terminalLiveOutputDoesNotSeedAnEmptyTexture() async throws {
-    try await checkTerminalPublication(
-        command: TerminalCommandConfiguration(
-            executable: "/bin/sh",
-            arguments: ["-c", "sleep 0.2; while :; do printf '\\033[Hvisual frame'; sleep 0.05; done"]
-        ),
-        staticOutput: false
-    )
-}
+    @Test func terminalLiveOutputDoesNotSeedAnEmptyTexture() async throws {
+        try await checkTerminalPublication(
+            command: TerminalCommandConfiguration(
+                executable: "/bin/sh",
+                arguments: ["-c", "sleep 0.2; while :; do printf '\\033[Hvisual frame'; sleep 0.05; done"]
+            ),
+            staticOutput: false
+        )
+    }
 
-@Test @MainActor func terminalAnimatedLolcatPublishesFullLiveLockFrame() async throws {
-    guard let executable = TerminalExecutableLocator.resolve("lolcat") else { return }
-    try await checkTerminalPublication(
-        command: .init(executable: executable), staticOutput: false,
-        render: .init(pixelMode: .fixed, fixedWidth: 640, fixedHeight: 480,
-                      columns: 153, rows: 48, fontSize: 18, textScale: 1),
-        requireBottomContent: true
-    )
-}
+    @Test func terminalAnimatedLolcatPublishesFullLiveLockFrame() async throws {
+        guard let executable = TerminalExecutableLocator.resolve("lolcat") else { return }
+        try await checkTerminalPublication(
+            command: .init(executable: executable), staticOutput: false,
+            render: .init(pixelMode: .fixed, fixedWidth: 640, fixedHeight: 480,
+                          columns: 153, rows: 48, fontSize: 18, textScale: 1),
+            requireBottomContent: true
+        )
+    }
 
-@Test @MainActor func terminalStaticCompletionReplacesAnEarlierPartialSeed() async throws {
-    try await checkTerminalPublication(
-        command: .init(executable: "/bin/sh", arguments: ["-c",
-            "printf '\\033[Hfirst frame'; sleep 0.4; printf '\\033[48;2;128;255;64m\\033[2Jcomplete frame'"]),
-        staticOutput: true, requireBottomContent: true
-    )
-}
+    @Test func terminalStaticCompletionReplacesAnEarlierPartialSeed() async throws {
+        try await checkTerminalPublication(
+            command: .init(executable: "/bin/sh", arguments: ["-c",
+                "printf '\\033[Hfirst frame'; sleep 0.4; printf '\\033[48;2;128;255;64m\\033[2Jcomplete frame'"]),
+            staticOutput: true, requireBottomContent: true
+        )
+    }
 
-@Test @MainActor func terminalFailedAndEmptyCommandsDoNotPublishLockFrames() async throws {
-    try await checkTerminalPublication(
-        command: TerminalCommandConfiguration(executable: "/usr/bin/false"),
-        staticOutput: false, expectedFailure: "status 1"
-    )
-    try await checkTerminalPublication(
-        command: TerminalCommandConfiguration(executable: "/usr/bin/true"),
-        staticOutput: false, expectedFailure: "without visible output"
-    )
+    @Test func terminalFailedAndEmptyCommandsDoNotPublishLockFrames() async throws {
+        try await checkTerminalPublication(
+            command: TerminalCommandConfiguration(executable: "/usr/bin/false"),
+            staticOutput: false, expectedFailure: "status 1"
+        )
+        try await checkTerminalPublication(
+            command: TerminalCommandConfiguration(executable: "/usr/bin/true"),
+            staticOutput: false, expectedFailure: "without visible output"
+        )
+    }
 }
 
 @Test @MainActor func terminalDesktopSeedSettlesPartialStartupWithoutContinuousBackgroundEncoding() async throws {
@@ -95,10 +100,8 @@ import Testing
     defer { publisher.revoke() }
     let first = Data([0, 0, 255, 255]), complete = Data([0, 255, 0, 255])
     publisher.publishDesktopSeed(first, width: 1, height: 1)
-    let deadline = Date().addingTimeInterval(2)
-    while store.loadLockScreenHeartbeat() == nil && Date() < deadline {
-        try await Task.sleep(nanoseconds: 10_000_000)
-    }
+    try await terminalEventually { !publisher.isWritingFrame }
+    #expect(store.loadLockScreenHeartbeat() != nil)
     let original = try Data(contentsOf: store.lockScreenFrameURL)
     #expect(!publisher.needsDesktopSeed)
     now += 0.49
@@ -106,23 +109,15 @@ import Testing
     now += 0.02
     #expect(publisher.needsDesktopSeed)
     publisher.publishDesktopSeed(complete, width: 1, height: 1)
-    let updatedDeadline = Date().addingTimeInterval(2)
-    while (try? Data(contentsOf: store.lockScreenFrameURL)) == original && Date() < updatedDeadline {
-        try await Task.sleep(nanoseconds: 10_000_000)
-    }
+    try await terminalEventually { !publisher.isWritingFrame }
+    #expect(!publisher.isWritingFrame)
     #expect(try Data(contentsOf: store.lockScreenFrameURL) != original)
-    let completionDeadline = Date().addingTimeInterval(2)
-    while publisher.isWritingFrame && Date() < completionDeadline {
-        try await Task.sleep(nanoseconds: 10_000_000)
-    }
     for _ in 0..<2 {
         now += 0.51
         #expect(publisher.needsDesktopSeed)
         publisher.publishDesktopSeed(complete, width: 1, height: 1)
-        let writeDeadline = Date().addingTimeInterval(2)
-        while publisher.isWritingFrame && Date() < writeDeadline {
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
+        try await terminalEventually { !publisher.isWritingFrame }
+        #expect(!publisher.isWritingFrame)
     }
     now = 1010
     #expect(!publisher.needsDesktopSeed)
@@ -171,18 +166,19 @@ import Testing
         try? FileManager.default.removeItem(at: root)
     }
     delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
-    let deadline = Date().addingTimeInterval(5)
-    while Date() < deadline {
-        if let expectedFailure,
-           store.loadHealth()?.lastError?.contains(expectedFailure) == true { break }
-        if store.loadLockScreenHeartbeat() != nil,
-           store.loadSharedFrameDescriptor() != nil,
-           store.loadHealth()?.running == true,
-           !staticOutput || store.loadHealth()?.childRunning == false,
-           !requireBottomContent || terminalPNGHasBottomContent(store.lockScreenFrameURL) { break }
-        // Pump AppKit's timers and display pass, just as NSApplication.run does.
-        pumpTerminalAppKit()
-        try await Task.sleep(nanoseconds: 10_000_000)
+    // Pump AppKit's timers and display pass, just as NSApplication.run does.
+    // The heartbeat can precede the PNG: a shared GPU descriptor keeps the
+    // live source usable while its optional PNG is still being encoded.
+    try await terminalEventuallyPumpingAppKit {
+        if let expectedFailure {
+            return store.loadHealth()?.lastError?.contains(expectedFailure) == true
+        }
+        return store.loadLockScreenHeartbeat() != nil
+            && store.loadSharedFrameDescriptor() != nil
+            && store.loadHealth()?.running == true
+            && (!staticOutput || store.loadHealth()?.childRunning == false)
+            && terminalPNGIsReadable(store.lockScreenFrameURL)
+            && (!requireBottomContent || terminalPNGHasBottomContent(store.lockScreenFrameURL))
     }
     let health = try #require(store.loadHealth())
     if let expectedFailure {
@@ -207,11 +203,11 @@ import Testing
     if requireBottomContent { #expect(terminalPNGHasBottomContent(store.lockScreenFrameURL)) }
 
     // A completed CLI retains its publication lease and its final image.
+    // The health timer renews it every 2 s; wait for that renewal however
+    // late a loaded machine fires the timer.
     let heartbeat = try #require(store.loadLockScreenHeartbeat())
-    let leaseDeadline = Date().addingTimeInterval(2.5)
-    while Date() < leaseDeadline {
-        pumpTerminalAppKit()
-        try await Task.sleep(nanoseconds: 20_000_000)
+    try await terminalEventuallyPumpingAppKit {
+        (store.loadLockScreenHeartbeat()?.updatedAt ?? 0) > heartbeat.updatedAt
     }
     #expect((store.loadLockScreenHeartbeat()?.updatedAt ?? 0) > heartbeat.updatedAt)
     #expect(FileManager.default.fileExists(atPath: store.lockScreenFrameURL.path))
@@ -223,11 +219,8 @@ import Testing
         updated.render.columns = 25
         updated.render.rows = 6
         try store.saveCommand(TerminalWallpaperRuntimeCommand(action: .update, config: updated))
-        let resizeDeadline = Date().addingTimeInterval(3)
-        while (try? Data(contentsOf: store.lockScreenFrameURL)) == originalFrame,
-              Date() < resizeDeadline {
-            pumpTerminalAppKit()
-            try await Task.sleep(nanoseconds: 20_000_000)
+        try await terminalEventuallyPumpingAppKit {
+            (try? Data(contentsOf: store.lockScreenFrameURL)) != originalFrame
         }
         #expect(try Data(contentsOf: store.lockScreenFrameURL) != originalFrame)
         #expect(store.loadHealth()?.childRunning == false)
@@ -240,11 +233,8 @@ import Testing
             executable: "/usr/bin/printf", arguments: ["\\033[42m replacement frame"]
         )
         try store.saveCommand(TerminalWallpaperRuntimeCommand(action: .restart, config: updated))
-        let restartDeadline = Date().addingTimeInterval(3)
-        while (try? Data(contentsOf: store.lockScreenFrameURL)) == resizedFrame,
-              Date() < restartDeadline {
-            pumpTerminalAppKit()
-            try await Task.sleep(nanoseconds: 20_000_000)
+        try await terminalEventuallyPumpingAppKit {
+            (try? Data(contentsOf: store.lockScreenFrameURL)) != resizedFrame
         }
         #expect(try Data(contentsOf: store.lockScreenFrameURL) != resizedFrame)
     }
@@ -259,6 +249,7 @@ private func terminalPNGHasBottomContent(_ url: URL) -> Bool {
     return pixels[start...].enumerated().contains { index, value in index % 4 != 3 && value > 40 }
 }
 
-@MainActor private func pumpTerminalAppKit() {
-    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+private func terminalPNGIsReadable(_ url: URL) -> Bool {
+    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return false }
+    return CGImageSourceCreateImageAtIndex(source, 0, nil) != nil
 }

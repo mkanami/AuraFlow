@@ -27,7 +27,8 @@ import Testing
     process.standardOutput = output
     let execution = Task { try await runFirstFrameProbeProcess(process) }
     let timeout = Task.detached {
-        try await Task.sleep(nanoseconds: 10_000_000_000)
+        // A watchdog only; the probe normally exits in well under a second.
+        try await Task.sleep(nanoseconds: UInt64(terminalTestWaitLimit * 1_000_000_000))
         if process.isRunning { process.terminate() }
     }
     defer { timeout.cancel() }

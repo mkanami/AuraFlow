@@ -61,6 +61,11 @@ final class TerminalLockScreenPresentation {
         presentationQueueStorage = queue
         return queue
     }
+    /// Whether every requested presentation has finished, including its
+    /// failure backoff or saver retry bookkeeping.
+    var presentationQueueIsIdle: Bool { presentationQueueStorage?.isIdle ?? true }
+    /// The uptime at which a failed presentation is retried, if one is due.
+    var presentationRetryDeadline: TimeInterval? { retryAt }
     private func makePresentationQueue() -> LockScreenPresentationQueue<PresentationSurface> {
         let queue = LockScreenPresentationQueue<PresentationSurface> { [weak self] request, previous in
             guard let self else { throw CancellationError() }
@@ -90,6 +95,9 @@ final class TerminalLockScreenPresentation {
     private let sessionIsLocked: () -> Bool?
     private let screenSaverIsRunning: () -> Bool?
     private let uptime: () -> TimeInterval
+    /// The session poll that catches transitions no notification reported.
+    /// Tests lengthen it to prove a path works without the poll's help.
+    private let fallbackPollInterval: TimeInterval
     private let startScreenSaver: () -> Int32?
     private let routeRecovery: () throws -> Bool
     private let restoreUserDesktop: () throws -> Void
@@ -115,9 +123,11 @@ final class TerminalLockScreenPresentation {
         orderNativeWindow: @escaping @MainActor (NSWindow) -> Void = { $0.orderFrontRegardless() },
         runtimeStore: TerminalWallpaperRuntimeStore = TerminalWallpaperRuntimeStore(),
         routeCoordinator: ScreenSaverRouteRecovery? = nil,
-        shieldNotificationNames: [String] = ["com.apple.shieldWindowRaised", "com.apple.sessionagent.shieldWindowRaised"]
+        shieldNotificationNames: [String] = ["com.apple.shieldWindowRaised", "com.apple.sessionagent.shieldWindowRaised"],
+        fallbackPollInterval: TimeInterval = 0.25
     ) {
         self.sessionIsLocked = sessionIsLocked
+        self.fallbackPollInterval = fallbackPollInterval
         self.screenSaverIsRunning = screenSaverIsRunning ?? {
             guard presentationPreparer == nil, nativeDriver == nil, routeRecovery == nil else { return false }
             return Self.runningFunction?()
@@ -247,7 +257,7 @@ final class TerminalLockScreenPresentation {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in self?.recoverAfterSystemChange() }
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: fallbackPollInterval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in self?.pollSession() }
         }
         // Login recovery can start this helper after the secure screen is

@@ -675,6 +675,10 @@ final class TerminalWallpaperAgentDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// The interval of the poll that is running now, so tests can check how
+    /// soon an automatic pause is released without measuring wall time.
+    var activeFullscreenPollingInterval: TimeInterval? { fullscreenTimer?.timeInterval }
+
     private var fullscreenPollingInterval: TimeInterval {
         fullscreenPausePolicy.isPaused && !fullscreenPausePolicy.manuallyPaused ? 0.2 : 1
     }

@@ -30,6 +30,10 @@ public final class LockScreenPresentationQueue<Surface> {
     private var latestLocked: Bool?
     private var latestFailed = false
 
+    /// No request is waiting or being prepared, and every completion
+    /// callback for the last one has run.
+    public var isIdle: Bool { task == nil && pending == nil }
+
     public init(prepare: @escaping @MainActor (Request, Surface?) async throws -> Surface) {
         self.prepare = prepare
     }

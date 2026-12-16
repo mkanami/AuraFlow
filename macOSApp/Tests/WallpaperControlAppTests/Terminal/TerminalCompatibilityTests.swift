@@ -76,7 +76,17 @@ private final class TerminalOutputCapture: @unchecked Sendable {
     defer { session.stop() }
     let descriptor = try #require(session.masterFileDescriptor)
     #expect(fcntl(descriptor, F_GETFD) & FD_CLOEXEC != 0)
-    try await Task.sleep(nanoseconds: 1_000_000_000)
+    // Wait for the program's first screen instead of a fixed second; pipes
+    // must also have drawn a colored pipe.
+    try await terminalEventually(pollNanoseconds: 50_000_000) {
+        var parser = VTParser(columns: 80, rows: 24)
+        parser.feed(capture.read())
+        let cells = parser.grid.snapshot().cells
+        guard cells.contains(where: { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }) else { return false }
+        return id != "pipes" || cells.contains { cell in
+            cell.text.unicodeScalars.contains { (0x2500...0x257F).contains($0.value) } && cell.style.foreground != .default
+        }
+    }
     let data = capture.read()
     #expect(!data.isEmpty)
     #expect(!String(decoding: data, as: UTF8.self).contains("\\e["))
@@ -125,7 +135,7 @@ func terminalGPUFrame(
         view.update(snapshot: preceding, configuration: render)
     }
     view.update(snapshot: snapshot, configuration: render)
-    let deadline = Date().addingTimeInterval(4)
+    let deadline = Date().addingTimeInterval(terminalTestWaitLimit)
     while result == nil, Date() < deadline {
         view.draw(view.bounds)
         try await Task.sleep(nanoseconds: 20_000_000)
