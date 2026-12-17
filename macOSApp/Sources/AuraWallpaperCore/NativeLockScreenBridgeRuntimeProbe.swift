@@ -68,6 +68,7 @@ public enum NativeLockScreenBridgeRuntimeProbe {
 
     public static func verify(
         executableURL: URL,
+        arguments: [String] = [],
         timeout: TimeInterval = defaultTimeout
     ) throws -> NativeLockScreenBridgeRuntimeCapabilities {
         let inputPipe = Pipe()
@@ -75,6 +76,7 @@ public enum NativeLockScreenBridgeRuntimeProbe {
         let errorPipe = Pipe()
         let process = Process()
         process.executableURL = executableURL
+        process.arguments = arguments
         process.standardInput = inputPipe
         process.standardOutput = outputPipe
         process.standardError = errorPipe

@@ -319,9 +319,13 @@ private func makeRuntimeBridgeFixture(
             minorVersion: 0,
             patchVersion: 0
         ),
-        executableURL: fixture.executableURL,
-        privateFrameworkPaths: frameworkPaths,
-        timeout: 1.0
+        // Run the fixture through the system shell. Executing a freshly
+        // written script waits for macOS's malware scan, and syspolicyd has
+        // stalled that for minutes while the suite runs.
+        executableURL: URL(fileURLWithPath: "/bin/sh"),
+        arguments: [fixture.executableURL.path],
+        privateFrameworkPaths: frameworkPaths
+        // The production timeout: these tests check the handshake's verdict.
     )
 
     #expect(capabilities.availability == .available)
@@ -350,9 +354,13 @@ private func makeRuntimeBridgeFixture(
             minorVersion: 0,
             patchVersion: 0
         ),
-        executableURL: fixture.executableURL,
-        privateFrameworkPaths: frameworkPaths,
-        timeout: 1.0
+        // Run the fixture through the system shell. Executing a freshly
+        // written script waits for macOS's malware scan, and syspolicyd has
+        // stalled that for minutes while the suite runs.
+        executableURL: URL(fileURLWithPath: "/bin/sh"),
+        arguments: [fixture.executableURL.path],
+        privateFrameworkPaths: frameworkPaths
+        // The production timeout: these tests check the handshake's verdict.
     )
 
     #expect(capabilities.isAvailable == false)

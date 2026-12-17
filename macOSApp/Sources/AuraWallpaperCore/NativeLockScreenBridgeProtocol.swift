@@ -181,6 +181,7 @@ public enum NativeLockScreenBridgeCapabilityChecker {
         operatingSystemVersion: OperatingSystemVersion = ProcessInfo.processInfo
             .operatingSystemVersion,
         executableURL: URL?,
+        arguments: [String] = [],
         fileManager: FileManager = .default,
         privateFrameworkPaths: [String] = NativeLockScreenBridgeCapabilities
             .requiredPrivateFrameworkPaths,
@@ -214,6 +215,7 @@ public enum NativeLockScreenBridgeCapabilityChecker {
         do {
             _ = try NativeLockScreenBridgeRuntimeProbe.verify(
                 executableURL: executableURL,
+                arguments: arguments,
                 timeout: timeout
             )
             return staticCapabilities
