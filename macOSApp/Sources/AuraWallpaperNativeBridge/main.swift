@@ -10,6 +10,11 @@ private final class NativeLockScreenBridgeServer: NSObject, NSApplicationDelegat
     private var observers: [NSObjectProtocol] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // The bridge has no visible window until the Lock Screen shows, so
+        // macOS would nap it and start the saver after loginwindow chose.
+        LockEdgeResponsiveness.beginForProcessLifetime(
+            reason: "Start the Lock Screen saver before loginwindow chooses its background"
+        )
         NSApp.setActivationPolicy(.accessory)
         let workspace = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {

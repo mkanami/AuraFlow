@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- With a video on the Lock Screen alone, locking the Mac often showed your own Desktop picture instead of the video. Without a visible window, macOS put AuraFlow's helpers to sleep (App Nap), so they answered the lock 0.4 to 1 second late, after macOS had already chosen the Lock Screen background. The helpers now stay responsive; the Mac and its display still sleep as usual.
 - The window's close, minimize and zoom buttons sit inset from the rounded top-left corner, as in other macOS 26 apps, instead of low on the Speed row close to the window edge. The Speed and Volume panel keeps clear of them.
 - Setting or changing the Desktop video while a Terminal animation plays on the Lock Screen alone no longer stops and restarts the animation. The Desktop changed with several wallpaper-service restarts and a grey flash, and locking the Mac during that change showed a black screen for a few seconds before the animation came back. The animation now keeps the Lock Screen the whole time.
 - Removing the Desktop video while a Terminal animation plays on the Lock Screen now stops only the video. The animation keeps playing on the Lock Screen instead of being removed and started again.

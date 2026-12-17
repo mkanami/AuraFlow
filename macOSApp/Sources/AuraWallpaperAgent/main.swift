@@ -484,6 +484,11 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
         ProcessInfo.processInfo.disableAutomaticTermination(
             "AuraFlow wallpaper agent is active"
         )
+        // Without a visible window (Lock Screen only) macOS naps the agent
+        // and delivers the lock edge too late for loginwindow's choice.
+        LockEdgeResponsiveness.beginForProcessLifetime(
+            reason: "Answer the Lock Screen edge before loginwindow chooses its background"
+        )
         NSApp.setActivationPolicy(.accessory)
         // Commands belong to the process/session that received them. A saved
         // reload or termination from before reboot must not replay over the
