@@ -475,6 +475,20 @@ extension AppViewModel {
         apply(status: status)
     }
 
+    private func startDesktopVideo(_ url: URL, keepingLockScreenVideo lockURL: URL) async throws {
+        lifecycleViewModel.start(selectedVideoURL: url, hasPendingPreview: true, keepingLockScreenVideo: lockURL)
+        try await waitUntil("the video to start") {
+            self.desktopWallpaperKind == .video || self.lifecycleState == .failed
+        }
+        guard desktopWallpaperKind == .video else {
+            throw PlacementError.unsupported(alertMessage ?? "“\(displayTitle(.video(url)))” did not start.")
+        }
+        guard currentArrangement.lockScreen == .video(lockURL) else {
+            throw PlacementError.unsupported(alertMessage
+                ?? "The Lock Screen video did not stay. Choose it again with Set on Lock Screen.")
+        }
+    }
+
     /// Stops the video runtime alone while another runtime keeps the Lock
     /// Screen. A failed removal reports its own cause at once.
     private func removeDesktopVideo() async throws {
@@ -535,6 +549,13 @@ extension AppViewModel {
             // whole time; only the Desktop changes.
             if let desktop = current.desktop, desktop.kind != .video { try await removeRuntime(of: desktop) }
             try await startDesktopVideoBesideLockScreenTerminal(url)
+        case (.video(let url), .video(let lockURL)) where current.lockScreen == lock
+            && (lockScreenOnlyKind == .video || separateLockScreenVideoURL != nil || current.desktop == lock):
+            // The video runtime starts the Desktop's new video with the Lock
+            // Screen's own one already in place, so a lock at any moment of
+            // the change never shows the new Desktop video there.
+            if let desktop = current.desktop, desktop.kind != .video { try await removeRuntime(of: desktop) }
+            try await startDesktopVideo(url, keepingLockScreenVideo: lockURL)
         case (.terminal, .video) where lockScreenOnlyKind == .video
             && (lockRunsAlone || current.desktop == nil && current.lockScreen == lock):
             // A Desktop animation keeps the route of a Lock Screen-only video.

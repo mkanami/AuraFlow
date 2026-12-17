@@ -227,6 +227,10 @@ protocol WallpaperControlling: AnyObject, Sendable {
     func markNativeLockScreenBridgeUnavailable(reason: String)
     func status() throws -> ControlStatus
     func start(videoURL: URL?, speed: Double?) async throws -> ControlStatus
+    /// Starts `videoURL` on the Desktop while `keepingLockScreenVideo`, when
+    /// given, stays the Lock Screen's video the whole time: the Lock Screen
+    /// never shows the new Desktop video during the change.
+    func start(videoURL: URL?, speed: Double?, keepingLockScreenVideo: URL?) async throws -> ControlStatus
     func resume() throws -> ControlStatus
     func stop() throws -> ControlStatus
     func clearWallpaper() async throws -> ControlStatus
@@ -274,6 +278,14 @@ extension WallpaperControlling {
 }
 
 extension WallpaperControlling {
+    func start(videoURL: URL?, speed: Double?, keepingLockScreenVideo: URL?) async throws -> ControlStatus {
+        guard keepingLockScreenVideo == nil else {
+            throw NativeWallpaperControllerError.unavailable(
+                "This Mac can't keep a separate Lock Screen video while the Desktop changes.")
+        }
+        return try await start(videoURL: videoURL, speed: speed)
+    }
+
     func releaseLockScreenToTerminal() async throws -> ControlStatus {
         throw NativeWallpaperControllerError.unavailable("Lock Screen hand-over is unavailable.")
     }
@@ -1108,6 +1120,10 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
     }
 
     func start(videoURL: URL?, speed: Double?) async throws -> ControlStatus {
+        try await start(videoURL: videoURL, speed: speed, keepingLockScreenVideo: nil)
+    }
+
+    func start(videoURL: URL?, speed: Double?, keepingLockScreenVideo: URL?) async throws -> ControlStatus {
         try await asyncLifecycleGate.acquire()
         defer {
             Task { await asyncLifecycleGate.release() }
@@ -1155,6 +1171,20 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
             _ = try await VideoFrameBlendCache(appSupportURL: store.appSupportURL)
                 .prepare(URL(fileURLWithPath: nextConfig.video_path))
         }
+        // The Lock Screen's own video, unless it is the Desktop's new one.
+        let keptLockScreenVideo = keepingLockScreenVideo.map(\.standardizedFileURL).flatMap { url in
+            url.path == URL(fileURLWithPath: nextConfig.video_path).standardizedFileURL.path ? nil : url
+        }
+        if let keptLockScreenVideo {
+            guard FileManager.default.fileExists(atPath: keptLockScreenVideo.path) else {
+                throw NativeWallpaperControllerError.unavailable(
+                    "The Lock Screen video was not found: \(keptLockScreenVideo.path). Choose it again for the Lock Screen."
+                )
+            }
+            if nextConfig.blend_interpolation == true {
+                _ = try await VideoFrameBlendCache(appSupportURL: store.appSupportURL).prepare(keptLockScreenVideo)
+            }
+        }
 
         // The desktop backup is the last operation that can fail without
         // requiring a rollback. Keep the old lock-only route alive until this
@@ -1195,8 +1225,15 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
 
             try store.saveConfig(nextConfig)
             store.clearLockScreenOnlySource()
-            // Start plays one wallpaper on the Desktop and the Lock Screen.
-            store.clearDesktopLockScreenSource()
+            // Start plays one wallpaper on the Desktop and the Lock Screen,
+            // unless the Lock Screen keeps its own video beside it. That one
+            // is in place before the agent starts, so it never reads the
+            // Desktop's video for the Lock Screen.
+            if let keptLockScreenVideo {
+                try store.saveDesktopLockScreenSource(keptLockScreenVideo)
+            } else {
+                store.clearDesktopLockScreenSource()
+            }
             if !terminalRuntimeIsRunning() { try? store.saveLockScreenOwner(nil) }
 
             // Launch the Desktop route before preparing/installing the Lock
@@ -1220,7 +1257,19 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
             // wallpaper is applied to the Desktop and Lock Screen together.
             // The separate Lock button uses installLockScreenOnly() and is the
             // only path that leaves the user's Desktop untouched.
-            try await installLockScreenSaver(using: nextConfig)
+            if let keptLockScreenVideo {
+                // The Desktop's recovery frame is the new video's; the Lock
+                // Screen route is installed with its own video.
+                let blendCache = VideoFrameBlendCache(appSupportURL: store.appSupportURL)
+                let blend = nextConfig.blend_interpolation == true
+                _ = try store.ensureCurrentStillFrame(
+                    from: blendCache.playbackURL(for: URL(fileURLWithPath: nextConfig.video_path), enabled: blend))
+                try await installLockScreenSaver(
+                    videoURL: blendCache.playbackURL(for: keptLockScreenVideo, enabled: blend),
+                    ensureStillFrame: false, lockScreenOnly: false)
+            } else {
+                try await installLockScreenSaver(using: nextConfig)
+            }
             guard lockScreenPlatform.installationConfirmed else {
                 throw NativeWallpaperControllerError.unavailable(
                     "macOS did not confirm the Desktop and Lock Screen wallpaper configuration."

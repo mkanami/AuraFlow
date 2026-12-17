@@ -12,7 +12,7 @@ enum WallpaperLifecycleState: String, Equatable {
 }
 
 enum WallpaperLifecycleIntent: Equatable {
-    case start(URL, resume: Bool)
+    case start(URL, resume: Bool, keepingLockScreenVideo: URL? = nil)
     case resume
     case lock(URL)
     case stop(lockScreenOnly: Bool, staticImage: Bool)
@@ -128,7 +128,7 @@ final class LifecycleViewModel: ObservableObject {
         self.callbacks = callbacks
     }
 
-    func start(selectedVideoURL: URL?, hasPendingPreview: Bool) {
+    func start(selectedVideoURL: URL?, hasPendingPreview: Bool, keepingLockScreenVideo: URL? = nil) {
         guard !isPlaybackRunningForControls || hasPendingPreview else { return }
         guard let selectedVideoURL else {
             callbacks.setAlertMessage("Choose a video before starting.")
@@ -138,7 +138,8 @@ final class LifecycleViewModel: ObservableObject {
         submitLifecycle(
             .start(
                 selectedVideoURL,
-                resume: isPlaybackPaused && !hasPendingPreview
+                resume: isPlaybackPaused && !hasPendingPreview && keepingLockScreenVideo == nil,
+                keepingLockScreenVideo: keepingLockScreenVideo
             )
         )
     }
@@ -371,7 +372,7 @@ final class LifecycleViewModel: ObservableObject {
         }
 
         switch request.intent {
-        case .start(let sourceURL, let resume):
+        case .start(let sourceURL, let resume, let keptLockScreenVideo):
             if resume {
                 return try await executeResume(using: controller)
             }
@@ -380,7 +381,8 @@ final class LifecycleViewModel: ObservableObject {
                 : try await dependencies.prepareVideo(sourceURL)
             try ensureLifecycleMayCommit(request)
             let status = try await runAsync {
-                try await controller.start(videoURL: prepared.url, speed: nil)
+                try await controller.start(
+                    videoURL: prepared.url, speed: nil, keepingLockScreenVideo: keptLockScreenVideo)
             }
             return LifecycleResult(
                 status: status,

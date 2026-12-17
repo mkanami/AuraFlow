@@ -2657,6 +2657,7 @@ final class MockNativeWallpaperController: WallpaperControlling, @unchecked Send
 
     func start(videoURL: URL?, speed: Double?) throws -> ControlStatus {
         startCallCount += 1
+        startKeptLockScreenVideos.append(nil)
         if let videoURL {
             configuredVideoURL = videoURL
             lastConfiguredVideoURL = videoURL
@@ -2667,6 +2668,17 @@ final class MockNativeWallpaperController: WallpaperControlling, @unchecked Send
         statusLockScreenSource = nil
         statusShowOnLockScreen = true
         statusHealth = nil
+        return statusPayload(running: true, paused: false, health: nil)
+    }
+
+    /// The Lock Screen video each Start kept, nil for a plain Start.
+    var startKeptLockScreenVideos: [URL?] = []
+
+    func start(videoURL: URL?, speed: Double?, keepingLockScreenVideo: URL?) throws -> ControlStatus {
+        let status = try start(videoURL: videoURL, speed: speed)
+        startKeptLockScreenVideos[startKeptLockScreenVideos.count - 1] = keepingLockScreenVideo
+        guard let keepingLockScreenVideo else { return status }
+        statusLockScreenSource = keepingLockScreenVideo.standardizedFileURL
         return statusPayload(running: true, paused: false, health: nil)
     }
 

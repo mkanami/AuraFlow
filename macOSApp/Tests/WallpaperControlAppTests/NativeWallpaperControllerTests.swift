@@ -3288,3 +3288,44 @@ private func delayedLoginAgentStore(root: URL, agent: DelayedLoginAgent, helper:
 private func stringFromNullTerminated(_ buffer: [CChar]) -> String {
     String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
 }
+
+/// A new Desktop video while the Lock Screen keeps its own video: the
+/// separate Lock Screen source is in place before the agent starts and the
+/// Lock Screen route is installed with that video, never the Desktop's.
+/// A plain Start afterwards plays one video on both places again, and a
+/// failed Start keeps the Lock Screen-only route.
+@Test func aDesktopVideoStartedKeepingTheLockScreenVideoNeverInstallsItThere() async throws {
+    let fixture = try NativeRuntimeFixture("start-keeping-lock-video")
+    defer { fixture.cleanup() }
+    let installer = RecordingLockScreenSaverInstaller()
+    let controller = try NativeWallpaperController(
+        store: fixture.store, helperURL: fixture.helperURL, lockScreenSaverInstaller: installer)
+    let lockURL = fixture.root.appendingPathComponent("lock.png")
+    try FileManager.default.copyItem(at: fixture.videoURL, to: lockURL)
+    _ = try await controller.installLockScreenOnly(videoURL: lockURL)
+
+    installer.failNextDesktopInstall = true
+    await #expect(throws: (any Error).self) {
+        _ = try await controller.start(videoURL: fixture.videoURL, speed: nil, keepingLockScreenVideo: lockURL)
+    }
+    #expect(fixture.store.isLockScreenOnlyMode(), "A failed Start keeps the Lock Screen video playing")
+    #expect(fixture.store.loadDesktopLockScreenSource() == nil)
+
+    var sourceWhenTheRouteInstalls: URL?
+    installer.onInstallForDesktopAgent = { sourceWhenTheRouteInstalls = fixture.store.loadDesktopLockScreenSource() }
+    let status = try await controller.start(videoURL: fixture.videoURL, speed: nil, keepingLockScreenVideo: lockURL)
+    #expect(status.running)
+    #expect(installer.installedVideoURL?.standardizedFileURL == lockURL.standardizedFileURL)
+    #expect(sourceWhenTheRouteInstalls == lockURL.standardizedFileURL)
+    #expect(fixture.store.loadDesktopLockScreenSource() == lockURL.standardizedFileURL)
+    #expect(fixture.store.loadLockScreenOnlySource() == nil && !fixture.store.isLockScreenOnlyMode())
+    #expect(fixture.store.loadConfig().video_path == fixture.videoURL.standardizedFileURL.path)
+
+    _ = try await controller.start(videoURL: fixture.videoURL, speed: nil)
+    #expect(fixture.store.loadDesktopLockScreenSource() == nil)
+    #expect(installer.installedVideoURL?.standardizedFileURL == fixture.videoURL.standardizedFileURL)
+
+    // The Desktop's own video as the kept one is simply one video on both.
+    _ = try await controller.start(videoURL: fixture.videoURL, speed: nil, keepingLockScreenVideo: fixture.videoURL)
+    #expect(fixture.store.loadDesktopLockScreenSource() == nil)
+}

@@ -1511,3 +1511,68 @@ func eachPlaceKeepsItsWallpaperWhenTheOtherOneIsSet(first: PlacementOrderKind, s
         #expect(model.currentArrangement == wanted, "\(label): \(model.currentArrangement)")
     }
 }
+
+/// A new Desktop video while the Lock Screen plays its own video (alone, beside
+/// another Desktop video, or the same video on both places): the video
+/// runtime starts the new Desktop video with the Lock Screen's video already
+/// in place. It used to remove everything, start the new video on both
+/// places and then put the Lock Screen's video back, so a lock during those
+/// 10 seconds showed the new Desktop video there.
+@Test(arguments: ["lockOnly", "besideAnotherVideo", "sameOnBoth", "besideAnimation"]) @MainActor
+func aNewDesktopVideoNeverReachesTheLockScreenVideo(setup: String) async throws {
+    let (model, video, terminal, _, selection, videoURL, cleanup) =
+        try crossKindFixture("desktop-video-keeps-lock-video-\(setup)")
+    defer { cleanup() }
+    video.statusShowOnLockScreen = true
+    model.showOnLockScreenEnabled = true
+    let folder = videoURL.deletingLastPathComponent()
+    let lockURL = folder.appendingPathComponent("lock.mp4")
+    let otherURL = folder.appendingPathComponent("other-desktop.mp4")
+    let newURL = folder.appendingPathComponent("new-desktop.mp4")
+    for url in [lockURL, otherURL, newURL] {
+        FileManager.default.createFile(atPath: url.path, contents: Data(), attributes: nil)
+    }
+    switch setup {
+    case "besideAnotherVideo":
+        model.selectLocalVideoForPreview(otherURL)
+        model.place(.both)
+        try await settleCrossKind(model, terminal) { model.currentArrangement.desktop == .video(otherURL) }
+        model.selectLocalVideoForPreview(lockURL)
+        model.place(.lockScreen)
+    case "sameOnBoth":
+        model.selectLocalVideoForPreview(lockURL)
+        model.place(.both)
+    case "besideAnimation":
+        model.selectLocalVideoForPreview(lockURL)
+        model.place(.lockScreen)
+        try await settleCrossKind(model, terminal) { model.currentArrangement.lockScreen == .video(lockURL) }
+        selection.selectTerminal(.init(command: .init(executable: "/usr/bin/printf", arguments: ["desktop animation"])))
+        model.place(.desktop)
+        try await settleCrossKind(model, terminal) { terminal.status.running }
+    default:
+        model.selectLocalVideoForPreview(lockURL)
+        model.place(.lockScreen)
+    }
+    try await settleCrossKind(model, terminal) { model.currentArrangement.lockScreen == .video(lockURL) }
+    #expect(model.alertMessage == nil)
+
+    let clears = video.clearCallCount
+    let locks = video.lockCallCount
+    var lockScreens: [PlacedWallpaper?] = []
+    model.selectLocalVideoForPreview(newURL)
+    #expect(model.placementState(.desktop).enabled)
+    model.place(.desktop)
+    try await terminalEventually(pollNanoseconds: 2_000_000) {
+        lockScreens.append(model.currentArrangement.lockScreen)
+        return model.currentArrangement.desktop == .video(newURL) && !model.isReplacingWallpaper
+            && !terminal.isBusy && !model.isLifecycleBusy
+            && !model.lifecycleViewModel.hasActiveOrPendingLifecycleOperation
+    }
+    #expect(model.alertMessage == nil)
+    #expect(model.currentArrangement == .init(desktop: .video(newURL), lockScreen: .video(lockURL)))
+    #expect(!lockScreens.contains(.video(newURL)), "The Lock Screen never shows the new Desktop video")
+    #expect(video.clearCallCount == clears, "The Lock Screen video is never removed")
+    #expect(video.lockCallCount == locks, "nor installed again")
+    #expect(video.startKeptLockScreenVideos.last == lockURL.standardizedFileURL)
+    #expect(!terminal.status.running)
+}
