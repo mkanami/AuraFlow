@@ -1,25 +1,21 @@
 import AppKit
 import SwiftUI
 
-/// The row the window buttons share with the Speed/Volume bar.
+/// Where the close, minimize and zoom buttons sit: inset from the window's
+/// rounded top-left corner the way macOS 26 toolbar windows place them,
+/// at every window size, independent of the panels below.
 enum WindowButtonRowMetrics {
-    /// The bar's height before it has been measured.
-    static let defaultPlaybackBarHeight: CGFloat = 40
-
-    static func rowCenterFromTop(topOverlayPadding: CGFloat, playbackBarHeight: CGFloat) -> CGFloat {
-        (topOverlayPadding + playbackBarHeight / 2).rounded()
-    }
+    /// From the window's top edge to the buttons' centre.
+    static let centerFromTop: CGFloat = 23
+    /// From the window's left edge to the close button's left edge.
+    static let closeLeading: CGFloat = 15
+    /// From the window's left edge to the zoom button's right edge: the
+    /// three 14 pt buttons span 60 pt at macOS's native pitch.
+    static let rowTrailing: CGFloat = closeLeading + 60
 }
 
-struct PlaybackBarHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat? = nil
-    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
-        value = nextValue() ?? value
-    }
-}
-
-/// Where the close, minimize and zoom buttons go so that they sit on the same
-/// line as the playback bar, the way macOS centres them in a toolbar.
+/// Where the close, minimize and zoom buttons go and how tall the title bar
+/// container must be to hold them.
 struct WindowButtonRowLayout: Equatable {
     /// Height of the title bar container that holds the buttons.
     var containerHeight: CGFloat
@@ -31,7 +27,7 @@ struct WindowButtonRowLayout: Equatable {
     static let bottomMargin: CGFloat = 8
 
     /// - Parameters:
-    ///   - rowCenterFromTop: the playback bar's centre, from the window top.
+    ///   - rowCenterFromTop: the buttons' centre, from the window top.
     ///   - nativeTitlebarHeight: the title bar height macOS uses for this window.
     ///   - nativeButtonCenterFromTop: where macOS centres the buttons itself.
     ///   - buttonHeight: height of one window button.
@@ -49,8 +45,8 @@ struct WindowButtonRowLayout: Equatable {
     }
 }
 
-/// Keeps a window's own buttons centred on the playback bar while the window
-/// is resized, zoomed or restored. The buttons stay AppKit's: they keep their
+/// Keeps a window's own buttons at their corner inset while the window is
+/// resized, zoomed or restored. The buttons stay AppKit's: they keep their
 /// hover symbols, the key/inactive look and accessibility. AppKit puts them
 /// back at its default place on every title bar layout, so every layout pass
 /// is answered by moving them again.
@@ -75,10 +71,16 @@ final class WindowButtonRowAligner {
     private var nativeButtonCenterFromTop: CGFloat?
     private var isFullScreen = false
 
-    /// The playback bar's centre from the window top; nil keeps macOS's place.
-    var rowCenterFromTop: CGFloat? {
+    /// The buttons' centre from the window top; nil keeps macOS's place.
+    var rowCenterFromTop: CGFloat? = WindowButtonRowMetrics.centerFromTop {
         didSet { if rowCenterFromTop != oldValue { apply() } }
     }
+    /// The close button's left edge from the window's left edge; nil keeps
+    /// macOS's place. The other buttons keep their native pitch beside it.
+    var closeLeading: CGFloat? = WindowButtonRowMetrics.closeLeading {
+        didSet { if closeLeading != oldValue { apply() } }
+    }
+    private var nativeMinX: [NSWindow.ButtonType: CGFloat] = [:]
 
     private static let buttonTypes: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
 
@@ -90,6 +92,9 @@ final class WindowButtonRowAligner {
         else { return }
         nativeTitlebarHeight = container.frame.height
         nativeButtonCenterFromTop = titlebar.bounds.height - close.frame.midY
+        for type in Self.buttonTypes {
+            if let button = window.standardWindowButton(type) { nativeMinX[type] = button.frame.minX }
+        }
 
         let center = NotificationCenter.default
         var views: [NSView] = [container, titlebar]
@@ -116,9 +121,10 @@ final class WindowButtonRowAligner {
             })
         }
         isFullScreen = window.styleMask.contains(.fullScreen)
+        apply()
     }
 
-    /// Moves the buttons to the row. In full screen macOS shows them in its
+    /// Moves the buttons to their place. In full screen macOS shows them in its
     /// own sliding title bar, which keeps its native layout.
     func apply() {
         guard !isApplying, !isFullScreen,
@@ -144,10 +150,12 @@ final class WindowButtonRowAligner {
             height: layout.containerHeight
         )
         if container.frame != containerFrame { container.frame = containerFrame }
+        let shift = closeLeading.flatMap { leading in nativeMinX[.closeButton].map { leading - $0 } } ?? 0
         for type in Self.buttonTypes {
             guard let button = window.standardWindowButton(type) else { continue }
             let y = (titlebar.bounds.height - layout.buttonCenterFromTop - button.frame.height / 2).rounded()
-            if button.frame.minY != y { button.setFrameOrigin(NSPoint(x: button.frame.minX, y: y)) }
+            let x = ((nativeMinX[type] ?? button.frame.minX) + shift).rounded()
+            if button.frame.origin != NSPoint(x: x, y: y) { button.setFrameOrigin(NSPoint(x: x, y: y)) }
         }
     }
 }

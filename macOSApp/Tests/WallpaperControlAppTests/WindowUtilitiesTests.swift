@@ -55,7 +55,8 @@ struct WindowChromeLayoutTests {
             window.setContentSize(size)
             try await settle(hosting)
             let panel = try #require(state.frame)
-            let expectedWidth = min(CGFloat(940), size.width - 160)
+            let expectedWidth = WallpaperPlaybackOverlayLayout.width(
+                available: size.width - 48, includesVolume: model.showsWallpaperVolumeControl)
             #expect(abs(panel.width - expectedWidth) < 0.5)
             #expect(abs(panel.minX - (hosting.bounds.width - expectedWidth) / 2) < 0.5)
             #expect(abs(panel.minY - 18) < 0.5)
@@ -66,8 +67,11 @@ struct WindowChromeLayoutTests {
                 #expect(hosting.bounds.contains(frame))
                 #expect(button.superview?.bounds.contains(button.frame) == true)
                 #expect(!frame.insetBy(dx: -8, dy: -8).intersects(panel), "Native window buttons must clear the existing playback panels")
-                #expect(abs(frame.minX - native.minX) < 0.01)
-                #expect(abs(frame.minY - native.minY) < 0.01)
+                // Inset from the corner with the native pitch between buttons.
+                let expectedMinX = WindowButtonRowMetrics.closeLeading + native.minX - nativeFrames[0].minX
+                let centerFromTop = hosting.isFlipped ? frame.midY : hosting.bounds.height - frame.midY
+                #expect(abs(frame.minX - expectedMinX) < 0.01)
+                #expect(abs(centerFromTop - WindowButtonRowMetrics.centerFromTop) < 0.01)
                 #expect(abs(frame.width - native.width) < 0.01)
                 #expect(abs(frame.height - native.height) < 0.01)
                 expectMatchingBounds(button.bounds, nativeBounds[index])
@@ -103,7 +107,12 @@ struct PlaybackPanelLayoutTests {
             let width = WallpaperPlaybackOverlayLayout.width(available: windowWidth - 48, includesVolume: includesVolume)
             #expect(width >= previous)
             #expect(width <= (includesVolume ? 940 : 680))
-            #expect((windowWidth - width) / 2 >= 80)
+            #expect((windowWidth - width) / 2 >= WallpaperPlaybackOverlayLayout.minimumEdgeInset)
+            // Clear of the window buttons wherever the window is wide enough
+            // for the audio panel to keep its full controls.
+            if !includesVolume || windowWidth >= 840 {
+                #expect((windowWidth - width) / 2 >= WallpaperPlaybackOverlayLayout.buttonClearance, "at \(windowWidth)")
+            }
             // The narrower audio panel must still leave room for its slider,
             // label, mute button and percentage at the minimum window size.
             if includesVolume { #expect((width - 12) * 0.43 >= 250) }

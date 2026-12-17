@@ -4,12 +4,25 @@ enum WallpaperPlaybackOverlayLayout {
     static let verticalPadding: CGFloat = 8
     static let horizontalPadding: CGFloat = 14
 
+    /// From each window edge, the panel keeps clear of the window buttons
+    /// by this much: 16 pt of room after the end of their row.
+    static let buttonClearance: CGFloat = WindowButtonRowMetrics.rowTrailing + 16
+    /// Never closer to the window edges than this, even in the narrowest
+    /// window, where the audio panel needs its full width: 8 pt after the
+    /// buttons, so their glass border and shadow stay apart.
+    static let minimumEdgeInset: CGFloat = WindowButtonRowMetrics.rowTrailing + 8
+    /// The smallest Speed and Volume panel that still fits the volume
+    /// slider, label, mute button and percentage.
+    static let minimumVolumePanelWidth: CGFloat = 594
+
     static func width(available: CGFloat, includesVolume: Bool) -> CGFloat {
-        // The caller already reserves 24 pt at each window edge. Keep the
-        // centered row at least 80 pt from both edges so native window controls
-        // have their own space, including the glass border and shadow.
-        let clearWidth = max(0, available - 112)
-        return includesVolume ? min(940, clearWidth) : min(max(available * 0.46, 400), min(680, clearWidth))
+        // The caller already reserves 24 pt at each window edge.
+        let clearWidth = max(0, available - 2 * (buttonClearance - 24))
+        let narrowestWidth = max(0, available - 2 * (minimumEdgeInset - 24))
+        if includesVolume {
+            return max(min(940, clearWidth), min(minimumVolumePanelWidth, narrowestWidth))
+        }
+        return min(max(available * 0.46, 400), min(680, clearWidth))
     }
 }
 

@@ -318,7 +318,14 @@ func performanceHiddenInstallStillValidatesAndKeepsItsSource(live: Bool) async t
     let pids = try String(contentsOf: starts, encoding: .utf8).split(separator: "\n").compactMap { Int32($0) }
     #expect(pids.count == 1)
     let pid = try #require(pids.first)
-    #expect((kill(pid, 0) == 0) == live)
+    // A command that exited stays a zombie until its parent reaps it, which
+    // can take a moment on a busy Mac; a live one keeps running.
+    var alive = kill(pid, 0) == 0
+    for _ in 0..<100 where alive && !live {
+        try await Task.sleep(for: .milliseconds(20))
+        alive = kill(pid, 0) == 0
+    }
+    #expect(alive == live)
     #expect(preview.snapshot?.hasVisibleContent == true)
 }
 

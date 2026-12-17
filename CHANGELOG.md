@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The window's close, minimize and zoom buttons sit inset from the rounded top-left corner, as in other macOS 26 apps, instead of low on the Speed row close to the window edge. The Speed and Volume panel keeps clear of them.
 - Setting or changing the Desktop video while a Terminal animation plays on the Lock Screen alone no longer stops and restarts the animation. The Desktop changed with several wallpaper-service restarts and a grey flash, and locking the Mac during that change showed a black screen for a few seconds before the animation came back. The animation now keeps the Lock Screen the whole time.
 - Removing the Desktop video while a Terminal animation plays on the Lock Screen now stops only the video. The animation keeps playing on the Lock Screen instead of being removed and started again.
 - After an update, AuraFlow's wallpaper recovery job stopped working: macOS refused to start it every 30 seconds with "Unable to get updated LWCR", so a wallpaper interrupted by a crash or logout was not put back. macOS records the helper's launch check when the job is loaded and kept the record of the replaced helper. AuraFlow now loads the job again after an update, after a changed job file, or when macOS reports that it could not start it, and waits until macOS has let go of the old job first. Loading AuraFlow's wallpaper helper right after unloading it also no longer fails with "Bootstrap failed: 5: Input/output error"; AuraFlow retries for up to a second while macOS finishes unloading.

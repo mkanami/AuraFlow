@@ -2,12 +2,12 @@ import AppKit
 import Testing
 @testable import WallpaperControlApp
 
-/// The close, minimize and zoom buttons stayed at macOS's default place while
-/// the Speed/Volume bar moved down as the window grew. They now share the
-/// bar's row at every window size, like toolbar windows in macOS apps.
+/// The close, minimize and zoom buttons sat low on the Speed/Volume row and
+/// close to the window's rounded left edge. They now sit inset from the
+/// top-left corner, as in macOS 26 toolbar windows, at every window size.
 @MainActor
 @Suite(.serialized) struct WindowButtonRowTests {
-    @Test func layoutCentresTheButtonsOnTheBarAndGrowsTheTitleBarToHoldThem() {
+    @Test func layoutCentresTheButtonsAndGrowsTheTitleBarToHoldThem() {
         let layout = WindowButtonRowLayout.resolve(
             rowCenterFromTop: 38, nativeTitlebarHeight: 32, nativeButtonCenterFromTop: 16, buttonHeight: 14)
         #expect(layout.buttonCenterFromTop == 38)
@@ -21,16 +21,6 @@ import Testing
                 rowCenterFromTop: center, nativeTitlebarHeight: 32, nativeButtonCenterFromTop: 16, buttonHeight: 14)
             #expect(layout == WindowButtonRowLayout(containerHeight: 32, buttonCenterFromTop: 16))
         }
-    }
-
-    @Test func theRowFollowsTheBarFromAWindowToAZoomedWindow() {
-        let bar = WindowButtonRowMetrics.defaultPlaybackBarHeight
-        let windowed = WindowButtonRowMetrics.rowCenterFromTop(
-            topOverlayPadding: WindowOverlayPadding.windowed.top, playbackBarHeight: bar)
-        let zoomed = WindowButtonRowMetrics.rowCenterFromTop(
-            topOverlayPadding: WindowOverlayPadding.zoomed.top, playbackBarHeight: bar)
-        #expect(windowed == WindowOverlayPadding.windowed.top + bar / 2)
-        #expect(zoomed - windowed == WindowOverlayPadding.zoomed.top - WindowOverlayPadding.windowed.top)
     }
 
     private func makeWindow() -> (NSWindow, NSSlider) {
@@ -58,24 +48,30 @@ import Testing
         RunLoop.current.run(until: Date().addingTimeInterval(0.05))
     }
 
-    @Test func buttonsStayOnTheBarRowThroughResizesAndKeepTheirClicks() throws {
+    private func buttonFrames(_ window: NSWindow) -> [NSRect] {
+        [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap { type in
+            guard let button = window.standardWindowButton(type), let theme = window.contentView?.superview
+            else { return nil }
+            return button.convert(button.bounds, to: theme)
+        }
+    }
+
+    @Test func buttonsSitInsetFromTheCornerThroughResizesAndKeepTheirClicks() throws {
         let (window, slider) = makeWindow()
         defer { window.orderOut(nil) }
-        let aligner = try #require(WindowButtonRowAligner.aligner(for: window))
-        aligner.rowCenterFromTop = 38
         settle(window)
-        #expect(buttonCentresFromTop(window) == [38, 38, 38])
-
-        for size in [NSSize(width: 1200, height: 800), NSSize(width: 700, height: 460), NSSize(width: 1000, height: 620)] {
+        let metrics = WindowButtonRowMetrics.self
+        for size in [NSSize(width: 900, height: 560), NSSize(width: 1200, height: 800),
+                     NSSize(width: 760, height: 480), NSSize(width: 1000, height: 620)] {
             window.setContentSize(size)
             settle(window)
-            #expect(buttonCentresFromTop(window) == [38, 38, 38], "after resizing to \(size)")
+            #expect(buttonCentresFromTop(window) == Array(repeating: metrics.centerFromTop, count: 3), "at \(size)")
+            let frames = buttonFrames(window)
+            #expect(frames.first?.minX == metrics.closeLeading, "at \(size)")
+            // The native pitch between the buttons is kept.
+            #expect(frames.count == 3 && frames[1].minX > frames[0].maxX && frames[2].minX > frames[1].maxX)
+            #expect((frames.last?.maxX ?? .infinity) <= metrics.rowTrailing, "at \(size)")
         }
-
-        // The bar moves down as the window fills the screen; the buttons follow.
-        aligner.rowCenterFromTop = 58
-        settle(window)
-        #expect(buttonCentresFromTop(window) == [58, 58, 58])
 
         let theme = try #require(window.contentView?.superview)
         let close = try #require(window.standardWindowButton(.closeButton))
@@ -89,15 +85,23 @@ import Testing
     }
 
     @Test func withoutARowTheButtonsKeepTheirNativePlace() throws {
+        let plain = NSWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: 950, height: 600),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered, defer: false)
+        plain.titlebarAppearsTransparent = true
+        plain.titleVisibility = .hidden
+        plain.orderBack(nil)
+        defer { plain.orderOut(nil) }
+        settle(plain)
         let (window, _) = makeWindow()
         defer { window.orderOut(nil) }
-        let native = buttonCentresFromTop(window)
         let aligner = try #require(WindowButtonRowAligner.aligner(for: window))
-        aligner.rowCenterFromTop = 50
-        settle(window)
         aligner.rowCenterFromTop = nil
+        aligner.closeLeading = nil
         window.setContentSize(NSSize(width: 950, height: 600))
         settle(window)
-        #expect(buttonCentresFromTop(window) == native)
+        #expect(buttonCentresFromTop(window) == buttonCentresFromTop(plain))
+        #expect(buttonFrames(window).map(\.minX) == buttonFrames(plain).map(\.minX))
     }
 }
