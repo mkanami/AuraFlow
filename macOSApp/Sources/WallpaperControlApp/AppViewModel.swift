@@ -3706,17 +3706,19 @@ final class AppViewModel: ObservableObject {
         return autostartEnabled
     }
 
+    // Settings write through the controller at once, so they wait for the
+    // runtime rather than drop a change made while it still starts.
     var canToggleAutostart: Bool {
         guard !isBusy, !isLifecycleBusy else { return false }
         switch scaleControlTarget {
         case .terminal: return terminalScaleModel?.isBusy == false
-        case .video: return isControllerAvailable
+        case .video: return controllerAvailable
         case .unsupported: return false
         }
     }
 
     var canToggleBlendInterpolation: Bool {
-        guard isControllerAvailable, !isBusy, !isLifecycleBusy else { return false }
+        guard controllerAvailable, !isBusy, !isLifecycleBusy else { return false }
         if case .video = scaleControlTarget { return !isStaticWallpaperForControls }
         return false
     }
@@ -3732,7 +3734,7 @@ final class AppViewModel: ObservableObject {
         guard !isBusy, !isLifecycleBusy else { return false }
         switch scaleControlTarget {
         case .terminal: return terminalScaleModel?.isBusy == false
-        case .video: return isControllerAvailable
+        case .video: return controllerAvailable
         case .unsupported: return false
         }
     }
@@ -3743,7 +3745,7 @@ final class AppViewModel: ObservableObject {
     }
 
     var canToggleShowOnLockScreen: Bool {
-        isControllerAvailable
+        controllerAvailable
             && lockScreenCapabilities.supportsLockScreen
             && (!isBusy || isUpdatingLockScreenPlayback)
     }
@@ -3759,7 +3761,7 @@ final class AppViewModel: ObservableObject {
         guard !isBusy, !isLifecycleBusy else { return false }
         switch scaleControlTarget {
         case .terminal: return terminalScaleModel?.isBusy == false
-        case .video: return isControllerAvailable
+        case .video: return controllerAvailable
         case .unsupported: return false
         }
     }
@@ -3817,7 +3819,7 @@ final class AppViewModel: ObservableObject {
     }
 
     var canOpenMonitoring: Bool {
-        isControllerAvailable || terminalIsActive?() == true
+        controllerAvailable || terminalIsActive?() == true
     }
 
     var canChangeOptimizationSettings: Bool {
@@ -4617,6 +4619,16 @@ final class AppViewModel: ObservableObject {
                         self.scheduleLockScreenProviderFallbackRetry()
                     } else {
                         Task { @MainActor [weak self] in
+                            // An action taken while the runtime prepared runs
+                            // first. The launch status read and Lock Screen
+                            // reconciliation follow it instead of being
+                            // skipped for the whole session.
+                            for _ in 0..<2_400 {
+                                guard let self, !self.isShuttingDown else { return }
+                                if !self.isBusy, !self.isLifecycleBusy,
+                                   !self.lifecycleViewModel.hasActiveOrPendingLifecycleOperation { break }
+                                try? await Task.sleep(nanoseconds: 50_000_000)
+                            }
                             await self?.loadStatus()
                         }
                     }
@@ -6006,7 +6018,10 @@ final class AppViewModel: ObservableObject {
             let paused = status.paused ?? false
             // Lock Screen-only playback has no Desktop player to restart.
             let lockScreenOnly = status.lock_screen_only == true || isLockScreenOnlyActive
-            let looksStopped = isRunning && !status.running && !paused && hasVideo && !lockScreenOnly
+            // The first stopped reading is applied to the view, which then
+            // shows playback stopped; the pending count still remembers it.
+            let wasPlaying = isRunning || unexpectedStopPolls > 0
+            let looksStopped = wasPlaying && !status.running && !paused && hasVideo && !lockScreenOnly
             unexpectedStopPolls = looksStopped ? unexpectedStopPolls + 1 : 0
             // One stale read is not a crash: require two polls in a row.
             let shouldRecover = looksStopped && unexpectedStopPolls >= 2

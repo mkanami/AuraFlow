@@ -17,14 +17,17 @@ private final class SecurePresentationFixture {
     var saverRunning: Bool?
     /// Whether a start makes macOS report the saver as running.
     var startMarksRunning = false
+    /// What SACScreenSaverStartNow returns; nonzero is a refused start.
+    var startResults: [Int32] = []
     var holdNextLockedAssertion = false
     var pendingAssertion: CheckedContinuation<Void, Never>?
     lazy var bridge = NativeLockScreenWallpaperBridge(sessionIsLocked: { [weak self] in self?.locked },
         startScreenSaver: { [weak self] in
             guard let self else { return nil }
             self.saverStarts.append(self.locked)
-            if self.startMarksRunning { self.saverRunning = true }
-            return 0
+            let result = self.startResults.isEmpty ? 0 : self.startResults.removeFirst()
+            if self.startMarksRunning, result == 0 { self.saverRunning = true }
+            return result
         }, screenSaverIsRunning: { [weak self] in self?.saverRunning },
         store: store, hasDisplays: { true }, surfacePreparer: { [weak self] request, _ in
             guard let self else { throw CancellationError() }
@@ -255,17 +258,72 @@ struct NativeLockScreenSessionRegressionTests {
         #expect(fixture.saverStarts == [true])
     }
 
+    /// The saver takes a moment to report running after a start, and a warm
+    /// display commits within milliseconds: a successful start is never
+    /// repeated, which would flash it.
     @Test @MainActor
-    func liveLockStartsTheSaverAgainWhenMacOSReportsItStoppedBeforeTheCommit() async throws {
+    func liveLockNeverRepeatsASuccessfulStartThatMacOSHasNotReportedYet() async throws {
         let fixture = try SecurePresentationFixture()
         defer { fixture.cleanup() }
         try fixture.useLiveRoute()
-        fixture.saverRunning = false // A start that macOS did not honor.
+        fixture.saverRunning = false
+        try await fixture.prepare()
+        fixture.locked = true
+        fixture.bridge.showForLockTransition()
+        try await eventually { fixture.bridge.hasLockedPresentation }
+        #expect(fixture.saverStarts == [true])
+    }
+
+    @Test @MainActor
+    func liveLockRetriesARefusedStartWhenTheLockedAssertionCommits() async throws {
+        let fixture = try SecurePresentationFixture()
+        defer { fixture.cleanup() }
+        try fixture.useLiveRoute()
+        fixture.saverRunning = false
+        fixture.startResults = [-1] // loginwindow refused the first start.
+        fixture.startMarksRunning = true
         try await fixture.prepare()
         fixture.locked = true
         fixture.bridge.showForLockTransition()
         try await eventually { fixture.bridge.hasLockedPresentation }
         #expect(fixture.saverStarts == [true, true])
+        #expect(fixture.saverRunning == true)
+    }
+
+    /// Sleep while locked stops the saver; wake rebinds the display and
+    /// starts it again, and an unlock during that rebind starts nothing.
+    @Test(arguments: [false, true]) @MainActor
+    func liveLockSurvivesSleepWakeAndUnlock(unlockDuringWake: Bool) async throws {
+        let fixture = try SecurePresentationFixture()
+        defer { fixture.cleanup() }
+        try fixture.useLiveRoute()
+        fixture.saverRunning = false
+        fixture.startMarksRunning = true
+        try await fixture.prepare()
+        fixture.locked = true
+        fixture.bridge.showForLockTransition()
+        try await eventually { fixture.bridge.hasLockedPresentation }
+        #expect(fixture.saverStarts == [true])
+        fixture.saverRunning = false // Sleep.
+        fixture.holdNextLockedAssertion = true
+        fixture.bridge.recoverAfterSystemChange() // Wake.
+        try await eventually { fixture.pendingAssertion != nil }
+        if unlockDuringWake {
+            fixture.locked = false
+            fixture.releaseAssertion()
+            try await eventually { !fixture.bridge.hasLockedPresentation }
+            fixture.bridge.hideAfterUnlock()
+            #expect(fixture.saverStarts == [true], "An unlocked desktop must never start the saver")
+        } else {
+            fixture.releaseAssertion()
+            try await eventually { fixture.bridge.hasLockedPresentation && fixture.saverStarts.count == 2 }
+            #expect(fixture.saverStarts == [true, true])
+            fixture.locked = false
+            fixture.bridge.hideAfterUnlock()
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(fixture.saverStarts.allSatisfy { $0 == true })
+        #expect(!fixture.window.isVisible)
     }
 
     @Test @MainActor

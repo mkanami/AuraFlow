@@ -31,8 +31,9 @@ final class NativeLockScreenWallpaperBridge {
         case none
         /// Aerial and wake rebinds: start the saver on the new route.
         case restart
-        /// Live route: the saver was started at the lock edge; start it only
-        /// if macOS reports that it is not running.
+        /// Live route whose start at the lock edge failed: try once more
+        /// if macOS reports the saver stopped. A start that succeeded is
+        /// not repeated even if macOS does not report it running yet.
         case ifStopped
     }
 
@@ -401,11 +402,11 @@ final class NativeLockScreenWallpaperBridge {
         // re-resolves. loginwindow keeps a running saver behind its password
         // UI only when the saver is up before that UI loads (about 0.2 s
         // after the shield), so it starts now, beside the Locked assertion.
-        // An idle saver that became the password lock keeps running. The
-        // commit starts it again only if macOS reports it stopped.
+        // An idle saver that became the password lock keeps running. Only a
+        // start that failed is tried again when the Locked assertion commits.
         if LiveEffectsLockScreenInstaller.usesLiveRenderer(appSupportURL: store.appSupportURL) {
-            saverStartOnCommit = .ifStopped
-            startSystemScreenSaverNow(keepingARunningSaver: true)
+            let started = startSystemScreenSaverNow(keepingARunningSaver: true)
+            saverStartOnCommit = started ? .none : .ifStopped
         } else {
             saverStartOnCommit = .restart
         }
@@ -541,27 +542,30 @@ final class NativeLockScreenWallpaperBridge {
         paused = false
     }
 
-    private func startSystemScreenSaverNow(keepingARunningSaver: Bool = false) {
+    /// Returns true when the saver was started or already runs.
+    @discardableResult
+    private func startSystemScreenSaverNow(keepingARunningSaver: Bool = false) -> Bool {
         // Recheck at the side-effect boundary, including delayed wake/rebind
         // completions. Cached `showing` state is never proof of a lock.
-        guard showing, sessionIsLocked() == true else { return }
+        guard showing, sessionIsLocked() == true else { return false }
         // An idle saver that turned into the password lock is already the
         // Lock Screen; starting it again would flash.
         if keepingARunningSaver, screenSaverIsRunning() == true {
             Self.logger.notice("System saver already running for the locked session")
-            return
+            return true
         }
         guard let result = startScreenSaver() else {
             Self.logger.error("SACScreenSaverStartNow is unavailable")
-            return
+            return false
         }
         if result != 0 {
             Self.logger.error(
                 "SACScreenSaverStartNow failed: \(result, privacy: .public)"
             )
-        } else {
-            Self.logger.notice("System saver presented for confirmed locked session")
+            return false
         }
+        Self.logger.notice("System saver presented for confirmed locked session")
+        return true
     }
 
     private static let startScreenSaverFunction: StartScreenSaverFunction? = {

@@ -184,43 +184,46 @@ func lifecycleViewModelIgnoresLockWhenLockScreenOnlyIsAlreadyActive() async {
 /// request made before it is ready waits for it instead of being dropped.
 @Test(arguments: [false, true]) @MainActor
 func lifecycleRequestsMadeWhileTheRuntimeStartsWaitForIt(lockScreen: Bool) async throws {
+    @MainActor final class Runtime {
+        var ready: MockNativeWallpaperController?
+        var waiting: CheckedContinuation<Void, Never>?
+        var alerts: [String] = []
+    }
     let controller = MockNativeWallpaperController()
-    var ready: MockNativeWallpaperController?
-    var waiting: CheckedContinuation<Void, Never>?
-    var alerts: [String] = []
+    let runtime = Runtime()
     let viewModel = LifecycleViewModel()
     let prepare: @MainActor @Sendable (URL) async throws -> PreparedLifecycleVideo = { url in
         PreparedLifecycleVideo(url: url, summary: nil)
     }
     viewModel.configure(
         dependencies: LifecycleViewModelDependencies(
-            controller: { ready },
+            controller: { runtime.ready },
             prepareVideo: prepare,
             prepareCatalogVideo: prepare,
             prepareLockScreenVideo: prepare,
             isManagedCacheURL: { _ in false },
-            controllerIsStarting: { ready == nil },
+            controllerIsStarting: { runtime.ready == nil },
             awaitController: {
-                await withCheckedContinuation { waiting = $0 }
-                return ready
+                await withCheckedContinuation { runtime.waiting = $0 }
+                return runtime.ready
             }
         ),
-        callbacks: LifecycleViewModelCallbacks(setAlertMessage: { if let message = $0 { alerts.append(message) } })
+        callbacks: LifecycleViewModelCallbacks(setAlertMessage: { if let message = $0 { runtime.alerts.append(message) } })
     )
     let videoURL = URL(fileURLWithPath: "/tmp/lifecycle-starting-runtime.mp4")
     if lockScreen { viewModel.applyLockScreenOnly(selectedVideoURL: videoURL) }
     else { viewModel.start(selectedVideoURL: videoURL, hasPendingPreview: false) }
     let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-    while waiting == nil {
+    while runtime.waiting == nil {
         try #require(ContinuousClock.now < deadline, "The request did not wait for the runtime")
         try await Task.sleep(for: .milliseconds(1))
     }
     #expect(viewModel.hasActiveOrPendingLifecycleOperation)
     #expect(controller.startCallCount == 0 && controller.lockCallCount == 0)
-    ready = controller
-    waiting?.resume()
+    runtime.ready = controller
+    runtime.waiting?.resume()
     await waitForLifecycleToBecomeIdle(viewModel)
     #expect(lockScreen ? controller.lockCallCount == 1 : controller.startCallCount == 1)
     #expect(viewModel.state != .failed)
-    #expect(alerts.allSatisfy { !$0.contains("unavailable") })
+    #expect(runtime.alerts.allSatisfy { !$0.contains("unavailable") })
 }

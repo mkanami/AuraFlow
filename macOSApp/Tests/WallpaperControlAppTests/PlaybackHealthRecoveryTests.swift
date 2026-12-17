@@ -25,7 +25,9 @@ func healthRecoveryRestartsPlaybackOnlyAfterTwoStoppedReadings() async throws {
     controller.statusPaused = false
     await app.recoverPlaybackIfUnexpectedlyStopped()
     #expect(controller.startCallCount == 0, "One stale reading is not a crash")
-    app.isRunning = true
+    // The first reading already shows playback stopped in the view; the
+    // second must still count as the same interruption.
+    #expect(!app.isRunning)
     await app.recoverPlaybackIfUnexpectedlyStopped()
     #expect(controller.startCallCount == 1)
 }
@@ -37,8 +39,8 @@ func healthRecoveryLeavesLockScreenOnlyPlaybackAlone() async throws {
     controller.statusRunning = false
     controller.statusPaused = false
     controller.statusLockScreenOnly = true
+    app.isRunning = true
     for _ in 0..<3 {
-        app.isRunning = true
         await app.recoverPlaybackIfUnexpectedlyStopped()
     }
     #expect(controller.startCallCount == 0, "Lock Screen-only playback has no Desktop player to restart")
@@ -64,8 +66,8 @@ func healthRecoveryLeavesTheRuntimeToARecentUserAction(action: String) async thr
     controller.statusRunning = false
     controller.statusLockScreenOnly = false
     controller.statusPaused = false
+    app.isRunning = true
     for _ in 0..<3 {
-        app.isRunning = true
         await app.recoverPlaybackIfUnexpectedlyStopped()
     }
     #expect(controller.startCallCount == starts, "A deliberate stop is not a crash")
