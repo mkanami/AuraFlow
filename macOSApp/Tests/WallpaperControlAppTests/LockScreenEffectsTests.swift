@@ -282,26 +282,30 @@ func lockEffectsUnlockRepairsADesktopAnEarlierBuildPromoted(automatic: Bool) asy
 
 @Test(arguments: [false, true], [false, true])
 func lockEffectsProviderReloadRetainsTheWarmSaverOnlyForSessionRebinds(stopOnly: Bool, resetScreenSaver: Bool) throws {
-    var inspected: [String] = [], commands: [[String]] = [], waited: [Set<pid_t>] = []
+    var inspected: [String] = [], terminated: [Set<pid_t>] = [], waited: [Set<pid_t>] = []
+    var timeouts: [TimeInterval] = []
     var freshWaits = 0
     let actions = LiveScreenSaverStoreCoordinator.RestartActions(
         processes: { name in inspected.append(name); return name == "legacyScreenSaver" ? [82] : [41] },
-        run: { commands.append([$0] + $1) },
-        waitForExit: { ids, _ in waited.append(ids); return true },
+        terminate: { terminated.append($0) },
+        waitForExit: { ids, timeout in waited.append(ids); timeouts.append(timeout); return true },
         waitForFreshAgent: { ids in #expect(ids == [41]); freshWaits += 1; return true })
     try LiveScreenSaverStoreCoordinator.restartWallpaperAgent(stopOnly: stopOnly,
         resetScreenSaver: resetScreenSaver, actions: actions)
-    #expect(commands.contains(["/usr/bin/killall", "WallpaperAgent"]))
     #expect(inspected.contains("legacyScreenSaver") == resetScreenSaver)
-    #expect(commands.contains(["/usr/bin/pkill", "-x", "legacyScreenSaver"]) == resetScreenSaver)
-    #expect(waited == (resetScreenSaver ? [[41], [82]] : [[41]]))
+    // Each signal goes to the processes found, and launchd, not Launch
+    // Services, starts the next agent.
+    #expect(terminated == (resetScreenSaver ? [[41], [82]] : [[41]]))
+    #expect(waited == terminated)
+    #expect(timeouts.allSatisfy { $0 >= 10 }, "A busy Mac needs time to flush and exit")
     #expect(freshWaits == (stopOnly ? 0 : 1))
 }
 
 /// The system side of a WallpaperAgent restart; no real process is touched.
 /// The agent and saver host have run for a while, so the kernel lists them
-/// behind hundreds of newer processes. `killall` returns before the agent
-/// exits, and on its way out the agent writes its cached store back.
+/// behind hundreds of newer processes. A signal returns before the agent
+/// exits, on its way out the agent writes its cached store back, and launchd
+/// starts the next agent.
 private final class SimulatedWallpaperAgent {
     let processes = SimulatedProcessTable()
     let saverHost: pid_t
@@ -326,16 +330,11 @@ private final class SimulatedWallpaperAgent {
         let table = processes.table
         return .init(
             processes: { table.processIDs(named: $0) },
-            run: { [self] executable, arguments in
-                switch [executable] + arguments {
-                case ["/usr/bin/killall", "WallpaperAgent"]: exiting = pid
-                case ["/usr/bin/pkill", "-x", "legacyScreenSaver"]: processes.terminate(saverHost)
-                case ["/usr/bin/open", "-gja", WallpaperPlatformConstants.wallpaperAgentApplicationPath]:
-                    // Nothing waited for the old agent, so its flush lands now.
-                    finishExit()
-                    pid = processes.launch(SimulatedProcessTable.wallpaperAgentPath)
-                    cachedStore = (try? Data(contentsOf: storeURL)) ?? Data()
-                default: Issue.record("Unexpected system action: \(executable) \(arguments)")
+            terminate: { [self] pids in
+                if pids.contains(pid) { exiting = pid }
+                if pids.contains(saverHost) { processes.terminate(saverHost) }
+                if !pids.isSubset(of: [pid, saverHost]) {
+                    Issue.record("Unexpected processes signalled: \(pids)")
                 }
             },
             waitForExit: { [self] pids, _ in
@@ -343,8 +342,13 @@ private final class SimulatedWallpaperAgent {
                 if let exiting, pids.contains(exiting) { finishExit() }
                 return true
             },
-            waitForFreshAgent: { old in
-                LiveScreenSaverStoreCoordinator.waitForFreshWallpaperAgent(excluding: old, timeout: 0,
+            waitForFreshAgent: { [self] old in
+                // launchd starts the next agent once the old one is gone; a
+                // flush nothing waited for lands first.
+                finishExit()
+                pid = processes.launch(SimulatedProcessTable.wallpaperAgentPath)
+                cachedStore = (try? Data(contentsOf: storeURL)) ?? Data()
+                return LiveScreenSaverStoreCoordinator.waitForFreshWallpaperAgent(excluding: old, timeout: 0,
                     processIDs: { table.processIDs(named: "WallpaperAgent") }, sleep: { _ in })
             })
     }

@@ -16,7 +16,7 @@ public final class LiveScreenSaverStoreCoordinator {
             case .malformed: "macOS wallpaper settings could not be read. Open Wallpaper in System Settings, then try again."
             case .missingOriginalWallpaper: "AuraFlow has no complete backup of your previous wallpaper. Choose a wallpaper in System Settings, then try again."
             case .changedDuringUpdate: "The wallpaper changed while AuraFlow was updating it. Try again."
-            case .wallpaperAgentUnavailable: "AuraFlow could not connect to the macOS wallpaper service. Reopen AuraFlow and try again."
+            case .wallpaperAgentUnavailable: "macOS's wallpaper service did not restart within 10 seconds, which can happen while the Mac is very busy. Wait until the Mac is less busy, then try again; if it keeps happening, restart the Mac."
             }
         }
     }
@@ -573,66 +573,57 @@ public final class LiveScreenSaverStoreCoordinator {
 
     struct RestartActions {
         var processes: (String) -> Set<pid_t>
-        var run: (String, [String]) -> Void
+        /// Sends SIGTERM to each process from this process. A `killall`
+        /// child could be stopped by its own time limit on a busy Mac before
+        /// it sent anything.
+        var terminate: (Set<pid_t>) -> Void
         var waitForExit: (Set<pid_t>, TimeInterval) -> Bool
         var waitForFreshAgent: (Set<pid_t>) -> Bool
 
         static var system: Self {
-            Self(processes: { ProcessTable.live.processIDs(named: $0) }, run: runProcess,
+            Self(processes: { ProcessTable.live.processIDs(named: $0) },
+                terminate: { for pid in $0 { _ = Darwin.kill(pid, SIGTERM) } },
                 waitForExit: { waitForProcessesToExit($0, timeout: $1) },
                 waitForFreshAgent: { waitForFreshWallpaperAgent(excluding: $0) })
         }
     }
 
+    /// How long a signalled WallpaperAgent or saver host may take to exit.
+    /// It writes its cached store on the way out, which takes longer on a
+    /// busy Mac; giving up early reported a failure that was not one.
+    static let processExitTimeout: TimeInterval = 10
+
     internal static func restartWallpaperAgent(stopOnly: Bool, resetScreenSaver: Bool = true,
                                                actions: RestartActions = .system) throws {
         let oldPIDs = actions.processes(WallpaperPlatformConstants.wallpaperAgentProcessName)
         let oldSaverPIDs = resetScreenSaver ? actions.processes("legacyScreenSaver") : []
-        // WallpaperAgent can be relaunched by macOS while Index.plist is being
-        // updated. Stop that generation too before asking it to read the new
+        // launchd starts a new WallpaperAgent as soon as the old one exits,
+        // so one may already be running on a store that is being updated.
+        // Stop that generation too before asking for one that reads the new
         // Screen Saver route.
         if stopOnly || !oldPIDs.isEmpty {
-            actions.run(
-                "/usr/bin/killall",
-                [WallpaperPlatformConstants.wallpaperAgentProcessName]
-            )
-            guard actions.waitForExit(oldPIDs, 2) else {
+            actions.terminate(oldPIDs)
+            guard actions.waitForExit(oldPIDs, processExitTimeout) else {
                 throw StoreError.wallpaperAgentUnavailable
             }
         }
         // A real source/module installation must drain the old extension.
         // A secure-session rebind keeps the same source and retains it.
         if !oldSaverPIDs.isEmpty {
-            actions.run("/usr/bin/pkill", ["-x", "legacyScreenSaver"])
-            guard actions.waitForExit(oldSaverPIDs, 2) else {
+            actions.terminate(oldSaverPIDs)
+            guard actions.waitForExit(oldSaverPIDs, processExitTimeout) else {
                 throw StoreError.wallpaperAgentUnavailable
             }
         }
         guard !stopOnly else { return }
 
-        // `open` hands the request to Launch Services. Its exit code does not
-        // tell us whether WallpaperAgent actually started; the new PID does.
-        actions.run(
-            "/usr/bin/open",
-            ["-gja", WallpaperPlatformConstants.wallpaperAgentApplicationPath]
-        )
+        // launchd keeps WallpaperAgent alive and starts the next one within
+        // about a second of an exit. Launching it through Launch Services
+        // (`open`) is always refused by its launch constraint and only
+        // leaves a crash report, so wait for launchd's.
         guard actions.waitForFreshAgent(oldPIDs) else {
             throw StoreError.wallpaperAgentUnavailable
         }
-    }
-
-    private static func runProcess(_ executable: String, _ arguments: [String]) {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        process.standardOutput = Pipe()
-        process.standardError = Pipe()
-        guard (try? process.run()) != nil else { return }
-        let deadline = Date().addingTimeInterval(1)
-        while process.isRunning && Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.02)
-        }
-        if process.isRunning { process.terminate() }
     }
 
     private static func waitForProcessesToExit(_ processIDs: Set<pid_t>, timeout: TimeInterval) -> Bool {
@@ -646,7 +637,7 @@ public final class LiveScreenSaverStoreCoordinator {
 
     public static func waitForFreshWallpaperAgent(
         excluding oldPIDs: Set<pid_t>,
-        timeout: TimeInterval = 5,
+        timeout: TimeInterval = 10,
         processIDs: () -> Set<pid_t> = wallpaperAgentPIDs,
         sleep: (TimeInterval) -> Void = Thread.sleep
     ) -> Bool {

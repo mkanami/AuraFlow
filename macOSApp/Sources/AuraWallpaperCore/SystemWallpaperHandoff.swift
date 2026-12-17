@@ -87,7 +87,7 @@ public struct SystemWallpaperHandoff {
         let deadline = now() + Self.timeout
         var current = processes()
         if current.agents == initialAgents {
-            // `killall` returns before the signalled process is gone.
+            // A signal returns before the signalled process is gone.
             sleep(Self.terminationGrace)
             current = processes()
             guard current.agents != initialAgents else { return .notRestarted }
