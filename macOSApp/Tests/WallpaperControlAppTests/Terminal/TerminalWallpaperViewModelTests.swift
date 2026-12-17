@@ -978,9 +978,19 @@ func removingADesktopVideoKeepsTheTerminalOnTheLockScreen(videoRemovalFails: Boo
     if videoRemovalFails {
         video.clearError = LockScreenSaverInstallerError.userSelectionUnavailable
     }
+    let terminalStarts = controller.startCount
+    var terminalEverStopped = false
     let started = Date()
     model.clear(.desktop)
-    try await settleCrossKind(model, terminal) { !model.isReplacingWallpaper }
+    try await terminalEventually(pollNanoseconds: 5_000_000) {
+        if !terminal.status.running { terminalEverStopped = true }
+        return !model.isReplacingWallpaper && !terminal.isBusy && !model.isLifecycleBusy
+            && !model.lifecycleViewModel.hasActiveOrPendingLifecycleOperation
+    }
+    // The Lock Screen animation keeps playing the whole time: it is neither
+    // stopped nor started again while the Desktop video leaves.
+    #expect(!terminalEverStopped)
+    #expect(controller.startCount == terminalStarts)
     #expect(Date().timeIntervalSince(started) < 20, "The result comes without waiting for the 45 s limit")
 
     if videoRemovalFails {

@@ -1,5 +1,8 @@
 import AuraTerminalWallpaperCore
 import Foundation
+import OSLog
+
+private let placementLogger = Logger(subsystem: "com.andrijvergeles.auraflow", category: "Placement")
 
 /// A wallpaper as the main panel places it: what plays, not how.
 enum PlacedWallpaper: Equatable {
@@ -307,6 +310,9 @@ extension AppViewModel {
         guard canChangeArrangement else { return }
         let current = currentArrangement
         guard target != current else { return }
+        placementLogger.notice(
+            "Arrange desktop=\(current.desktop?.kind.rawValue ?? "none", privacy: .public) lock=\(current.lockScreen?.kind.rawValue ?? "none", privacy: .public) -> desktop=\(target.desktop?.kind.rawValue ?? "none", privacy: .public) lock=\(target.lockScreen?.kind.rawValue ?? "none", privacy: .public)"
+        )
         isReplacingWallpaper = true
         replacementTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -436,9 +442,25 @@ extension AppViewModel {
             try await waitUntil("the Desktop animation to stop") { self.terminalIsActive?() != true }
         case (.video?, .video):
             try await startLockScreenOnly(lock, replacing: true)
+        case (.video?, .terminal) where lockScreenOnlyKind == .terminal:
+            // The animation already plays on its own helper; only the
+            // Desktop video stops, and the Lock Screen is never left empty.
+            try await removeDesktopVideo()
         default:
             try await removeEverything()
             try await startLockScreenOnly(lock, replacing: false)
+        }
+    }
+
+    /// Stops the video runtime alone while another runtime keeps the Lock
+    /// Screen. A failed removal reports its own cause at once.
+    private func removeDesktopVideo() async throws {
+        lifecycleViewModel.clearWallpaper()
+        try await waitUntil("the Desktop video to stop") {
+            !self.hasInstalledWallpaperSessionForControls || self.lifecycleState == .failed
+        }
+        if hasInstalledWallpaperSessionForControls {
+            throw PlacementError.unsupported(alertMessage ?? "The Desktop video did not stop.")
         }
     }
 
