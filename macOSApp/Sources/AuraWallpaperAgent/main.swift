@@ -363,6 +363,7 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
     private var lockShieldNotificationTokens: [Int32] = []
     private var lockConfirmationTask: Task<Void, Never>?
     private var earlyLockScreenHandoffArmed = false
+    private var lastLoggedHealthReason: String?
     private var earlyLockScreenHandoffGeneration: UInt64 = 0
     private var lastCommandID: String?
     private var lastCommandOperationID: UInt64?
@@ -956,6 +957,14 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
     /// bounded timeout for stale or unrelated shield notifications. Shared
     /// Start needs the same confirmation window so its source promotion and
     /// native presentation can start as soon as the session is confirmed.
+    /// Nanoseconds between CGSession reads after a lock signal. loginwindow
+    /// decides about 0.2 s after the shield whether a saver is running; if
+    /// not, its password UI keeps the Desktop picture. Poll fast at first so
+    /// a lagging CGSession still lets the Lock Screen saver start in time,
+    /// then settle to the slow poll, about 3 s in all.
+    static let lockConfirmationDelays: [UInt64] =
+        Array(repeating: 15_000_000, count: 20) + Array(repeating: 100_000_000, count: 28)
+
     private func scheduleLockConfirmation(reason: String) {
         guard !isTerminating else { return }
         if !lockScreenOnlyMode {
@@ -967,8 +976,9 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
         }
         guard lockConfirmationTask == nil else { return }
 
+        let delays = Self.lockConfirmationDelays
         lockConfirmationTask = Task { @MainActor [weak self] in
-            for attempt in 0..<30 {
+            for (attempt, delay) in delays.enumerated() {
                 guard let self,
                       !self.isTerminating,
                       !Task.isCancelled
@@ -978,6 +988,9 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
 
                 if self.systemSessionIsLocked() == true {
                     self.lockConfirmationTask = nil
+                    wallpaperAgentLifecycleLogger.notice(
+                        "Lock confirmed reason=\(reason, privacy: .public) attempt=\(attempt, privacy: .public)"
+                    )
                     self.applySystemSessionState(locked: true)
                     self.requestLockScreenLifecycle(
                         .shieldRaised,
@@ -986,9 +999,9 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
                     return
                 }
 
-                if attempt < 29 {
+                if attempt < delays.count - 1 {
                     do {
-                        try await Task.sleep(nanoseconds: 100_000_000)
+                        try await Task.sleep(nanoseconds: delay)
                     } catch {
                         return
                     }
@@ -2018,6 +2031,9 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
         reason: String,
         notifyController: Bool = true
     ) {
+        wallpaperAgentLifecycleLogger.notice(
+            "Lock Screen-only agent stopping reason=\(reason, privacy: .public)"
+        )
         guard lockScreenOnlyMode,
               ownsRuntimeState(),
               !isTerminating
@@ -2674,6 +2690,13 @@ final class WallpaperAgentDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func writeHealth(reason: String) {
+        // The health file is the only other record, and Remove deletes it.
+        if reason != lastLoggedHealthReason {
+            lastLoggedHealthReason = reason
+            wallpaperAgentLifecycleLogger.notice(
+                "Health reason=\(reason, privacy: .public) lockOnly=\(self.lockScreenOnlyMode, privacy: .public)"
+            )
+        }
         let paused = manualPaused || autoPausedForFullscreen
         let health = DaemonHealth(
             available: true,

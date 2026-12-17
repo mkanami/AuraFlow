@@ -26,10 +26,21 @@ final class NativeLockScreenWallpaperBridge {
     private var pendingCompletions: [(Bool, String?) -> Void] = []
     private var pendingShowCompletions: [(Bool, String?) -> Void] = []
     private var recoveryTask: Task<Void, Never>?
-    private var restartSaverWhenReady = false
+    /// What the next committed Locked assertion does with the system saver.
+    private enum SaverStartOnCommit {
+        case none
+        /// Aerial and wake rebinds: start the saver on the new route.
+        case restart
+        /// Live route: the saver was started at the lock edge; start it only
+        /// if macOS reports that it is not running.
+        case ifStopped
+    }
+
+    private var saverStartOnCommit = SaverStartOnCommit.none
     private var consecutivePresentationFailures = 0
     private let sessionIsLocked: () -> Bool?
     private let startScreenSaver: () -> Int32?
+    private let screenSaverIsRunning: () -> Bool?
     private let store: WallpaperRuntimeStore
     private let hasDisplays: () -> Bool
     private let surfacePreparer: (@MainActor (LockScreenPresentationQueue<PresentationSurface>.Request, PresentationSurface?) async throws -> PresentationSurface)?
@@ -37,12 +48,16 @@ final class NativeLockScreenWallpaperBridge {
     init(
         sessionIsLocked: @escaping () -> Bool? = { LockScreenSession.currentIsLocked() },
         startScreenSaver: (() -> Int32?)? = nil,
+        screenSaverIsRunning: (() -> Bool?)? = nil,
         store: WallpaperRuntimeStore = WallpaperRuntimeStore(),
         hasDisplays: @escaping () -> Bool = { !NSScreen.screens.isEmpty },
         surfacePreparer: (@MainActor (LockScreenPresentationQueue<PresentationSurface>.Request, PresentationSurface?) async throws -> PresentationSurface)? = nil
     ) {
         self.sessionIsLocked = sessionIsLocked
         self.startScreenSaver = startScreenSaver ?? { Self.startScreenSaverFunction?() }
+        // Injected saver starts are test fixtures: never read the real saver.
+        self.screenSaverIsRunning = screenSaverIsRunning
+            ?? (startScreenSaver == nil ? { WallpaperScreenSaverActivity.saverIsRunning() } : { nil })
         self.store = store
         self.hasDisplays = hasDisplays
         self.surfacePreparer = surfacePreparer
@@ -99,10 +114,19 @@ final class NativeLockScreenWallpaperBridge {
             }
             if self.preparing { self.finishPreparation(succeeded: true) }
             if request.locked {
-                if self.restartSaverWhenReady { self.startSystemScreenSaverNow() }
+                switch self.saverStartOnCommit {
+                case .restart:
+                    self.startSystemScreenSaverNow()
+                case .ifStopped:
+                    if self.screenSaverIsRunning() == false {
+                        self.startSystemScreenSaverNow()
+                    }
+                case .none:
+                    break
+                }
                 self.finishShowRequests(succeeded: true)
             }
-            self.restartSaverWhenReady = false
+            self.saverStartOnCommit = .none
         }
         queue.onFailure = { [weak self] _, error in
             guard let self else { return }
@@ -263,7 +287,7 @@ final class NativeLockScreenWallpaperBridge {
                         errorDescription: "Lock Screen presentation was cancelled by unlock.")
                 }
                 self.lockedPresentationReady = false
-                self.restartSaverWhenReady = self.showing && locked
+                self.saverStartOnCommit = self.showing && locked ? .restart : .none
                 self.presentationQueue.request(locked: self.showing, reloadRoute: true)
                 self.recoveryTask = nil
                 return
@@ -367,14 +391,24 @@ final class NativeLockScreenWallpaperBridge {
         // three-frame transition: Aura, loginwindow's Desktop snapshot, then
         // the real Aura Lock Screen. loginwindow owns the secure surface and
         // presents the prepared screen-saver route itself.
-        // The warm display still carries an Idle assertion. Starting the
-        // saver before its Locked replacement commits can resolve the user's
-        // image or a blank first frame instead of the prepared Aura route.
-        restartSaverWhenReady = true
-        // The warm display already holds the Idle route this lock presents:
-        // no route changes at the secure edge. loginwindow keeps the running
-        // saver behind its password UI only when the saver is up before that
-        // UI loads, so skip a fresh display and start it as early as possible.
+        //
+        // Aerial: the warm display still carries an Idle assertion, and
+        // starting the saver before its Locked replacement commits can
+        // resolve the user's image or a blank first frame, so the saver
+        // starts after the commit.
+        //
+        // Live: the Idle route already is the AuraFlow saver, so nothing
+        // re-resolves. loginwindow keeps a running saver behind its password
+        // UI only when the saver is up before that UI loads (about 0.2 s
+        // after the shield), so it starts now, beside the Locked assertion.
+        // An idle saver that became the password lock keeps running. The
+        // commit starts it again only if macOS reports it stopped.
+        if LiveEffectsLockScreenInstaller.usesLiveRenderer(appSupportURL: store.appSupportURL) {
+            saverStartOnCommit = .ifStopped
+            startSystemScreenSaverNow(keepingARunningSaver: true)
+        } else {
+            saverStartOnCommit = .restart
+        }
         presentationQueue.request(locked: true, reloadRoute: false)
     }
 
@@ -461,7 +495,7 @@ final class NativeLockScreenWallpaperBridge {
         recoveryTask = nil
         showing = false
         lockedPresentationReady = false
-        restartSaverWhenReady = false
+        saverStartOnCommit = .none
         finishShowRequests(
             succeeded: false,
             errorDescription: "Lock Screen presentation was cancelled by unlock."
@@ -477,7 +511,7 @@ final class NativeLockScreenWallpaperBridge {
         } else {
             showing = false
             lockedPresentationReady = false
-            restartSaverWhenReady = false
+            saverStartOnCommit = .none
             finishShowRequests(succeeded: false,
                 errorDescription: "Lock Screen presentation was cancelled by unlock.")
         }
@@ -489,7 +523,7 @@ final class NativeLockScreenWallpaperBridge {
         recoveryTask?.cancel()
         recoveryTask = nil
         presentationQueue.stop()
-        restartSaverWhenReady = false
+        saverStartOnCommit = .none
         consecutivePresentationFailures = 0
         showing = false
         lockedPresentationReady = false
@@ -507,10 +541,16 @@ final class NativeLockScreenWallpaperBridge {
         paused = false
     }
 
-    private func startSystemScreenSaverNow() {
+    private func startSystemScreenSaverNow(keepingARunningSaver: Bool = false) {
         // Recheck at the side-effect boundary, including delayed wake/rebind
         // completions. Cached `showing` state is never proof of a lock.
         guard showing, sessionIsLocked() == true else { return }
+        // An idle saver that turned into the password lock is already the
+        // Lock Screen; starting it again would flash.
+        if keepingARunningSaver, screenSaverIsRunning() == true {
+            Self.logger.notice("System saver already running for the locked session")
+            return
+        }
         guard let result = startScreenSaver() else {
             Self.logger.error("SACScreenSaverStartNow is unavailable")
             return

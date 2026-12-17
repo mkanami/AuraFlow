@@ -13,14 +13,20 @@ private final class SecurePresentationFixture {
     var locked: Bool? = false
     var requests: [(locked: Bool, reload: Bool)] = []
     var saverStarts: [Bool?] = []
+    /// What macOS reports about the system saver; nil is unknown.
+    var saverRunning: Bool?
+    /// Whether a start makes macOS report the saver as running.
+    var startMarksRunning = false
     var holdNextLockedAssertion = false
     var pendingAssertion: CheckedContinuation<Void, Never>?
     lazy var bridge = NativeLockScreenWallpaperBridge(sessionIsLocked: { [weak self] in self?.locked },
         startScreenSaver: { [weak self] in
             guard let self else { return nil }
             self.saverStarts.append(self.locked)
+            if self.startMarksRunning { self.saverRunning = true }
             return 0
-        }, store: store, hasDisplays: { true }, surfacePreparer: { [weak self] request, _ in
+        }, screenSaverIsRunning: { [weak self] in self?.saverRunning },
+        store: store, hasDisplays: { true }, surfacePreparer: { [weak self] request, _ in
             guard let self else { throw CancellationError() }
             self.requests.append((request.locked, request.reloadRoute))
             if request.locked, self.holdNextLockedAssertion {
@@ -45,6 +51,13 @@ private final class SecurePresentationFixture {
         var completed = false
         bridge.prepare { success, _ in completed = success }
         try await eventually { completed && self.bridge.isReady }
+    }
+
+    /// Installs the live-effects marker that selects the live saver route.
+    func useLiveRoute() throws {
+        let marker: [String: Any] = ["path": "fixture.mp4", "signature": "fixture", "generation": 1]
+        try JSONSerialization.data(withJSONObject: marker)
+            .write(to: root.appendingPathComponent("live-lock-screen-effects.json"))
     }
 
     func releaseAssertion() {
@@ -179,6 +192,102 @@ struct NativeLockScreenSessionRegressionTests {
         fixture.bridge.showForLockTransition()
         fixture.bridge.showForLockTransition()
         #expect(fixture.saverStarts.count == 1)
+    }
+
+    /// loginwindow decides whether the password UI keeps a running saver
+    /// about 0.2 s after the shield, so the live route must not wait for its
+    /// Locked assertion to commit before starting the saver.
+    @Test(arguments: [false, true]) @MainActor
+    func liveLockStartsTheSaverBeforeASlowLockedAssertionCommits(sessionLagsTheShield: Bool) async throws {
+        let fixture = try SecurePresentationFixture()
+        defer { fixture.cleanup() }
+        try fixture.useLiveRoute()
+        fixture.saverRunning = false
+        fixture.startMarksRunning = true
+        try await fixture.prepare()
+        fixture.holdNextLockedAssertion = true
+        if sessionLagsTheShield {
+            // The shield arrives before CGSession reports the lock: nothing
+            // starts until the session itself confirms it.
+            fixture.locked = nil
+            fixture.bridge.showForLockTransition()
+            fixture.locked = false
+            fixture.bridge.showForLockTransition()
+            #expect(fixture.saverStarts.isEmpty && fixture.pendingAssertion == nil)
+        }
+        fixture.locked = true
+        fixture.bridge.showForLockTransition()
+        #expect(fixture.saverStarts == [true], "The saver starts at the lock edge, not after the commit")
+        try await eventually { fixture.pendingAssertion != nil }
+        fixture.releaseAssertion()
+        try await eventually { fixture.bridge.hasLockedPresentation }
+        #expect(fixture.saverStarts == [true], "A running saver is never restarted by the commit")
+        #expect(!fixture.window.isVisible)
+    }
+
+    /// The idle saver that turned into the password lock (an OS-initiated
+    /// lock) is already showing the Lock Screen; a second start would flash.
+    @Test @MainActor
+    func liveLockKeepsTheIdleSaverThatBecameThePasswordLock() async throws {
+        let fixture = try SecurePresentationFixture()
+        defer { fixture.cleanup() }
+        try fixture.useLiveRoute()
+        try await fixture.prepare()
+        // The idle saver runs on an unlocked session first.
+        fixture.saverRunning = true
+        fixture.bridge.showForLockTransition()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(fixture.saverStarts.isEmpty && !fixture.bridge.hasLockedPresentation,
+            "An idle saver is not a secure lock")
+        // Its password deadline passes: the same session notification path.
+        fixture.locked = true
+        fixture.bridge.showForLockTransition()
+        try await eventually { fixture.bridge.hasLockedPresentation }
+        #expect(fixture.saverStarts.isEmpty)
+        // Unlock, then a later manual lock with the saver stopped.
+        fixture.locked = false
+        fixture.saverRunning = false
+        fixture.bridge.hideAfterUnlock()
+        fixture.startMarksRunning = true
+        fixture.locked = true
+        fixture.bridge.showForLockTransition()
+        try await eventually { fixture.bridge.hasLockedPresentation }
+        #expect(fixture.saverStarts == [true])
+    }
+
+    @Test @MainActor
+    func liveLockStartsTheSaverAgainWhenMacOSReportsItStoppedBeforeTheCommit() async throws {
+        let fixture = try SecurePresentationFixture()
+        defer { fixture.cleanup() }
+        try fixture.useLiveRoute()
+        fixture.saverRunning = false // A start that macOS did not honor.
+        try await fixture.prepare()
+        fixture.locked = true
+        fixture.bridge.showForLockTransition()
+        try await eventually { fixture.bridge.hasLockedPresentation }
+        #expect(fixture.saverStarts == [true, true])
+    }
+
+    @Test @MainActor
+    func liveLockUnlockedBeforeTheCommitNeverStartsTheSaverAgain() async throws {
+        let fixture = try SecurePresentationFixture()
+        defer { fixture.cleanup() }
+        try fixture.useLiveRoute()
+        fixture.saverRunning = false
+        try await fixture.prepare()
+        fixture.holdNextLockedAssertion = true
+        fixture.locked = true
+        fixture.bridge.showForLockTransition()
+        try await eventually { fixture.pendingAssertion != nil }
+        #expect(fixture.saverStarts == [true])
+        // Unlock (or a sleep that ends unlocked) before the commit.
+        fixture.locked = false
+        fixture.bridge.hideAfterUnlock()
+        fixture.releaseAssertion()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(fixture.saverStarts == [true], "An unlocked desktop must never start the saver")
+        #expect(!fixture.bridge.hasLockedPresentation)
+        #expect(!fixture.window.isVisible)
     }
 }
 

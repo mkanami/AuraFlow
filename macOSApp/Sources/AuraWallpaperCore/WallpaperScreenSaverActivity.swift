@@ -11,6 +11,9 @@ public enum WallpaperScreenSaverActivity {
     static func isVisible(locked: Bool?, saverRunning: Bool?) -> Bool {
         locked == true || saverRunning == true
     }
+    /// Whether macOS reports a running screen saver; nil when unknown.
+    public static func saverIsRunning() -> Bool? { running?() }
+
     public static func currentIsVisible() -> Bool {
         if LockScreenSession.currentIsLocked() == true { return true }
         return running?() == true

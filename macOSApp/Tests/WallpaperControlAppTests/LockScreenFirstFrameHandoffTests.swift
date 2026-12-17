@@ -199,6 +199,62 @@ struct LockScreenFirstFrameHandoffTests {
         _ = agent // Retain the agent through the confirmation poll.
     }
 
+    @Test @MainActor
+    func lockConfirmationReadsTheSessionFastBeforeLoginwindowChoosesItsBackground() {
+        let delays = WallpaperAgentDelegate.lockConfirmationDelays
+        var elapsed: UInt64 = 0
+        for delay in delays where elapsed < 300_000_000 {
+            #expect(delay <= 15_000_000, "loginwindow reads the saver state about 0.2 s after the shield")
+            elapsed += delay
+        }
+        let total = delays.reduce(0, +)
+        #expect(total >= 2_500_000_000 && total <= 3_500_000_000, "A missing lock stays bounded")
+    }
+
+    /// A shield that arrives before CGSession reports the lock, with the
+    /// session notification missing (manual lock on a busy Mac, or an
+    /// automatic lock after the idle saver): the confirming poll itself hands
+    /// the Lock Screen-only source to the bridge.
+    @Test(arguments: [false, true]) @MainActor
+    func lockOnlyConfirmationHandsOffWithoutASessionNotification(automatic: Bool) async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("AuraLockOnlyConfirm-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = WallpaperRuntimeStore(appSupportURL: root, launchAgentURL: root.appendingPathComponent("login.plist"))
+        let movie = root.appendingPathComponent("fixture.mp4")
+        try store.ensureDirectories()
+        try Data("unopened mock media".utf8).write(to: movie)
+        try store.saveConfig(.init(video_path: "", playback_speed: 1, show_on_lock_screen: true))
+        try store.saveLockScreenOnlySource(movie)
+        let trace = FirstFrameTrace()
+        let agent = WallpaperAgentDelegate(store: store,
+            lockScreenPlatform: FirstFramePlatform(trace, promotionRequired: false),
+            nativeLockScreenBridge: FirstFrameBridge(trace), presentWindow: { _, _ in },
+            screensProvider: { [] }, observesSystemEvents: false, lockScreenOnlyMode: true,
+            sessionIsLocked: { trace.locked })
+        defer { agent.applicationWillTerminate(.init(name: NSApplication.willTerminateNotification)) }
+        agent.applicationDidFinishLaunching(.init(name: NSApplication.didFinishLaunchingNotification))
+        var deadline = Date().addingTimeInterval(3)
+        while !store.isLockScreenAgentReady() {
+            try #require(Date() < deadline)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        trace.locked = automatic ? nil : false
+        agent.lockShieldDidRaise(.init(name: .init("com.apple.shieldWindowRaised")))
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(trace.events.isEmpty, "Nothing shows before CGSession confirms the lock")
+        trace.locked = true
+        deadline = Date().addingTimeInterval(2)
+        while !trace.events.contains("show-aura") {
+            try #require(Date() < deadline, "The confirming poll must hand off without a session notification")
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(trace.events == ["show-aura"])
+        #expect(agent.windows.isEmpty)
+        trace.locked = false
+        agent.handleSessionNotification(expectedLocked: false)
+    }
+
     @Test(arguments: [false, nil] as [Bool?]) @MainActor
     func unconfirmedShieldNeverPromotesOrShowsASecureSurface(locked: Bool?) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("AuraUnconfirmedFrame-\(UUID())")
