@@ -2,12 +2,15 @@ import AppKit
 import AuraWallpaperCore
 import Darwin
 import Foundation
+import notify
 
 @MainActor
 private final class NativeLockScreenBridgeServer: NSObject, NSApplicationDelegate {
     private let bridge = NativeLockScreenWallpaperBridge()
     private let transport = NativeBridgeTransport()
     private var observers: [NSObjectProtocol] = []
+    private var shieldNotificationTokens: [Int32] = []
+    private let shieldQueue = DispatchQueue(label: "com.andrijvergeles.auraflow.bridge-lock-shield", qos: .userInteractive)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // The bridge has no visible window until the Lock Screen shows, so
@@ -27,6 +30,17 @@ private final class NativeLockScreenBridgeServer: NSObject, NSApplicationDelegat
         ) { [weak self] _ in
             Task { @MainActor [weak self] in self?.bridge.recoverAfterSystemChange() }
         })
+        // loginwindow's Darwin signal reaches the bridge directly: relaying
+        // it through the agent arrived after loginwindow chose its background.
+        for name in ["com.apple.shieldWindowRaised", "com.apple.sessionagent.shieldWindowRaised"] {
+            var token: Int32 = 0
+            let status = name.withCString { name in
+                notify_register_dispatch(name, &token, shieldQueue) { [weak self] _ in
+                    Task { @MainActor [weak self] in self?.bridge.handleLockShieldRaised() }
+                }
+            }
+            if status == NOTIFY_STATUS_OK { shieldNotificationTokens.append(token) }
+        }
         Task { [weak self] in
             guard let self else { return }
             await self.transport.start(
@@ -57,6 +71,8 @@ private final class NativeLockScreenBridgeServer: NSObject, NSApplicationDelegat
             NotificationCenter.default.removeObserver(observer)
         }
         observers.removeAll()
+        for token in shieldNotificationTokens { notify_cancel(token) }
+        shieldNotificationTokens.removeAll()
         bridge.shutdown()
         Task {
             await transport.stop()

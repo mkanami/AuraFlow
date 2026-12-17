@@ -38,6 +38,10 @@ final class NativeLockScreenWallpaperBridge {
     }
 
     private var saverStartOnCommit = SaverStartOnCommit.none
+    /// When the lock-shield signal itself started the Live saver, so the
+    /// agent's Show that follows keeps it instead of starting it twice.
+    private var saverStartedAtLockEdgeUptime: TimeInterval?
+    private var lockEdgeTask: Task<Void, Never>?
     private var consecutivePresentationFailures = 0
     private let sessionIsLocked: () -> Bool?
     private let startScreenSaver: () -> Int32?
@@ -45,6 +49,7 @@ final class NativeLockScreenWallpaperBridge {
     private let store: WallpaperRuntimeStore
     private let hasDisplays: () -> Bool
     private let surfacePreparer: (@MainActor (LockScreenPresentationQueue<PresentationSurface>.Request, PresentationSurface?) async throws -> PresentationSurface)?
+    private let uptime: () -> TimeInterval
 
     init(
         sessionIsLocked: @escaping () -> Bool? = { LockScreenSession.currentIsLocked() },
@@ -52,7 +57,8 @@ final class NativeLockScreenWallpaperBridge {
         screenSaverIsRunning: (() -> Bool?)? = nil,
         store: WallpaperRuntimeStore = WallpaperRuntimeStore(),
         hasDisplays: @escaping () -> Bool = { !NSScreen.screens.isEmpty },
-        surfacePreparer: (@MainActor (LockScreenPresentationQueue<PresentationSurface>.Request, PresentationSurface?) async throws -> PresentationSurface)? = nil
+        surfacePreparer: (@MainActor (LockScreenPresentationQueue<PresentationSurface>.Request, PresentationSurface?) async throws -> PresentationSurface)? = nil,
+        uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) {
         self.sessionIsLocked = sessionIsLocked
         self.startScreenSaver = startScreenSaver ?? { Self.startScreenSaverFunction?() }
@@ -62,6 +68,7 @@ final class NativeLockScreenWallpaperBridge {
         self.store = store
         self.hasDisplays = hasDisplays
         self.surfacePreparer = surfacePreparer
+        self.uptime = uptime
     }
 
     struct PresentationSurface {
@@ -405,12 +412,66 @@ final class NativeLockScreenWallpaperBridge {
         // An idle saver that became the password lock keeps running. Only a
         // start that failed is tried again when the Locked assertion commits.
         if LiveEffectsLockScreenInstaller.usesLiveRenderer(appSupportURL: store.appSupportURL) {
-            let started = startSystemScreenSaverNow(keepingARunningSaver: true)
+            let started = consumeSaverStartedAtLockEdge()
+                || startSystemScreenSaverNow(keepingARunningSaver: true)
             saverStartOnCommit = started ? .none : .ifStopped
         } else {
             saverStartOnCommit = .restart
         }
         presentationQueue.request(locked: true, reloadRoute: false)
+    }
+
+    /// loginwindow picks the running saver or the Desktop picture about
+    /// 70 ms after it raises the shield. The agent's Show arrives later
+    /// (about 0.2 s), so with the video on the Lock Screen alone the user saw
+    /// their own picture. The bridge therefore takes the shield signal
+    /// itself and starts the Live saver once WindowServer confirms the lock.
+    /// Everything else (the Locked assertion, Aerial routes, repairs) stays
+    /// with the agent's Show, which keeps this saver instead of restarting it.
+    func handleLockShieldRaised() {
+        guard lockEdgeTask == nil else { return }
+        lockEdgeTask = Task { @MainActor [weak self] in
+            defer { self?.lockEdgeTask = nil }
+            // The shield leads CGSession by a few milliseconds. A shield
+            // the session never confirms (an unrelated or stale signal)
+            // starts nothing.
+            for _ in 0..<60 {
+                guard let self, !Task.isCancelled else { return }
+                if self.sessionIsLocked() == true {
+                    self.startSaverAtLockEdge()
+                    return
+                }
+                do { try await Task.sleep(for: .milliseconds(5)) } catch { return }
+            }
+        }
+    }
+
+    private func startSaverAtLockEdge() {
+        guard isReady, !showing,
+              store.videoPresentsOnLockScreen(store.loadConfig()),
+              LiveEffectsLockScreenInstaller.usesLiveRenderer(appSupportURL: store.appSupportURL),
+              sessionIsLocked() == true
+        else { return }
+        // The idle saver that became the password lock is already showing.
+        if screenSaverIsRunning() == true { return }
+        guard let result = startScreenSaver() else {
+            Self.logger.error("SACScreenSaverStartNow is unavailable")
+            return
+        }
+        guard result == 0 else {
+            Self.logger.error("SACScreenSaverStartNow failed at the lock edge: \(result, privacy: .public)")
+            return
+        }
+        saverStartedAtLockEdgeUptime = uptime()
+        Self.logger.notice("System saver started at the lock edge")
+    }
+
+    /// The agent's Show follows the shield within a fraction of a second.
+    /// An older start (a Show that never came) is not counted for a later lock.
+    private func consumeSaverStartedAtLockEdge() -> Bool {
+        defer { saverStartedAtLockEdgeUptime = nil }
+        guard let startedAt = saverStartedAtLockEdgeUptime else { return false }
+        return uptime() - startedAt < 10
     }
 
     private func finishShowRequests(
@@ -494,6 +555,9 @@ final class NativeLockScreenWallpaperBridge {
     func hideAfterUnlock() {
         recoveryTask?.cancel()
         recoveryTask = nil
+        lockEdgeTask?.cancel()
+        lockEdgeTask = nil
+        saverStartedAtLockEdgeUptime = nil
         showing = false
         lockedPresentationReady = false
         saverStartOnCommit = .none
@@ -523,6 +587,9 @@ final class NativeLockScreenWallpaperBridge {
         pauseEnforcementTask = nil
         recoveryTask?.cancel()
         recoveryTask = nil
+        lockEdgeTask?.cancel()
+        lockEdgeTask = nil
+        saverStartedAtLockEdgeUptime = nil
         presentationQueue.stop()
         saverStartOnCommit = .none
         consecutivePresentationFailures = 0

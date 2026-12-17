@@ -78,6 +78,132 @@ private final class SecurePresentationFixture {
 
 @Suite(.serialized)
 struct NativeLockScreenSessionRegressionTests {
+    /// With the video on the Lock Screen alone, the agent's Show came about
+    /// 0.2 s after the shield, but loginwindow had chosen the Desktop picture
+    /// 70 ms after it. The bridge starts the Live saver from the shield
+    /// signal once the session confirms the lock, and the agent's Show keeps
+    /// that saver. Manual lock: the session may trail the shield.
+    @Test(arguments: [false, true]) @MainActor
+    func theShieldStartsTheLiveSaverBeforeTheAgentAsks(sessionLagsTheShield: Bool) async throws {
+        let fixture = try SecurePresentationFixture()
+        defer { fixture.cleanup() }
+        try fixture.useLiveRoute()
+        fixture.saverRunning = false
+        try await fixture.prepare()
+        fixture.locked = sessionLagsTheShield ? false : true
+        fixture.bridge.handleLockShieldRaised()
+        if sessionLagsTheShield {
+            try await Task.sleep(for: .milliseconds(30))
+            #expect(fixture.saverStarts.isEmpty, "Nothing starts before the session confirms the lock")
+            fixture.locked = true
+        }
+        try await eventually { fixture.saverStarts == [true] }
+        // macOS has not reported the saver running yet; the agent's Show
+        // must not start it a second time.
+        fixture.bridge.showForLockTransition()
+        try await eventually { fixture.bridge.hasLockedPresentation }
+        #expect(fixture.saverStarts == [true])
+        // Unlock, then a lock whose shield signal never arrived: the Show
+        // path alone starts the saver, so an earlier edge start never leaks.
+        fixture.locked = false
+        fixture.bridge.hideAfterUnlock()
+        fixture.locked = true
+        fixture.bridge.showForLockTransition()
+        try await eventually { fixture.bridge.hasLockedPresentation }
+        #expect(fixture.saverStarts == [true, true])
+        #expect(!fixture.window.isVisible)
+    }
+
+    /// A shield that WindowServer never confirms as a lock (stale or
+    /// unrelated) must not start the saver: that would lock an unlocked Mac.
+    @Test @MainActor
+    func anUnconfirmedShieldNeverStartsTheSaver() async throws {
+        let fixture = try SecurePresentationFixture()
+        defer { fixture.cleanup() }
+        try fixture.useLiveRoute()
+        fixture.saverRunning = false
+        try await fixture.prepare()
+        for state in [false, nil] as [Bool?] {
+            fixture.locked = state
+            fixture.bridge.handleLockShieldRaised()
+            try await Task.sleep(for: .milliseconds(400))
+        }
+        fixture.locked = true // A later confirmation after the window passed.
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(fixture.saverStarts.isEmpty)
+    }
+
+    /// OS-initiated lock: the idle saver that becomes the password lock is
+    /// already the Lock Screen and is never started again.
+    @Test @MainActor
+    func theShieldKeepsTheIdleSaverThatBecameThePasswordLock() async throws {
+        let fixture = try SecurePresentationFixture()
+        defer { fixture.cleanup() }
+        try fixture.useLiveRoute()
+        try await fixture.prepare()
+        fixture.saverRunning = true
+        fixture.locked = true
+        fixture.bridge.handleLockShieldRaised()
+        try await Task.sleep(for: .milliseconds(50))
+        fixture.bridge.showForLockTransition()
+        try await eventually { fixture.bridge.hasLockedPresentation }
+        #expect(fixture.saverStarts.isEmpty)
+    }
+
+    /// The shield only starts the saver for a video that owns the Lock
+    /// Screen on the Live route: not when Lock Screen playback is off, when
+    /// the Terminal animation owns it, or on an Aerial route.
+    @Test(arguments: ["disabled", "terminal", "aerial"]) @MainActor
+    func theShieldLeavesOtherLockScreensAlone(owner: String) async throws {
+        let fixture = try SecurePresentationFixture()
+        defer { fixture.cleanup() }
+        if owner != "aerial" { try fixture.useLiveRoute() }
+        if owner == "disabled" {
+            try fixture.store.saveConfig(.init(video_path: "fixture.mp4", playback_speed: 1, show_on_lock_screen: false))
+        }
+        if owner == "terminal" { try fixture.store.saveLockScreenOwner(.terminal) }
+        fixture.saverRunning = false
+        try await fixture.prepare()
+        fixture.locked = true
+        fixture.bridge.handleLockShieldRaised()
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(fixture.saverStarts.isEmpty)
+    }
+
+    /// Sleep while locked stops the saver; wake still rebinds and starts it
+    /// after an edge start, and an unlock during wake starts nothing.
+    @Test(arguments: [false, true]) @MainActor
+    func aLockEdgeStartSurvivesSleepWakeAndUnlock(unlockDuringWake: Bool) async throws {
+        let fixture = try SecurePresentationFixture()
+        defer { fixture.cleanup() }
+        try fixture.useLiveRoute()
+        fixture.saverRunning = false
+        fixture.startMarksRunning = true
+        try await fixture.prepare()
+        fixture.locked = true
+        fixture.bridge.handleLockShieldRaised()
+        try await eventually { fixture.saverStarts == [true] }
+        fixture.bridge.showForLockTransition()
+        try await eventually { fixture.bridge.hasLockedPresentation }
+        fixture.saverRunning = false // Sleep.
+        fixture.holdNextLockedAssertion = true
+        fixture.bridge.recoverAfterSystemChange() // Wake.
+        try await eventually { fixture.pendingAssertion != nil }
+        if unlockDuringWake {
+            fixture.locked = false
+            fixture.releaseAssertion()
+            try await eventually { !fixture.bridge.hasLockedPresentation }
+            fixture.bridge.hideAfterUnlock()
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(fixture.saverStarts == [true])
+        } else {
+            fixture.releaseAssertion()
+            try await eventually { fixture.bridge.hasLockedPresentation && fixture.saverStarts.count == 2 }
+            #expect(fixture.saverStarts == [true, true])
+        }
+        #expect(fixture.saverStarts.allSatisfy { $0 == true })
+    }
+
     @Test(arguments: [false, true]) @MainActor
     func liveEffectsStartTheWarmIdleRouteAtManualAndAutomaticLocks(automatic: Bool) async throws {
         let fixture = try SecurePresentationFixture()
