@@ -242,11 +242,16 @@ public final class LaunchAgentManager {
     }
 
     private func bootstrapExpectedLaunchAgent() throws {
-        let bootstrap = launchctlRunner([
-            "bootstrap",
-            "gui/\(getuid())",
-            launchAgentURL.path
-        ])
+        let arguments = ["bootstrap", "gui/\(getuid())", launchAgentURL.path]
+        var bootstrap = launchctlRunner(arguments)
+        // bootout can return before launchd has forgotten the old job; a
+        // bootstrap in that moment fails with "5: Input/output error".
+        var retries = 0
+        while !bootstrap.succeeded, bootstrap.isJobStillUnloading, retries < 4 {
+            retries += 1
+            Thread.sleep(forTimeInterval: 0.25)
+            bootstrap = launchctlRunner(arguments)
+        }
         guard bootstrap.succeeded else {
             throw LaunchAgentManagerError.bootstrapFailed(output: bootstrap.output)
         }

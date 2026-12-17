@@ -62,6 +62,13 @@ public struct LaunchctlResult: Equatable, Sendable {
         self.terminationStatus = terminationStatus
     }
 
+    /// launchd's answer to a bootstrap that came before it finished
+    /// unloading the previous job with the same label.
+    var isJobStillUnloading: Bool {
+        guard !succeeded else { return false }
+        return output.contains("Bootstrap failed: 5:") || output.contains("Input/output error")
+    }
+
     var isServiceNotLoaded: Bool {
         guard !succeeded else { return false }
         let normalized = output.lowercased()

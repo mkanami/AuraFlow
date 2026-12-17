@@ -213,6 +213,80 @@ func sessionRecoveryDefersWhileLockedOrUnknown(locked: Bool?) throws {
     #expect(calls.last?.first == "bootstrap")
 }
 
+/// launchd records the helper's launch constraint when the job loads; after
+/// an update replaced the helper, every start failed with "Unable to get
+/// updated LWCR" until the job was loaded again.
+@Test(arguments: ["unchanged", "helperUpdated", "spawnFailed", "plistChanged"])
+func recoveryRegistrationReloadsAJobLaunchdCannotStartAnyMore(state: String) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("RecoveryReload-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let plistURL = root.appendingPathComponent("agents/recovery.plist")
+    let helper = root.appendingPathComponent("AuraWallpaperAgent")
+    let noop: LaunchctlRunner = { _ in LaunchctlResult(succeeded: true, output: "", terminationStatus: 0) }
+    try WallpaperSessionRecoveryRegistration.install(helperURL: helper, launchAgentURL: plistURL, launchctl: noop)
+    if state == "plistChanged" { try Data("older plist".utf8).write(to: plistURL) }
+    var loaded = true, calls: [String] = [], sleeps = 0, printsAfterBootout = 0
+    try WallpaperSessionRecoveryRegistration.install(helperURL: helper, launchAgentURL: plistURL,
+        helperChanged: state == "helperUpdated", launchctl: { arguments in
+            calls.append(arguments[0])
+            switch arguments[0] {
+            case "print":
+                if calls.contains("bootout") {
+                    // launchd forgets the job a moment after bootout returns.
+                    printsAfterBootout += 1
+                    if printsAfterBootout > 2 { loaded = false }
+                }
+                return LaunchctlResult(succeeded: loaded,
+                    output: state == "spawnFailed" ? "\tjob state = spawn failed\n" : "\tjob state = running\n",
+                    terminationStatus: loaded ? 0 : 113)
+            case "bootout": return LaunchctlResult(succeeded: true, output: "", terminationStatus: 0)
+            case "bootstrap":
+                #expect(!loaded, "Loading again before launchd forgot the job fails with an I/O error")
+                return LaunchctlResult(succeeded: true, output: "", terminationStatus: 0)
+            default:
+                Issue.record("Unexpected launchctl \(arguments)")
+                return LaunchctlResult(succeeded: false, output: "", terminationStatus: 1)
+            }
+        }, sleep: { _ in sleeps += 1 })
+    if state == "unchanged" {
+        #expect(calls == ["print"], "A normal launch leaves a working job alone")
+    } else {
+        #expect(calls.first == "print" && calls.contains("bootout") && calls.last == "bootstrap")
+        #expect(sleeps == 2)
+    }
+    let plist = try #require(PropertyListSerialization.propertyList(from: Data(contentsOf: plistURL), format: nil) as? [String: Any])
+    #expect(plist["ProgramArguments"] as? [String] == [helper.path, "--recover-wallpaper-session"])
+}
+
+@Test func recoveryRegistrationRetriesABootstrapThatRacedTheUnload() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("RecoveryRetry-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    var bootstraps = 0
+    try WallpaperSessionRecoveryRegistration.install(helperURL: root.appendingPathComponent("AuraWallpaperAgent"),
+        launchAgentURL: root.appendingPathComponent("recovery.plist"), launchctl: { arguments in
+            guard arguments[0] == "bootstrap" else {
+                return LaunchctlResult(succeeded: false, output: "Could not find service", terminationStatus: 113)
+            }
+            bootstraps += 1
+            return bootstraps < 3
+                ? LaunchctlResult(succeeded: false, output: "Bootstrap failed: 5: Input/output error", terminationStatus: 5)
+                : LaunchctlResult(succeeded: true, output: "", terminationStatus: 0)
+        }, sleep: { _ in })
+    #expect(bootstraps == 3)
+    var other = 0
+    #expect(throws: WallpaperRuntimeError.self) {
+        try WallpaperSessionRecoveryRegistration.install(helperURL: root.appendingPathComponent("AuraWallpaperAgent"),
+            launchAgentURL: root.appendingPathComponent("recovery.plist"), launchctl: { arguments in
+                guard arguments[0] == "bootstrap" else {
+                    return LaunchctlResult(succeeded: false, output: "Could not find service", terminationStatus: 113)
+                }
+                other += 1
+                return LaunchctlResult(succeeded: false, output: "Operation not permitted", terminationStatus: 1)
+            }, sleep: { _ in })
+    }
+    #expect(other == 1, "Only launchd's unloading race is retried")
+}
+
 @Test(arguments: [false, true])
 func recoveryKeepsALiveTerminalAfterItsExecutableWasReplaced(autostart: Bool) throws {
     let f = try SessionRecoveryFixture()

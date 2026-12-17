@@ -611,7 +611,10 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         if helperURL == nil,
            store.appSupportURL.standardizedFileURL == WallpaperRuntimeStore.defaultAppSupportURL().standardizedFileURL {
             do {
-                try WallpaperSessionRecoveryRegistration.install(helperURL: helperResolution.url)
+                try WallpaperSessionRecoveryRegistration.install(
+                    helperURL: helperResolution.url,
+                    helperChanged: helperResolution.didUpdateInstalledCopy
+                )
             } catch {
                 lockScreenLifecycleLogger.error("Could not register wallpaper session recovery: \(error.localizedDescription, privacy: .public)")
             }

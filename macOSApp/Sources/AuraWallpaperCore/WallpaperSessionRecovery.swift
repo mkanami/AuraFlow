@@ -169,11 +169,20 @@ public final class WallpaperSessionRecovery {
 public enum WallpaperSessionRecoveryRegistration {
     public static let label = "com.andrijvergeles.auraflow.session-recovery"
 
+    /// Registers the recovery job, and loads it again when launchd may hold
+    /// a stale record of its helper.
+    ///
+    /// launchd records the helper's launch constraint when the job is
+    /// loaded. Once an update replaces the helper file, every start fails
+    /// with "Unable to get updated LWCR" until the job is loaded again, so
+    /// an update, a changed plist or a failed spawn reloads it.
     public static func install(
         helperURL: URL,
         launchAgentURL: URL = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/LaunchAgents/\(label).plist"),
-        launchctl: LaunchctlRunner? = nil
+        helperChanged: Bool = false,
+        launchctl: LaunchctlRunner? = nil,
+        sleep: (TimeInterval) -> Void = Thread.sleep(forTimeInterval:)
     ) throws {
         let launchctl = launchctl ?? LaunchAgentManager.executeLaunchctl
         let plist: [String: Any] = [
@@ -185,12 +194,35 @@ public enum WallpaperSessionRecoveryRegistration {
             "LimitLoadToSessionType": "Aqua",
         ]
         let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
-        try FileManager.default.createDirectory(at: launchAgentURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: launchAgentURL, options: .atomic)
-        let service = "gui/\(getuid())/\(label)"
-        if !launchctl(["print", service]).succeeded {
-            let result = launchctl(["bootstrap", "gui/\(getuid())", launchAgentURL.path])
-            guard result.succeeded else { throw WallpaperRuntimeError.unavailable(result.output) }
+        let previous = try? Data(contentsOf: launchAgentURL)
+        if previous != data {
+            try FileManager.default.createDirectory(at: launchAgentURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: launchAgentURL, options: .atomic)
         }
+        let service = "gui/\(getuid())/\(label)"
+        let loaded = launchctl(["print", service])
+        if loaded.succeeded {
+            guard helperChanged || previous != data || loaded.output.contains("spawn failed") else { return }
+            let bootout = launchctl(["bootout", service])
+            guard bootout.succeeded || bootout.isServiceNotLoaded else {
+                throw WallpaperRuntimeError.unavailable(
+                    "Could not reload AuraFlow's wallpaper recovery job: \(bootout.output)")
+            }
+            // bootout can return before launchd forgets the job; loading it
+            // again then fails with "Bootstrap failed: 5: Input/output error".
+            var waits = 0
+            while waits < 40, launchctl(["print", service]).succeeded {
+                sleep(0.05)
+                waits += 1
+            }
+        }
+        var result = launchctl(["bootstrap", "gui/\(getuid())", launchAgentURL.path])
+        var retries = 0
+        while !result.succeeded, result.isJobStillUnloading, retries < 4 {
+            retries += 1
+            sleep(0.25)
+            result = launchctl(["bootstrap", "gui/\(getuid())", launchAgentURL.path])
+        }
+        guard result.succeeded else { throw WallpaperRuntimeError.unavailable(result.output) }
     }
 }
