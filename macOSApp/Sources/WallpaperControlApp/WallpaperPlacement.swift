@@ -452,6 +452,29 @@ extension AppViewModel {
         }
     }
 
+    /// Starts or replaces the Desktop video while a Terminal animation keeps
+    /// the Lock Screen. The animation is never stopped, so a lock at any
+    /// moment of the change shows it.
+    private func startDesktopVideoBesideLockScreenTerminal(_ url: URL) async throws {
+        guard let controller = await awaitController() else {
+            throw PlacementError.unsupported("Native wallpaper runtime unavailable. Quit and reopen AuraFlow, then try again.")
+        }
+        try controller.keepLockScreenWithTerminal()
+        lifecycleViewModel.start(selectedVideoURL: url, hasPendingPreview: true)
+        try await waitUntil("the video to start") {
+            self.desktopWallpaperKind == .video || self.lifecycleState == .failed
+        }
+        guard desktopWallpaperKind == .video else {
+            throw PlacementError.unsupported(alertMessage ?? "“\(displayTitle(.video(url)))” did not start.")
+        }
+        // Start installs the shared Desktop and Lock Screen route; the Lock
+        // Screen part goes back to the animation's route at once.
+        let status = try await Task.detached(priority: .userInitiated) {
+            try await controller.releaseLockScreenToTerminal()
+        }.value
+        apply(status: status)
+    }
+
     /// Stops the video runtime alone while another runtime keeps the Lock
     /// Screen. A failed removal reports its own cause at once.
     private func removeDesktopVideo() async throws {
@@ -506,6 +529,12 @@ extension AppViewModel {
             // Wallpaper Engine takes the Desktop beside a Lock Screen-only wallpaper.
             if let desktop = current.desktop { try await removeRuntime(of: desktop) }
             try await startOnBoth(wallpaper, enablingLockScreen: false)
+        case (.video(let url), .terminal) where lockScreenOnlyKind == .terminal
+            && (lockRunsAlone || current.desktop == nil && current.lockScreen == lock):
+            // The Lock Screen animation keeps playing on its own helper the
+            // whole time; only the Desktop changes.
+            if let desktop = current.desktop, desktop.kind != .video { try await removeRuntime(of: desktop) }
+            try await startDesktopVideoBesideLockScreenTerminal(url)
         case (.terminal, .video) where lockScreenOnlyKind == .video
             && (lockRunsAlone || current.desktop == nil && current.lockScreen == lock):
             // A Desktop animation keeps the route of a Lock Screen-only video.

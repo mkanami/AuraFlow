@@ -2638,6 +2638,7 @@ final class MockNativeWallpaperController: WallpaperControlling, @unchecked Send
     var setVideoStatusOverride: ControlStatus?
     var lockCallCount = 0
     var releaseLockScreenCallCount = 0
+    var keepLockScreenWithTerminalCallCount = 0
     var reclaimLockScreenCallCount = 0
     var statusLockScreenSource: URL?
     var lockDelay: TimeInterval = 0
@@ -2730,6 +2731,10 @@ final class MockNativeWallpaperController: WallpaperControlling, @unchecked Send
             paused: false,
             health: statusHealth
         )
+    }
+
+    func keepLockScreenWithTerminal() throws {
+        keepLockScreenWithTerminalCallCount += 1
     }
 
     func releaseLockScreenToTerminal() async throws -> ControlStatus {

@@ -235,6 +235,9 @@ protocol WallpaperControlling: AnyObject, Sendable {
     /// Leaves the Lock Screen to the Terminal runtime while the Desktop video
     /// keeps playing.
     func releaseLockScreenToTerminal() async throws -> ControlStatus
+    /// Records that a Terminal animation playing on the Lock Screen alone
+    /// keeps it while a video starts on the Desktop beside it.
+    func keepLockScreenWithTerminal() throws
     /// Takes the Lock Screen back once the Terminal runtime left it.
     func reclaimLockScreen() async throws -> ControlStatus
     func prepareLockScreenMedia(videoURL: URL) async throws
@@ -278,6 +281,8 @@ extension WallpaperControlling {
     func reclaimLockScreen() async throws -> ControlStatus {
         try status()
     }
+
+    func keepLockScreenWithTerminal() throws {}
 
     func installLockScreenOnly(videoURL: URL) async throws -> ControlStatus {
         throw NativeWallpaperControllerError.unavailable(
@@ -1221,7 +1226,10 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
                     "macOS did not confirm the Desktop and Lock Screen wallpaper configuration."
                 )
             }
+            // A Terminal animation that owns the Lock Screen keeps it; the
+            // video agent does not prepare a Lock Screen it will not show.
             if nextConfig.show_on_lock_screen == true,
+               store.videoPresentsOnLockScreen(nextConfig),
                lockScreenCapabilities.supportsSecureLockScreen {
                 // Desktop starts first, so its bridge may still refer to the
                 // provider that existed before installation. Bind the committed
@@ -1574,6 +1582,12 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         }
         lockScreenLifecycleLogger.notice("Lock Screen left to the Terminal runtime; Desktop video keeps playing")
         return store.status()
+    }
+
+    func keepLockScreenWithTerminal() throws {
+        // Start keeps the owner while the Terminal runtime plays, so the
+        // video agent never presents on the Lock Screen it does not own.
+        try store.saveLockScreenOwner(.terminal)
     }
 
     func reclaimLockScreen() async throws -> ControlStatus {

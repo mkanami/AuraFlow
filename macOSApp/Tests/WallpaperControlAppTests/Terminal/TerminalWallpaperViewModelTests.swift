@@ -956,6 +956,57 @@ func aTerminalAnimationGoesToTheLockScreenBesideADesktopVideo() async throws {
     #expect(!terminal.status.running && video.clearCallCount == 1)
 }
 
+/// A video placed on the Desktop beside a Terminal animation that plays on
+/// the Lock Screen alone, or replacing the Desktop video there: the
+/// animation keeps playing the whole time, so a lock at any moment of the
+/// change shows it instead of a black screen.
+@Test(arguments: [false, true]) @MainActor
+func aDesktopVideoBesideALockScreenAnimationNeverStopsTheAnimation(replacingAVideo: Bool) async throws {
+    let (model, video, terminal, controller, selection, videoURL, cleanup) =
+        try crossKindFixture("desktop-beside-lock-terminal-\(replacingAVideo)")
+    defer { cleanup() }
+    video.statusShowOnLockScreen = true
+    model.showOnLockScreenEnabled = true
+    selection.selectTerminal(.init(command: .init(executable: "/usr/bin/printf", arguments: ["lock animation"])))
+    model.place(.lockScreen)
+    try await settleCrossKind(model, terminal) { terminal.status.running }
+    #expect(model.currentArrangement.desktop == nil && model.lockScreenOnlyKind == .terminal)
+
+    let secondURL = videoURL.deletingLastPathComponent().appendingPathComponent("second.mp4")
+    FileManager.default.createFile(atPath: secondURL.path, contents: Data(), attributes: nil)
+    if replacingAVideo {
+        model.selectLocalVideoForPreview(videoURL)
+        model.place(.desktop)
+        try await settleCrossKind(model, terminal) { model.currentArrangement.desktop == .video(videoURL) }
+    }
+    let target = replacingAVideo ? secondURL : videoURL
+    let terminalStarts = controller.startCount
+    let videoStarts = video.startCallCount
+    let releases = video.releaseLockScreenCallCount
+    let keeps = video.keepLockScreenWithTerminalCallCount
+    var terminalEverStopped = false
+    model.selectLocalVideoForPreview(target)
+    #expect(model.placementState(.desktop).enabled)
+    model.place(.desktop)
+    try await terminalEventually(pollNanoseconds: 5_000_000) {
+        if !terminal.status.running { terminalEverStopped = true }
+        return model.currentArrangement.desktop == .video(target) && !model.isReplacingWallpaper
+            && !terminal.isBusy && !model.isLifecycleBusy
+            && !model.lifecycleViewModel.hasActiveOrPendingLifecycleOperation
+    }
+    #expect(model.alertMessage == nil)
+    #expect(!terminalEverStopped, "The Lock Screen animation is never stopped")
+    #expect(controller.startCount == terminalStarts, "nor started again")
+    #expect(video.clearCallCount == 0)
+    #expect(video.startCallCount == videoStarts + 1)
+    // The animation keeps the Lock Screen before the video starts, and the
+    // video's shared route gives the Lock Screen back right after.
+    #expect(video.keepLockScreenWithTerminalCallCount == keeps + 1)
+    #expect(video.releaseLockScreenCallCount == releases + 1)
+    #expect(model.lockScreenOnlyKind == .terminal && terminal.status.running)
+    #expect(controller.currentStatus.config.behavior.lockScreenOnly)
+}
+
 /// × on the Desktop beside a Terminal animation on the Lock Screen gives the
 /// Desktop back and keeps the animation there. A failed video removal shows
 /// its own cause at once, instead of a timeout after 45 seconds.

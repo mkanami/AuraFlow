@@ -3064,6 +3064,32 @@ func lockScreenReadinessFailuresNameTheCauseAndTheNextStep(reason: String, cause
     #expect(installer.installedVideoURL == fixture.videoURL)
 }
 
+/// A Desktop video started beside a Terminal animation that keeps the Lock
+/// Screen: the agent never presents there and Start does not wait for a
+/// Lock Screen it will not show; the user's preference is unchanged.
+@Test func aDesktopVideoStartedBesideALockScreenTerminalLeavesItTheLockScreen() async throws {
+    let fixture = try NativeRuntimeFixture("start-beside-lock-terminal")
+    defer { fixture.cleanup() }
+    let installer = RecordingLockScreenSaverInstaller()
+    let controller = try NativeWallpaperController(
+        store: fixture.store, helperURL: fixture.helperURL,
+        lockScreenSaverInstaller: installer,
+        terminalRuntimeIsRunning: { true },
+        terminalLockScreenToggle: { _ in Issue.record("The animation keeps the Lock Screen") }
+    )
+    try controller.keepLockScreenWithTerminal()
+    let started = try await controller.start(videoURL: fixture.videoURL, speed: nil)
+    #expect(started.running)
+    #expect(fixture.store.loadLockScreenOwner() == .terminal)
+    #expect(fixture.store.agentConfig(fixture.store.loadConfig()).show_on_lock_screen == false)
+    #expect(fixture.store.loadConfig().show_on_lock_screen != false)
+    #expect(fixture.store.loadCommand()?.action != .rearmLockScreen)
+
+    _ = try await controller.releaseLockScreenToTerminal()
+    #expect(fixture.store.loadLockScreenOwner() == .terminal)
+    #expect(installer.preservingUninstallCallCount == 1)
+}
+
 @Test func aLockScreenVideoBesideATerminalDesktopTakesTheTerminalOffTheLockScreen() async throws {
     let fixture = try NativeRuntimeFixture("lock-beside-terminal")
     defer { fixture.cleanup() }
