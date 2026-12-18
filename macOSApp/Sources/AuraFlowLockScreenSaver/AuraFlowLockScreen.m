@@ -617,6 +617,17 @@ static BOOL AuraFlowJSONMetadataEqual(AuraFlowJSONMetadata a, AuraFlowJSONMetada
     return nil;
 }
 
+/// A cached still frame, only when its record names `source`.
+- (nullable NSURL *)frameAtURL:(NSURL *)frameURL
+                 recordedAtURL:(NSURL *)recordURL
+                     forSource:(NSURL *)source {
+    if (![[NSFileManager defaultManager] isReadableFileAtPath:frameURL.path]) return nil;
+    NSString *recorded = [self JSONDictionaryAtURL:recordURL][@"path"];
+    if (![recorded isKindOfClass:NSString.class]) return nil;
+    NSString *recordedPath = [NSURL fileURLWithPath:recorded].URLByStandardizingPath.path;
+    return [recordedPath isEqualToString:source.URLByStandardizingPath.path] ? frameURL : nil;
+}
+
 - (NSDictionary<NSString *, NSString *> *)resolvedConfiguration {
     NSBundle *bundle = [NSBundle bundleForClass:self.class];
     NSURL *resourcesURL = bundle.resourceURL;
@@ -654,6 +665,18 @@ static BOOL AuraFlowJSONMetadataEqual(AuraFlowJSONMetadata a, AuraFlowJSONMetada
         runtimeVideoURL =
             [self existingURLForConfiguredValue:lockOnlySource[@"path"]
                                         relativeTo:applicationSupportURL];
+    }
+    // A separate Lock Screen video beside the Desktop's own one. The Desktop
+    // agent covers the Desktop; this saver is what macOS shows on the Lock
+    // Screen, so the Desktop's video_path must never win over it.
+    NSURL *separateLockScreenVideoURL = nil;
+    if (runtimeVideoURL == nil) {
+        NSDictionary *lockScreenSource = [self JSONDictionaryAtURL:
+            [applicationSupportURL URLByAppendingPathComponent:@"lock_screen_source.json"]];
+        separateLockScreenVideoURL =
+            [self existingURLForConfiguredValue:lockScreenSource[@"path"]
+                                        relativeTo:applicationSupportURL];
+        runtimeVideoURL = separateLockScreenVideoURL;
     }
     if (runtimeVideoURL == nil) {
         runtimeVideoURL =
@@ -693,7 +716,16 @@ static BOOL AuraFlowJSONMetadataEqual(AuraFlowJSONMetadata a, AuraFlowJSONMetada
     // A cached Aura frame is only a fallback for its configured media. After
     // reboot with autostart disabled, an orphaned terminal/web saver must show
     // the user's wallpaper instead of an old video frame or an empty black layer.
-    if (runtimeVideoURL != nil && [[NSFileManager defaultManager] isReadableFileAtPath:runtimeFallbackURL.path]) {
+    if (separateLockScreenVideoURL != nil) {
+        // last_frame.png is the Desktop video's frame. The Lock Screen's own
+        // video has its own frame; a Desktop frame must not show there.
+        fallbackURL = [self frameAtURL:[applicationSupportURL URLByAppendingPathComponent:@"lock_screen_source_frame.png"]
+                     recordedAtURL:[applicationSupportURL URLByAppendingPathComponent:@"lock_screen_source_frame.json"]
+                         forSource:separateLockScreenVideoURL]
+            ?: [self frameAtURL:runtimeFallbackURL
+                  recordedAtURL:[applicationSupportURL URLByAppendingPathComponent:@"last_frame_source.json"]
+                      forSource:separateLockScreenVideoURL];
+    } else if (runtimeVideoURL != nil && [[NSFileManager defaultManager] isReadableFileAtPath:runtimeFallbackURL.path]) {
         fallbackURL = runtimeFallbackURL;
     }
     if ([runtimeConfig[@"show_on_lock_screen"] isEqual:@NO]) {

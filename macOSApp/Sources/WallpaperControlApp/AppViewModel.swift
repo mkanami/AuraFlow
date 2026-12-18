@@ -6723,6 +6723,8 @@ final class AppViewModel: ObservableObject {
             let isGeneratedStillFrame = name == "last_frame.png"
                 || name == "last_frame_source.json"
                 || (name.hasPrefix("last_frame_") && name.hasSuffix(".png"))
+                || name == "lock_screen_source_frame.png"
+                || name == "lock_screen_source_frame.json"
             let isPreparedLockScreenCache = name == "LockScreenMediaCache"
             if isGeneratedStillFrame || isPreparedLockScreenCache {
                 try fileManager.removeItem(at: entry)

@@ -317,6 +317,14 @@ public final class WallpaperRuntimeStore {
 
     public func saveDesktopLockScreenSource(_ url: URL) throws {
         try ensureDirectories()
+        // The Lock Screen saver shows this frame while the video's first
+        // frame decodes; without it, it shows the user's own wallpaper,
+        // never the Desktop video's frame.
+        do {
+            try stillFrameService().ensureLockScreenSourceFrame(from: url)
+        } catch {
+            stillFrameService().removeLockScreenSourceFrame()
+        }
         try fileStore.writeJSON(
             LockScreenOnlySource(path: url.standardizedFileURL.path),
             to: fileStore.desktopLockScreenSourceURL
@@ -325,6 +333,7 @@ public final class WallpaperRuntimeStore {
 
     public func clearDesktopLockScreenSource() {
         try? FileManager.default.removeItem(at: fileStore.desktopLockScreenSourceURL)
+        stillFrameService().removeLockScreenSourceFrame()
     }
 
     public func restoreDesktopLockScreenSource(_ url: URL?) {
