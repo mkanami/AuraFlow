@@ -1730,3 +1730,83 @@ func clearingOnePlaceNeverChangesTheOtherPlace(setup: PlayingSetup) async throws
         #expect(kept.allSatisfy { $0 == other }, "\(label): the other place changed on the way: \(Set(kept.map { "\(String(describing: $0))" }))")
     }
 }
+
+/// × on the Desktop moves a video playing on both places to the Lock Screen
+/// alone, which plays it from a helper that prepares the lock seconds later.
+/// The change is not done, nor reported, before that helper is ready: a lock
+/// in between would show the user's own wallpaper, as if the Lock Screen's
+/// wallpaper were removed too. The same holds for every other way a video
+/// gets to the Lock Screen alone.
+@Test(arguments: [PlayingSetup.videoOnBoth, .videoBesideVideo])
+@MainActor
+func clearingTheDesktopFinishesOnlyOnceTheLockScreenVideoCanShow(setup: PlayingSetup) async throws {
+    let (model, video, terminal, _, _, firstVideo, cleanup) =
+        try crossKindFixture("clear-desktop-waits-lock-\(setup)")
+    defer { cleanup() }
+    video.statusShowOnLockScreen = true
+    model.showOnLockScreenEnabled = true
+    model.selectLocalVideoForPreview(firstVideo)
+    model.place(.both)
+    try await settlePlacement(model, terminal) {
+        model.currentArrangement == .init(desktop: .video(firstVideo), lockScreen: .video(firstVideo))
+    }
+    var lock = PlacedWallpaper.video(firstVideo)
+    if setup == .videoBesideVideo {
+        let other = firstVideo.deletingLastPathComponent().appendingPathComponent("lock-own.mp4")
+        FileManager.default.createFile(atPath: other.path, contents: Data(), attributes: nil)
+        model.selectLocalVideoForPreview(other)
+        model.place(.lockScreen)
+        lock = .video(other)
+        try await settlePlacement(model, terminal) { model.currentArrangement.lockScreen == lock }
+    }
+    #expect(model.alertMessage == nil, "\(setup): \(model.alertMessage ?? "")")
+    model.successBannerMessage = nil
+    let waitsBefore = video.lockScreenOnlyReadinessWaits
+    video.lockScreenOnlyHelperReady = false
+
+    model.clear(.desktop)
+    try await terminalEventually(pollNanoseconds: 2_000_000) {
+        video.statusLockScreenOnly && video.lockScreenOnlyReadinessWaits > waitsBefore
+    }
+    // Installed, not yet ready: the change is still going on.
+    try await Task.sleep(nanoseconds: 50_000_000)
+    #expect(model.isReplacingWallpaper, "\(setup): finished before the Lock Screen could show its video")
+    #expect(model.successBannerMessage == nil, "\(setup): \(model.successBannerMessage ?? "")")
+    #expect(model.currentArrangement.lockScreen == lock)
+
+    video.lockScreenOnlyHelperReady = true
+    try await settlePlacement(model, terminal) {
+        model.currentArrangement == .init(desktop: nil, lockScreen: lock)
+    }
+    #expect(model.alertMessage == nil, "\(setup): \(model.alertMessage ?? "")")
+    #expect(model.successBannerMessage?.contains("plays on the Lock Screen") == true,
+            "\(setup): \(model.successBannerMessage ?? "no banner")")
+}
+
+/// A helper that never gets ready leaves the Lock Screen's video selected and
+/// says why it can't show yet and what to do, instead of reporting success.
+@Test @MainActor
+func aLockScreenVideoThatCannotShowYetSaysWhyAndWhatToDo() async throws {
+    let (model, video, terminal, _, _, firstVideo, cleanup) =
+        try crossKindFixture("clear-desktop-lock-not-ready")
+    defer { cleanup() }
+    video.statusShowOnLockScreen = true
+    model.showOnLockScreenEnabled = true
+    model.selectLocalVideoForPreview(firstVideo)
+    model.place(.both)
+    try await settlePlacement(model, terminal) {
+        model.currentArrangement == .init(desktop: .video(firstVideo), lockScreen: .video(firstVideo))
+    }
+    model.successBannerMessage = nil
+    model.lockScreenOnlyReadyTimeout = 0.05
+    video.lockScreenOnlyHelperReady = false
+    video.lockScreenOnlyNotReadyReason = "its helper has not prepared the lock yet"
+
+    model.clear(.desktop)
+    try await settlePlacement(model, terminal) { model.alertMessage != nil }
+    let message = model.alertMessage ?? ""
+    #expect(message.contains("can't show there yet: its helper has not prepared the lock yet"), "\(message)")
+    #expect(message.contains("Wait a few seconds before locking the Mac"), "\(message)")
+    #expect(model.successBannerMessage == nil)
+    #expect(model.currentArrangement == .init(desktop: nil, lockScreen: .video(firstVideo)))
+}

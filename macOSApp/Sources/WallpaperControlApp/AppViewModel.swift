@@ -236,6 +236,12 @@ protocol WallpaperControlling: AnyObject, Sendable {
     func clearWallpaper() async throws -> ControlStatus
     func setVideo(_ url: URL) async throws -> ControlStatus
     func installLockScreenOnly(videoURL: URL) async throws -> ControlStatus
+    /// Waits until a video on the Lock Screen alone shows at the next lock:
+    /// its helper has started and prepared the lock. Installing returns before
+    /// that, and a lock in between shows the user's own wallpaper. Nil once
+    /// ready, or nothing to wait for; otherwise why not, after `timeout`.
+    /// Never holds the lifecycle gate, so other actions are not delayed.
+    func lockScreenOnlyReadiness(timeout: TimeInterval) async -> String?
     /// Leaves the Lock Screen to the Terminal runtime while the Desktop video
     /// keeps playing.
     func releaseLockScreenToTerminal() async throws -> ControlStatus
@@ -295,6 +301,8 @@ extension WallpaperControlling {
     }
 
     func keepLockScreenWithTerminal() throws {}
+
+    func lockScreenOnlyReadiness(timeout: TimeInterval) async -> String? { nil }
 
     func installLockScreenOnly(videoURL: URL) async throws -> ControlStatus {
         throw NativeWallpaperControllerError.unavailable(
@@ -1710,6 +1718,34 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         }
     }
 
+    func lockScreenOnlyReadiness(timeout: TimeInterval) async -> String? {
+        // On macOS 13–25 the selected screen saver is the whole Lock
+        // Screen-only runtime: it is ready once installed. Test fixtures use
+        // lightweight helpers without the readiness handshake.
+        guard lockScreenPlatform.capabilities.supportsSecureLockScreen,
+              store.appSupportURL.standardizedFileURL
+                == WallpaperRuntimeStore.defaultAppSupportURL().standardizedFileURL
+        else { return nil }
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            // Another action took the Lock Screen, or Stop paused it:
+            // nothing left to wait for.
+            guard store.isLockScreenOnlyMode(), !store.isPaused() else { return nil }
+            let reason: String
+            if !daemonProcessManager.isRunning {
+                reason = "its helper is not running"
+            } else if !store.isLockScreenAgentStarted() {
+                reason = "its helper is still starting"
+            } else if !store.isLockScreenAgentReady() {
+                reason = "its helper has not prepared the lock yet"
+            } else {
+                return nil
+            }
+            guard Date() < deadline, !Task.isCancelled else { return reason }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+
     private func installLockScreenOnlyRoute(videoURL normalizedURL: URL, keepsLoginRuntime: Bool) async throws -> ControlStatus {
         let requestedSecureLockScreen =
             lockScreenPlatform.capabilities.supportsSecureLockScreen
@@ -2908,6 +2944,12 @@ final class AppViewModel: ObservableObject {
     }
 
     var controller: WallpaperControlling?
+    /// How long a placement waits for a video on the Lock Screen alone to
+    /// be ready to show at the next lock.
+    var lockScreenOnlyReadyTimeout: TimeInterval = 20
+    /// While an arrangement changes, only its own message says when it is
+    /// done: a step that finished is not the whole change.
+    var arrangementInProgress = false
     private let catalogRepository: CatalogRepository
     private let catalogDownloadService: CatalogDownloadService
     let catalogPreviewPipeline: CatalogPreviewPipeline
@@ -4187,7 +4229,8 @@ final class AppViewModel: ObservableObject {
                     self?.recordBridgeFailure(error, context: context)
                 },
                 showSuccessBanner: { [weak self] message in
-                    self?.showSuccessBanner(message)
+                    guard let self, !self.arrangementInProgress else { return }
+                    self.showSuccessBanner(message)
                 },
                 scheduleFallbackRetry: { [weak self] in
                     self?.scheduleLockScreenProviderFallbackRetry()

@@ -2751,6 +2751,22 @@ final class MockNativeWallpaperController: WallpaperControlling, @unchecked Send
         keepLockScreenWithTerminalCallCount += 1
     }
 
+    /// The Lock Screen-only helper prepares the lock once this is true.
+    var lockScreenOnlyHelperReady = true
+    /// Why the helper is not ready when the wait ends; nil once ready.
+    var lockScreenOnlyNotReadyReason = "its helper is still starting"
+    var lockScreenOnlyReadinessWaits = 0
+
+    func lockScreenOnlyReadiness(timeout: TimeInterval) async -> String? {
+        lockScreenOnlyReadinessWaits += 1
+        let deadline = Date().addingTimeInterval(timeout)
+        while statusLockScreenOnly, !lockScreenOnlyHelperReady {
+            guard Date() < deadline else { return lockScreenOnlyNotReadyReason }
+            try? await Task.sleep(nanoseconds: 2_000_000)
+        }
+        return nil
+    }
+
     func releaseLockScreenToTerminal() async throws -> ControlStatus {
         releaseLockScreenCallCount += 1
         statusLockScreenSource = nil

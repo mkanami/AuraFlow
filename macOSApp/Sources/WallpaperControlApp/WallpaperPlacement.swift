@@ -314,9 +314,14 @@ extension AppViewModel {
             "Arrange desktop=\(current.desktop?.kind.rawValue ?? "none", privacy: .public) lock=\(current.lockScreen?.kind.rawValue ?? "none", privacy: .public) -> desktop=\(target.desktop?.kind.rawValue ?? "none", privacy: .public) lock=\(target.lockScreen?.kind.rawValue ?? "none", privacy: .public)"
         )
         isReplacingWallpaper = true
+        arrangementInProgress = true
         replacementTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.replacementTask = nil; self.isReplacingWallpaper = false }
+            defer {
+                self.replacementTask = nil
+                self.isReplacingWallpaper = false
+                self.arrangementInProgress = false
+            }
             do {
                 try await self.perform(from: current, to: target)
                 self.showSuccessBanner(self.arrangementMessage(target))
@@ -730,6 +735,27 @@ extension AppViewModel {
         }
         guard currentArrangement.lockScreen == wallpaper, currentArrangement.desktop == nil else {
             throw PlacementError.unsupported(alertMessage ?? "“\(displayTitle(wallpaper))” did not start on the Lock Screen.")
+        }
+        try await waitUntilLockScreenVideoShows(wallpaper)
+    }
+
+    /// A video on the Lock Screen alone plays from its own helper, which
+    /// prepares the lock a few seconds after the route is installed. Until
+    /// then a lock shows the user's own wallpaper, as if the Lock Screen's
+    /// wallpaper were gone, so the change is not done before it is ready.
+    private func waitUntilLockScreenVideoShows(_ wallpaper: PlacedWallpaper) async throws {
+        guard case .video = wallpaper, lockScreenOnlyKind == .video, let controller else { return }
+        let timeout = lockScreenOnlyReadyTimeout
+        let reason = await Task.detached(priority: .userInitiated) {
+            await controller.lockScreenOnlyReadiness(timeout: timeout)
+        }.value
+        try Task.checkCancellation()
+        if let reason {
+            placementLogger.error("Lock Screen video not ready: \(reason, privacy: .public)")
+            throw PlacementError.unsupported(
+                "“\(displayTitle(wallpaper))” is set on the Lock Screen, but it can't show there yet: \(reason). "
+                    + "Wait a few seconds before locking the Mac. If the Lock Screen still shows your own wallpaper, "
+                    + "choose Set on Lock Screen again.")
         }
     }
 
