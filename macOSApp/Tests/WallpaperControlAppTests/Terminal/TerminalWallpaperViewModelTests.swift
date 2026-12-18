@@ -1576,3 +1576,157 @@ func aNewDesktopVideoNeverReachesTheLockScreenVideo(setup: String) async throws 
     #expect(video.startKeptLockScreenVideos.last == lockURL.standardizedFileURL)
     #expect(!terminal.status.running)
 }
+
+enum PlayingSetup: String, CaseIterable, CustomTestStringConvertible {
+    case videoOnBoth, terminalOnBoth
+    case videoBesideVideo, videoBesideTerminal, terminalBesideVideo, terminalBesideTerminal
+    case videoOnDesktopOnly, terminalOnDesktopOnly
+    case videoOnLockScreenOnly, terminalOnLockScreenOnly
+    var testDescription: String { rawValue }
+}
+
+/// While wallpapers already play, a newly chosen one set on one place
+/// replaces only that place: the other place keeps exactly what it showed,
+/// at every moment of the change. Every playing arrangement of videos and
+/// animations, every new kind, both places.
+@Test(arguments: PlayingSetup.allCases, PlacementOrderKind.allCases)
+@MainActor
+func aNewWallpaperSetOnOnePlaceNeverChangesTheOtherPlace(setup: PlayingSetup, newKind: PlacementOrderKind) async throws {
+    for place in [WallpaperPlace.desktop, .lockScreen] {
+        let (model, video, terminal, _, selection, firstVideo, cleanup) =
+            try crossKindFixture("keep-other-\(setup)-\(newKind)-\(place)")
+        defer { cleanup() }
+        video.statusShowOnLockScreen = true
+        model.showOnLockScreenEnabled = true
+        let folder = firstVideo.deletingLastPathComponent()
+        var index = 0
+        func choose(_ kind: PlacementOrderKind) -> PlacedWallpaper {
+            index += 1
+            switch kind {
+            case .video:
+                let url = folder.appendingPathComponent("video-\(index).mp4")
+                FileManager.default.createFile(atPath: url.path, contents: Data(), attributes: nil)
+                model.selectLocalVideoForPreview(url)
+                return .video(url)
+            case .terminal:
+                let command = preview(terminal, selection, "/bin/echo", "animation-\(index)")
+                return .terminal(.init(command: command))
+            }
+        }
+        func put(_ kind: PlacementOrderKind, on where_: WallpaperPlace) async throws {
+            let wallpaper = choose(kind)
+            model.place(where_)
+            try await settlePlacement(model, terminal) {
+                switch where_ {
+                case .both: return model.currentArrangement == .init(desktop: wallpaper, lockScreen: wallpaper)
+                case .desktop: return model.currentArrangement.desktop == wallpaper
+                case .lockScreen: return model.currentArrangement.lockScreen == wallpaper
+                }
+            }
+        }
+        switch setup {
+        case .videoOnBoth: try await put(.video, on: .both)
+        case .terminalOnBoth: try await put(.terminal, on: .both)
+        case .videoBesideVideo: try await put(.video, on: .both); try await put(.video, on: .lockScreen)
+        case .videoBesideTerminal: try await put(.video, on: .both); try await put(.terminal, on: .lockScreen)
+        case .terminalBesideVideo: try await put(.terminal, on: .both); try await put(.video, on: .lockScreen)
+        case .terminalBesideTerminal: try await put(.terminal, on: .both); try await put(.terminal, on: .lockScreen)
+        case .videoOnDesktopOnly: try await put(.video, on: .desktop)
+        case .terminalOnDesktopOnly: try await put(.terminal, on: .desktop)
+        case .videoOnLockScreenOnly: try await put(.video, on: .lockScreen)
+        case .terminalOnLockScreenOnly: try await put(.terminal, on: .lockScreen)
+        }
+        let label = "\(setup), new \(newKind) on \(place)"
+        #expect(model.alertMessage == nil, "\(label) setup: \(model.alertMessage ?? "")")
+        let before = model.currentArrangement
+        let new = choose(newKind)
+        let wanted = place == .desktop ? WallpaperArrangement(desktop: new, lockScreen: before.lockScreen)
+            : WallpaperArrangement(desktop: before.desktop, lockScreen: new)
+        let state = model.placementState(place)
+        guard model.unsupportedReason(for: wanted) == nil else { continue }
+        #expect(state.enabled, "\(label): \(state.help)")
+        guard state.enabled else { continue }
+        var kept: [PlacedWallpaper?] = []
+        model.place(place)
+        try await terminalEventually(pollNanoseconds: 2_000_000) {
+            kept.append(place == .desktop ? model.currentArrangement.lockScreen : model.currentArrangement.desktop)
+            return (model.currentArrangement == wanted || model.alertMessage != nil) && !model.isReplacingWallpaper
+                && !terminal.isBusy && !model.isLifecycleBusy
+                && !model.lifecycleViewModel.hasActiveOrPendingLifecycleOperation
+        }
+        #expect(model.alertMessage == nil, "\(label): \(model.alertMessage ?? "")")
+        #expect(model.currentArrangement == wanted, "\(label): \(before) -> \(model.currentArrangement)")
+        let other = place == .desktop ? before.lockScreen : before.desktop
+        #expect(kept.allSatisfy { $0 == other }, "\(label): the other place changed on the way: \(Set(kept.map { "\(String(describing: $0))" }))")
+    }
+}
+
+/// × on one place while wallpapers play: only that place shows the user's own
+/// wallpaper again; the other place keeps exactly what it showed, at every
+/// moment of the change. Every playing arrangement of videos and animations.
+@Test(arguments: PlayingSetup.allCases)
+@MainActor
+func clearingOnePlaceNeverChangesTheOtherPlace(setup: PlayingSetup) async throws {
+    for slot in [WallpaperSlot.desktop, .lockScreen] {
+        let (model, video, terminal, _, selection, firstVideo, cleanup) =
+            try crossKindFixture("clear-keeps-other-\(setup)-\(slot)")
+        defer { cleanup() }
+        video.statusShowOnLockScreen = true
+        model.showOnLockScreenEnabled = true
+        let folder = firstVideo.deletingLastPathComponent()
+        var index = 0
+        func put(_ kind: PlacementOrderKind, on where_: WallpaperPlace) async throws {
+            index += 1
+            let wallpaper: PlacedWallpaper
+            switch kind {
+            case .video:
+                let url = folder.appendingPathComponent("video-\(index).mp4")
+                FileManager.default.createFile(atPath: url.path, contents: Data(), attributes: nil)
+                model.selectLocalVideoForPreview(url)
+                wallpaper = .video(url)
+            case .terminal:
+                wallpaper = .terminal(.init(command: preview(terminal, selection, "/bin/echo", "animation-\(index)")))
+            }
+            model.place(where_)
+            try await settlePlacement(model, terminal) {
+                switch where_ {
+                case .both: return model.currentArrangement == .init(desktop: wallpaper, lockScreen: wallpaper)
+                case .desktop: return model.currentArrangement.desktop == wallpaper
+                case .lockScreen: return model.currentArrangement.lockScreen == wallpaper
+                }
+            }
+        }
+        switch setup {
+        case .videoOnBoth: try await put(.video, on: .both)
+        case .terminalOnBoth: try await put(.terminal, on: .both)
+        case .videoBesideVideo: try await put(.video, on: .both); try await put(.video, on: .lockScreen)
+        case .videoBesideTerminal: try await put(.video, on: .both); try await put(.terminal, on: .lockScreen)
+        case .terminalBesideVideo: try await put(.terminal, on: .both); try await put(.video, on: .lockScreen)
+        case .terminalBesideTerminal: try await put(.terminal, on: .both); try await put(.terminal, on: .lockScreen)
+        case .videoOnDesktopOnly: try await put(.video, on: .desktop)
+        case .terminalOnDesktopOnly: try await put(.terminal, on: .desktop)
+        case .videoOnLockScreenOnly: try await put(.video, on: .lockScreen)
+        case .terminalOnLockScreenOnly: try await put(.terminal, on: .lockScreen)
+        }
+        let label = "\(setup), × on \(slot)"
+        #expect(model.alertMessage == nil, "\(label) setup: \(model.alertMessage ?? "")")
+        let before = model.currentArrangement
+        guard (slot == .desktop ? before.desktop : before.lockScreen) != nil else { continue }
+        let wanted = slot == .desktop ? WallpaperArrangement(desktop: nil, lockScreen: before.lockScreen)
+            : WallpaperArrangement(desktop: before.desktop, lockScreen: nil)
+        #expect(model.canClear(slot), "\(label): \(before)")
+        guard model.canClear(slot) else { continue }
+        var kept: [PlacedWallpaper?] = []
+        model.clear(slot)
+        try await terminalEventually(pollNanoseconds: 2_000_000) {
+            kept.append(slot == .desktop ? model.currentArrangement.lockScreen : model.currentArrangement.desktop)
+            return (model.currentArrangement == wanted || model.alertMessage != nil) && !model.isReplacingWallpaper
+                && !terminal.isBusy && !model.isLifecycleBusy
+                && !model.lifecycleViewModel.hasActiveOrPendingLifecycleOperation
+        }
+        #expect(model.alertMessage == nil, "\(label): \(model.alertMessage ?? "")")
+        #expect(model.currentArrangement == wanted, "\(label): \(before) -> \(model.currentArrangement)")
+        let other = slot == .desktop ? before.lockScreen : before.desktop
+        #expect(kept.allSatisfy { $0 == other }, "\(label): the other place changed on the way: \(Set(kept.map { "\(String(describing: $0))" }))")
+    }
+}

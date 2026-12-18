@@ -1668,13 +1668,15 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
             )
         }
         // Another video while the Desktop agent plays: the Lock Screen gets
-        // its own video and the Desktop keeps playing. The same video moves
-        // the wallpaper to the Lock Screen only, as before.
+        // its own video and the Desktop keeps playing. The Desktop's video,
+        // or the one already beside it on the Lock Screen, moves to the Lock
+        // Screen only: that is how × on the Desktop keeps the Lock Screen.
         let desktopConfig = store.loadConfig()
         if daemonProcessManager.isRunning,
            !store.isLockScreenOnlyMode(),
            !desktopConfig.video_path.isEmpty,
-           URL(fileURLWithPath: desktopConfig.video_path).standardizedFileURL != normalizedURL {
+           URL(fileURLWithPath: desktopConfig.video_path).standardizedFileURL != normalizedURL,
+           store.loadDesktopLockScreenSource()?.standardizedFileURL != normalizedURL {
             return try await installLockScreenBesideDesktop(videoURL: normalizedURL, desktopConfig: desktopConfig)
         }
         // A terminal animation on the Desktop keeps playing and leaves the
@@ -2992,6 +2994,9 @@ final class AppViewModel: ObservableObject {
     }
 
     private let appSupportDirectoryURL: URL
+    /// The source of each converted playback copy, for wallpaper names.
+    private(set) lazy var preparedVideoSources = PreparedVideoSources(
+        fileURL: appSupportDirectoryURL.appendingPathComponent("prepared_video_sources.json"))
 
     var isControllerAvailable: Bool {
         controllerAvailable || isControllerBootstrapInProgress
@@ -3717,7 +3722,7 @@ final class AppViewModel: ObservableObject {
     /// The name people know a wallpaper by: its catalog title when it was
     /// downloaded, otherwise the file name.
     func wallpaperDisplayTitle(for url: URL?) -> String {
-        guard let url = url?.standardizedFileURL else { return "Wallpaper" }
+        guard let url = url.map({ preparedVideoSources.source(for: $0).standardizedFileURL }) else { return "Wallpaper" }
         if let downloaded = catalogViewModel.downloadedWallpapers.first(where: {
             $0.localURL.standardizedFileURL == url
         }), !downloaded.title.isEmpty {
@@ -4131,6 +4136,7 @@ final class AppViewModel: ObservableObject {
                 prepareVideo: { [weak self] sourceURL in
                     guard let self else { throw CancellationError() }
                     let prepared = try await self.prepareVideoURLForPlayback(sourceURL)
+                    self.preparedVideoSources.record(prepared: prepared.url, source: sourceURL)
                     return PreparedLifecycleVideo(
                         url: prepared.url,
                         summary: prepared.summary
@@ -4139,6 +4145,7 @@ final class AppViewModel: ObservableObject {
                 prepareCatalogVideo: { [weak self] sourceURL in
                     guard let self else { throw CancellationError() }
                     let prepared = try await self.prepareCatalogVideoURLForPlayback(sourceURL)
+                    self.preparedVideoSources.record(prepared: prepared.url, source: sourceURL)
                     return PreparedLifecycleVideo(
                         url: prepared.url,
                         summary: prepared.summary
@@ -4147,6 +4154,7 @@ final class AppViewModel: ObservableObject {
                 prepareLockScreenVideo: { [weak self] sourceURL in
                     guard let self else { throw CancellationError() }
                     let prepared = try await self.prepareLockScreenVideoURLForPlayback(sourceURL)
+                    self.preparedVideoSources.record(prepared: prepared.url, source: sourceURL)
                     return PreparedLifecycleVideo(
                         url: prepared.url,
                         summary: prepared.summary

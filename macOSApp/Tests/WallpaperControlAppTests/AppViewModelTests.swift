@@ -2413,7 +2413,7 @@ func reopeningGUIAfterCheckingFutureLoginDoesNotStartStoppedWallpaper() async th
     var config = ControlConfig.defaultConfig
     config.autostart = true
     try JSONEncoder().encode(config).write(to: root.appendingPathComponent("config.json"))
-    let viewModel = AppViewModel(controller: MockNativeWallpaperController(), appSupportDirectoryURL: root)
+    let viewModel = AppViewModel(controller: MockNativeWallpaperController(), catalogProvider: MockCatalogProvider(wallpapers: []), appSupportDirectoryURL: root)
     #expect(viewModel.autostartEnabled)
 }
 
@@ -2666,7 +2666,7 @@ final class MockNativeWallpaperController: WallpaperControlling, @unchecked Send
         statusPaused = false
         statusLockScreenOnly = false
         statusLockScreenSource = nil
-        statusShowOnLockScreen = true
+        // As the native controller: Start keeps the saved Lock Screen setting.
         statusHealth = nil
         return statusPayload(running: true, paused: false, health: nil)
     }
@@ -2720,9 +2720,11 @@ final class MockNativeWallpaperController: WallpaperControlling, @unchecked Send
             Thread.sleep(forTimeInterval: lockDelay)
         }
         // As the native controller: another video while the Desktop plays
-        // goes to the Lock Screen beside it.
+        // goes to the Lock Screen beside it; the one already there moves to
+        // the Lock Screen only.
         if statusRunning || statusPaused == true, !statusLockScreenOnly,
-           let desktop = configuredVideoURL, desktop.standardizedFileURL != videoURL.standardizedFileURL {
+           let desktop = configuredVideoURL, desktop.standardizedFileURL != videoURL.standardizedFileURL,
+           statusLockScreenSource != videoURL.standardizedFileURL {
             statusLockScreenSource = videoURL.standardizedFileURL
             statusShowOnLockScreen = true
             return statusPayload(running: statusRunning, paused: statusPaused, health: statusHealth)
@@ -3097,6 +3099,8 @@ actor FailingCatalogProvider: WallpaperCatalogProviding {
 @MainActor
 private func mainPanelModel(_ name: String) -> (AppViewModel, MockNativeWallpaperController, URL, URL, () -> Void) {
     let controller = MockNativeWallpaperController()
+    // A new install plays on the Lock Screen too (no saved setting means on).
+    controller.statusShowOnLockScreen = true
     let suiteName = "AppViewModelTests.main-panel-\(name)"
     let defaults = UserDefaults(suiteName: suiteName)!
     defaults.removePersistentDomain(forName: suiteName)
@@ -3442,4 +3446,25 @@ private final class MenuIdleTerminal: TerminalWallpaperControlling, @unchecked S
     #expect(viewModel.successBannerMessage == "Ocean is playing on the Desktop.")
     viewModel.wallpaperEngine.onRuntimeFailure("Wallpaper Engine could not start: helper missing")
     #expect(viewModel.alertMessage == "Wallpaper Engine could not start: helper missing")
+}
+
+/// A video converted for playback keeps its wallpaper's name on the Desktop
+/// and the Lock Screen, also after AuraFlow opens again. It used to show the
+/// file name of the converted copy, a long hash.
+@MainActor
+@Test func aConvertedVideoKeepsItsWallpapersName() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("prepared-sources-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = root.appendingPathComponent("Samurai Spirit.webm")
+    let prepared = root.appendingPathComponent("OptimizedVideos/2c40bc03f998be5d.mp4")
+    try FileManager.default.createDirectory(at: prepared.deletingLastPathComponent(), withIntermediateDirectories: true)
+    for url in [source, prepared] { FileManager.default.createFile(atPath: url.path, contents: Data()) }
+    let model = AppViewModel(controller: MockNativeWallpaperController(), catalogProvider: MockCatalogProvider(wallpapers: []), appSupportDirectoryURL: root)
+    #expect(model.wallpaperDisplayTitle(for: prepared) == "2c40bc03f998be5d")
+    model.preparedVideoSources.record(prepared: prepared, source: source)
+    #expect(model.wallpaperDisplayTitle(for: prepared) == "Samurai Spirit")
+
+    let reopened = AppViewModel(controller: MockNativeWallpaperController(), catalogProvider: MockCatalogProvider(wallpapers: []), appSupportDirectoryURL: root)
+    #expect(reopened.wallpaperDisplayTitle(for: prepared) == "Samurai Spirit")
+    #expect(reopened.preparedVideoSources.source(for: source) == source, "A source is its own source")
 }

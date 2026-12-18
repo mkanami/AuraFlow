@@ -562,6 +562,16 @@ extension AppViewModel {
             if let desktop = current.desktop { try await removeRuntime(of: desktop) }
             try await startOnBoth(wallpaper, enablingLockScreen: false)
         default:
+            if current.desktop != nil, current.lockScreen == lock, wallpaper.kind != lock.kind, lock.kind != .web {
+                // Another kind on the Desktop: the Lock Screen's wallpaper
+                // first plays there alone on its own runtime, then the
+                // Desktop changes beside it. Removing everything and
+                // starting the new wallpaper on both places first showed it
+                // on the Lock Screen, and a failure there lost both.
+                try await clearDesktop(keeping: lock, current: current)
+                try await placeDesktop(wallpaper, keeping: lock, current: currentArrangement)
+                return
+            }
             try await rebuild(desktop: wallpaper, lockScreen: lock)
         }
     }

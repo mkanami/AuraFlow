@@ -3329,3 +3329,28 @@ private func stringFromNullTerminated(_ buffer: [CChar]) -> String {
     _ = try await controller.start(videoURL: fixture.videoURL, speed: nil, keepingLockScreenVideo: fixture.videoURL)
     #expect(fixture.store.loadDesktopLockScreenSource() == nil)
 }
+
+/// × on the Desktop while another video plays beside it on the Lock Screen:
+/// that Lock Screen video moves to the Lock Screen alone. It used to be
+/// taken for a new video beside the Desktop, so nothing changed and the
+/// main window waited until it gave up.
+@Test func theVideoBesideTheDesktopMovesToTheLockScreenAlone() async throws {
+    let fixture = try NativeRuntimeFixture("beside-video-moves-lock-only")
+    defer { fixture.cleanup() }
+    let installer = RecordingLockScreenSaverInstaller()
+    let controller = try NativeWallpaperController(
+        store: fixture.store, helperURL: fixture.helperURL, lockScreenSaverInstaller: installer)
+    let lockURL = fixture.root.appendingPathComponent("lock.png")
+    try FileManager.default.copyItem(at: fixture.videoURL, to: lockURL)
+    _ = try await controller.start(videoURL: fixture.videoURL, speed: nil)
+    _ = try await controller.installLockScreenOnly(videoURL: lockURL)
+    #expect(fixture.store.loadDesktopLockScreenSource() == lockURL.standardizedFileURL)
+    #expect(!fixture.store.isLockScreenOnlyMode(), "Another video goes beside the Desktop")
+
+    let status = try await controller.installLockScreenOnly(videoURL: lockURL)
+    #expect(status.lock_screen_only == true && !status.running)
+    #expect(fixture.store.isLockScreenOnlyMode())
+    #expect(fixture.store.loadLockScreenOnlySource() == lockURL.standardizedFileURL)
+    #expect(fixture.store.loadDesktopLockScreenSource() == nil)
+    #expect(installer.installedVideoURL?.standardizedFileURL == lockURL.standardizedFileURL)
+}
