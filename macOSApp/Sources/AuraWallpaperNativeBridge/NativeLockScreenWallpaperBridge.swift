@@ -430,14 +430,17 @@ final class NativeLockScreenWallpaperBridge {
     /// with the agent's Show, which keeps this saver instead of restarting it.
     func handleLockShieldRaised() {
         guard lockEdgeTask == nil else { return }
+        // Measure from the signal itself. Main-actor scheduling and sleep
+        // can delay even the first poll beyond the confirmation window.
+        let deadline = ContinuousClock.now + .milliseconds(300)
         lockEdgeTask = Task { @MainActor [weak self] in
             defer { self?.lockEdgeTask = nil }
             // The shield leads CGSession by a few milliseconds. A shield
             // the session never confirms (an unrelated or stale signal)
             // starts nothing.
-            for _ in 0..<60 {
+            while ContinuousClock.now < deadline {
                 guard let self, !Task.isCancelled else { return }
-                if self.sessionIsLocked() == true {
+                if self.sessionIsLocked() == true, ContinuousClock.now < deadline {
                     self.startSaverAtLockEdge()
                     return
                 }
