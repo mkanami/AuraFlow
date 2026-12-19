@@ -435,15 +435,11 @@ public final class WallpaperRuntimeStore {
     }
 
     public func effectiveLockScreenSourceURL(for config: ControlConfig) -> URL? {
-        if let lockScreenOnlySource = loadLockScreenOnlySource(),
-           FileManager.default.fileExists(atPath: lockScreenOnlySource.path) {
+        // An unavailable independent selection never grants the Desktop
+        // access to the Lock Screen. The caller checks source availability.
+        if let source = loadLockScreenOnlySource() ?? loadDesktopLockScreenSource() {
             return VideoFrameBlendCache(appSupportURL: appSupportURL)
-                .playbackURL(for: lockScreenOnlySource, enabled: config.blend_interpolation == true)
-        }
-        if let desktopLockScreenSource = loadDesktopLockScreenSource(),
-           FileManager.default.fileExists(atPath: desktopLockScreenSource.path) {
-            return VideoFrameBlendCache(appSupportURL: appSupportURL)
-                .playbackURL(for: desktopLockScreenSource, enabled: config.blend_interpolation == true)
+                .playbackURL(for: source, enabled: config.blend_interpolation == true)
         }
         let path = config.video_path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !path.isEmpty else { return nil }

@@ -30,6 +30,23 @@ final class WallpaperEngineViewModel: ObservableObject {
     /// The project the running Web wallpaper shows, which may differ from the
     /// one in the preview.
     @Published private(set) var runningProject: WallpaperEngineProject?
+    @Published private(set) var ownsLockScreen = false
+    var readLockScreenRoute: () -> Bool = {
+        guard let generation = WebWallpaperRuntime.status?.generation else { return false }
+        return (try? String(contentsOf: WebWallpaperRuntime.url("route-active"))) == generation
+    }
+    var setLockScreenRoute: (Bool) async throws -> Void = { enabled in
+        try await Task.detached(priority: .userInitiated) { try WebWallpaperController.setLockScreen(enabled) }.value
+    }
+    weak var previewView: WebWallpaperView?
+    var runningFrame: () -> URL? = {
+        guard let status = WebWallpaperRuntime.status,
+              let path = status.expectedDisplays.compactMap({ status.frames[$0] }).first else { return nil }
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        guard url.deletingLastPathComponent().path == WebWallpaperRuntime.root.standardizedFileURL.path,
+              url.lastPathComponent.hasPrefix(status.generation + "-") else { return nil }
+        return url
+    }
     @Published var error: String?
     @Published var message: String?
     /// The main window reports Start and Remove: they run from its panel.
@@ -319,13 +336,15 @@ final class WallpaperEngineViewModel: ObservableObject {
             do { try WebWallpaperRuntime.write(config, to: "config.json") } catch { self.error = UserFacingErrorMessage.describe(error) }
         }
     }
-    func start() {
-        guard canStart, let config = previewConfiguration else { return }
+    func start(includeLockScreen: Bool = true) {
+        guard canStart, var config = previewConfiguration else { return }
+        config.includeLockScreen = includeLockScreen
         isBusy = true; error = nil
         Task {
             do {
                 try await startWallpaper(config)
-                message = "Web wallpaper started. Lock Screen uses a still frame."
+                message = includeLockScreen ? "Web wallpaper started. Lock Screen uses a still frame."
+                    : "Web wallpaper started on the Desktop."
                 refreshRuntime(); isBusy = false
                 onRuntimeSuccess("\(config.project.title) is playing on the Desktop.")
                 return
@@ -351,9 +370,53 @@ final class WallpaperEngineViewModel: ObservableObject {
             }
         }
     }
+    func setLockScreen(_ enabled: Bool) async throws {
+        defer { refreshRuntime() }
+        try await setLockScreenRoute(enabled)
+    }
+
+    // The Web helper deletes its live frames on exit. Keep an independent
+    // still in the library when only the Lock Screen needs this project.
+    func lockFrameURL(for id: String) -> URL? {
+        guard projects.contains(where: { $0.id == id }),
+              !id.isEmpty, id.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else { return nil }
+        return library.rootURL.appendingPathComponent("Lock Frames").appendingPathComponent(id + ".png").standardizedFileURL
+    }
+
+    func projectForLockFrame(_ url: URL) -> WallpaperEngineProject? {
+        guard url.pathExtension == "png" else { return nil }
+        let id = url.deletingPathExtension().lastPathComponent
+        guard lockFrameURL(for: id) == url.standardizedFileURL else { return nil }
+        return projects.first { $0.id == id }
+    }
+
+    func saveLockFrame(for id: String, to url: URL) async throws {
+        let png: Data
+        if runningProject?.id == id, let frame = runningFrame(), let data = try? Data(contentsOf: frame) {
+            png = data
+        } else {
+            guard selectedProject?.id == id, let previewView, previewView.ready,
+                  previewView.projectID == id else {
+                throw WallpaperEngineError.invalid("The Web wallpaper has no frame yet. Open its preview and wait for it to draw, then try again.")
+            }
+            let image = try await withCheckedThrowingContinuation { continuation in
+                previewView.capture { continuation.resume(with: $0) }
+            }
+            guard let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff),
+                  let data = bitmap.representation(using: .png, properties: [:]) else {
+                throw WallpaperEngineError.invalid("WebKit could not capture this wallpaper. Reopen its preview and try again.")
+            }
+            png = data
+        }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try png.write(to: url, options: .atomic)
+    }
+
     func refreshRuntime() {
         let active = runtimeIsActive()
         if runtimeActive != active { runtimeActive = active }
+        let owns = active && readLockScreenRoute()
+        if ownsLockScreen != owns { ownsLockScreen = owns }
         let project = active ? runningProjectReader() : nil
         if runningProject?.id != project?.id { runningProject = project }
         if let failure = WebWallpaperRuntime.status?.error, error != failure { error = failure }
@@ -368,15 +431,14 @@ enum WebWallpaperController {
     static func start(_ original: WebWallpaperConfiguration) throws {
         lock.lock(); defer { lock.unlock() }
         let terminal = TerminalWallpaperRuntimeStore().status()
-        let lockScreenTakenByVideo = FileManager.default.fileExists(
-            atPath: WallpaperRuntimeStore.defaultAppSupportURL().appendingPathComponent("lock_screen_only_source.json").path)
+        let lockScreenTakenByVideo = WallpaperRuntimeStore().isLockScreenOnlyMode()
         let lockScreenTakenByTerminal = terminal.running && terminal.config.behavior.lockScreenOnly
         // A video or terminal animation on the Lock Screen only keeps it;
         // this wallpaper then takes the Desktop alone.
         guard !WallpaperRuntimeStore().status().running,
               !terminal.running || lockScreenTakenByTerminal,
               !WebWallpaperRuntime.active else { throw WallpaperEngineError.invalid("Remove the current Desktop wallpaper before starting Web wallpaper.") }
-        let ownsLockScreen = !lockScreenTakenByVideo && !lockScreenTakenByTerminal
+        let ownsLockScreen = original.includeLockScreen != false && !lockScreenTakenByVideo && !lockScreenTakenByTerminal
         let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/AuraWebWallpaperAgent")
         guard FileManager.default.isExecutableFile(atPath: helper.path) else { throw WallpaperEngineError.invalid("The Web wallpaper helper is not bundled.") }
         var config = original; config.generation = UUID().uuidString
@@ -396,12 +458,11 @@ enum WebWallpaperController {
                 Thread.sleep(forTimeInterval: 0.1)
             }
             guard ready else { throw WallpaperEngineError.invalid("Web wallpaper did not produce its first Lock Screen frame.") }
-            if ownsLockScreen { try LockScreenSaverInstaller().activateForWeb() }
-            try Data(config.generation.utf8).write(to: WebWallpaperRuntime.url("route-active"), options: .atomic)
+            if ownsLockScreen { try setLockScreen(true) }
         } catch {
             // Restore behind the helper's window; see `remove()`.
             let restored = Result {
-                try restoreSystemWallpaperBehindHelper { try LockScreenSaverInstaller().restoreAfterWeb() }
+                if ownsLockScreen { try restoreSystemWallpaperBehindHelper { try LockScreenSaverInstaller().restoreAfterWeb() } }
             }
             process.terminate()
             process.waitUntilExit()
@@ -415,6 +476,24 @@ enum WebWallpaperController {
             throw error
         }
     }
+    static func setLockScreen(_ enabled: Bool) throws {
+        lock.lock(); defer { lock.unlock() }
+        guard let generation = WebWallpaperRuntime.status?.generation else {
+            throw WallpaperEngineError.invalid("The Web wallpaper stopped. Set it on the Desktop again.")
+        }
+        let marker = WebWallpaperRuntime.url("route-active")
+        let installer = LockScreenSaverInstaller()
+        if enabled {
+            try installer.activateForWeb()
+            do { try Data(generation.utf8).write(to: marker, options: .atomic) }
+            catch { try? installer.restoreAfterWeb(); throw error }
+        } else if (try? String(contentsOf: marker)) == generation {
+            try FileManager.default.removeItem(at: marker)
+            do { try installer.restoreAfterWeb() }
+            catch { try? Data(generation.utf8).write(to: marker, options: .atomic); throw error }
+        }
+    }
+
     static func restoreSystemWallpaperBehindHelper(
         handoff: () -> (@Sendable () -> Void) = SystemWallpaperHandoff.begin,
         helperIsRunning: () -> Bool = { WebWallpaperRuntime.agentPID != nil },
@@ -430,10 +509,10 @@ enum WebWallpaperController {
         // cannot repair it back. Its window stays up until macOS has drawn
         // the user's wallpaper: closing it first exposes a grey Desktop.
         let routeMarker = WebWallpaperRuntime.url("route-active")
-        let route = WebWallpaperRuntime.agentPID == nil ? nil : try? Data(contentsOf: routeMarker)
-        if route != nil { try? FileManager.default.removeItem(at: routeMarker) }
+        let route = try? Data(contentsOf: routeMarker)
+        if route != nil { try FileManager.default.removeItem(at: routeMarker) }
         do {
-            try restoreSystemWallpaperBehindHelper { try LockScreenSaverInstaller().restoreAfterWeb() }
+            if route != nil { try restoreSystemWallpaperBehindHelper { try LockScreenSaverInstaller().restoreAfterWeb() } }
         } catch {
             try? route?.write(to: routeMarker, options: .atomic)
             throw error
@@ -470,6 +549,7 @@ struct WebWallpaperPreviewSurface: NSViewRepresentable {
         init(model: WallpaperEngineViewModel) { self.model = model }
         func attach(_ view: WebWallpaperView) {
             self.view = view
+            model.previewView = view
             view.onError = { [weak model] text in model?.error = text }
             view.onWarning = { [weak model] text in model?.message = text }
             timer = ScheduledTimerLifetime(Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in

@@ -106,20 +106,37 @@ extension AppViewModel {
             if let separate = separateLockScreenVideoURL {
                 lock = .video(separate)
             } else if let desktop {
-                // A Web wallpaper always leaves its still frame on the Lock Screen.
-                let plays = desktop.kind == .web
-                    || showOnLockScreenEnabled && lockScreenCapabilities.supportsLockScreen
+                let plays = desktop.kind == .web ? wallpaperEngine.ownsLockScreen
+                    : showOnLockScreenEnabled && lockScreenCapabilities.supportsLockScreen
                 lock = plays ? desktop : nil
             }
         }
         return WallpaperArrangement(desktop: desktop, lockScreen: lock)
     }
 
+    private func sameVideo(_ lhs: URL, _ rhs: URL) -> Bool {
+        preparedVideoSources.source(for: lhs).standardizedFileURL
+            == preparedVideoSources.source(for: rhs).standardizedFileURL
+    }
+
+    private func matches(_ actual: PlacedWallpaper?, _ wanted: PlacedWallpaper?) -> Bool {
+        if case .video(let a) = actual, case .video(let b) = wanted { return sameVideo(a, b) }
+        return actual == wanted
+    }
+
     /// The wallpaper in the preview, ready to be placed.
     var previewWallpaper: PlacedWallpaper? {
         switch previewSelectionStore?.kind ?? .video {
         case .video:
-            return selectedVideoURL.map { .video($0) }
+            guard let url = selectedVideoURL else { return nil }
+            // Reuse an installed playback copy when the preview names its
+            // original, including after a restart.
+            let current = currentArrangement
+            for case .video(let active)? in [current.desktop, current.lockScreen]
+                where sameVideo(active, url) {
+                return .video(active)
+            }
+            return .video(url)
         case .terminal:
             guard terminalScaleModel != nil, terminalCanStart?() == true,
                   let selected = previewSelectionStore?.terminalConfiguration else { return nil }
@@ -155,12 +172,12 @@ extension AppViewModel {
         }
     }
 
-    /// A Web wallpaper on the Desktop always shows its still frame on the
-    /// Lock Screen unless another wallpaper plays there.
+    /// WebKit runs on the Desktop. Its independent Lock Screen still
+    /// uses the same placement and recovery path as a local photo.
     private func normalized(_ arrangement: WallpaperArrangement) -> WallpaperArrangement {
-        var result = arrangement
-        if let desktop = result.desktop, desktop.kind == .web, result.lockScreen == nil { result.lockScreen = desktop }
-        return result
+        guard case .web(let id) = arrangement.lockScreen, arrangement.desktop != arrangement.lockScreen,
+              let frame = wallpaperEngine.lockFrameURL(for: id) else { return arrangement }
+        return .init(desktop: arrangement.desktop, lockScreen: .video(frame))
     }
 
     /// Why an arrangement cannot be made, if it cannot.
@@ -208,7 +225,8 @@ extension AppViewModel {
 
     func displayTitle(_ wallpaper: PlacedWallpaper) -> String {
         switch wallpaper {
-        case .video(let url): return wallpaperDisplayTitle(for: url)
+        case .video(let url):
+            return wallpaperEngine.projectForLockFrame(url)?.title ?? wallpaperDisplayTitle(for: url)
         case .terminal(let config):
             return TerminalPreviewAppearanceModel.title(for: config.command) ?? "Terminal wallpaper"
         case .web(let id):
@@ -227,7 +245,8 @@ extension AppViewModel {
             previewSelectionStore?.selectTerminal(config)
             terminalScaleModel?.loadDraft(config)
         case .video(let url):
-            previewVideo(url)
+            if let project = wallpaperEngine.projectForLockFrame(url) { wallpaperEngine.select(project) }
+            else { previewVideo(url) }
         case .web:
             wallpaperEngine.previewRunningProject()
         }
@@ -276,7 +295,8 @@ extension AppViewModel {
             help = "Play “\(name)” on the Lock Screen; the Desktop keeps "
                 + (target.desktop.map { $0 == preview ? "it too" : "“\(displayTitle($0))”" } ?? "your own wallpaper")
         }
-        return .init(enabled: canChangeArrangement && isControllerAvailable, isCurrent: false, help: help)
+        let still = preview.kind == .web && place != .desktop ? ". The Lock Screen shows a still frame." : ""
+        return .init(enabled: canChangeArrangement && isControllerAvailable, isCurrent: false, help: help + still)
     }
 
     func canClear(_ slot: WallpaperSlot) -> Bool {
@@ -303,9 +323,8 @@ extension AppViewModel {
 
     // MARK: Making an arrangement
 
-    /// Moves from what plays now to `target` along the shortest way the
-    /// runtimes support; otherwise removes everything and starts both places
-    /// again. Nothing that stays changes when a shorter way exists.
+    /// Serialize a single two-slot transition. Only an explicit change to
+    /// both places may remove both runtimes before starting a replacement.
     func arrange(_ target: WallpaperArrangement) {
         guard canChangeArrangement else { return }
         let current = currentArrangement
@@ -313,6 +332,7 @@ extension AppViewModel {
         placementLogger.notice(
             "Arrange desktop=\(current.desktop?.kind.rawValue ?? "none", privacy: .public) lock=\(current.lockScreen?.kind.rawValue ?? "none", privacy: .public) -> desktop=\(target.desktop?.kind.rawValue ?? "none", privacy: .public) lock=\(target.lockScreen?.kind.rawValue ?? "none", privacy: .public)"
         )
+        alertMessage = nil
         isReplacingWallpaper = true
         arrangementInProgress = true
         replacementTask = Task { @MainActor [weak self] in
@@ -324,7 +344,12 @@ extension AppViewModel {
             }
             do {
                 try await self.perform(from: current, to: target)
-                self.showSuccessBanner(self.arrangementMessage(target))
+                let actual = self.currentArrangement
+                guard self.matches(actual.desktop, target.desktop), self.matches(actual.lockScreen, target.lockScreen) else {
+                    throw PlacementError.unsupported(
+                        "The playing wallpapers differ from your selection. Check Desktop and Lock Screen, then set the missing wallpaper again.")
+                }
+                if self.alertMessage == nil { self.showSuccessBanner(self.arrangementMessage(actual)) }
             } catch is CancellationError {
             } catch {
                 if self.alertMessage == nil { self.alertMessage = UserFacingErrorMessage.describe(error) }
@@ -349,6 +374,16 @@ extension AppViewModel {
 
     private func perform(from current: WallpaperArrangement, to target: WallpaperArrangement) async throws {
         let desktop = current.desktop, lock = current.lockScreen
+        if case .video(let frame) = target.lockScreen, target.lockScreen != lock,
+           let project = wallpaperEngine.projectForLockFrame(frame) {
+            try await wallpaperEngine.saveLockFrame(for: project.id, to: frame)
+            if desktop != target.desktop, lock == .web(project.id) {
+                // Commit the independent copy before retiring the Web helper.
+                try await changeLockScreen(to: .video(frame), desktop: desktop, current: lock)
+                try await perform(from: currentArrangement, to: target)
+                return
+            }
+        }
         if target.desktop == desktop {
             try await changeLockScreen(to: target.lockScreen, desktop: desktop, current: lock)
             return
@@ -370,11 +405,41 @@ extension AppViewModel {
         guard let desktop else {
             // Nothing on the Desktop: a Lock Screen-only wallpaper, or none.
             guard let wanted else { try await removeEverything(); return }
-            if let lock, lock.kind == wanted.kind {
-                try await startLockScreenOnly(wanted, replacing: true)
+            if let lock, lock.kind != wanted.kind { try await removeEverything() }
+            try await startLockScreenOnly(wanted)
+            return
+        }
+        if desktop.kind == .web {
+            if wanted == desktop {
+                if let lock { try await removeRuntime(of: lock) }
+                try await wallpaperEngine.setLockScreen(true)
+            } else if lock == desktop {
+                try await wallpaperEngine.setLockScreen(false)
+                if let wanted {
+                    do { try await placeOnLockScreen(wanted, beside: desktop) }
+                    catch {
+                        if lockScreenOnlyKind == nil { try? await wallpaperEngine.setLockScreen(true) }
+                        throw error
+                    }
+                }
+            } else if let wanted {
+                try await placeOnLockScreen(wanted, beside: desktop)
+            } else if let lock {
+                try await removeRuntime(of: lock)
+            }
+            return
+        }
+        // Change only the Lock Screen route. Never reload the Desktop,
+        // even when the two places are joining or splitting.
+        if desktop.kind == .video, lock?.kind != .terminal, wanted?.kind != .terminal {
+            if case .video(let url) = wanted {
+                try await installVideoOnLockScreen(url, placement: .besideDesktop)
             } else {
-                if lock != nil { try await removeEverything() }
-                try await startLockScreenOnly(wanted, replacing: false)
+                guard let controller = await awaitController() else {
+                    throw PlacementError.unsupported("AuraFlow could not reach the wallpaper helper. Reopen AuraFlow and try again.")
+                }
+                let status = try await controller.clearLockScreenVideo()
+                apply(status: status, refreshPreview: false)
             }
             return
         }
@@ -384,8 +449,11 @@ extension AppViewModel {
                 try await setLockScreenPlayback(true)
             } else if desktop.kind == .terminal, lock?.kind == .terminal {
                 try await terminalStep({ $0.removeLockScreenProgram(onCompletion: $1) })
-            } else if case .video(let url) = desktop, lock?.kind == .video {
-                try await startVideoOnBoth(url)
+            } else if desktop.kind == .terminal, lock?.kind == .video {
+                // Removing the dedicated video returns the route to the
+                // already running Desktop animation.
+                lifecycleViewModel.clearWallpaper()
+                try await finishVideoChange()
             } else if desktop.kind == .video, lock?.kind == .terminal, let controller {
                 terminalRemoveAction?()
                 try await waitUntil("the Lock Screen animation to stop") { self.terminalIsActive?() != true }
@@ -394,12 +462,12 @@ extension AppViewModel {
                 }.value
                 apply(status: status)
             } else {
-                try await rebuild(desktop: desktop, lockScreen: desktop)
+                throw PlacementError.unsupported(
+                    "AuraFlow could not reach the wallpaper helper. Reopen AuraFlow and try again.")
             }
             return
         }
         if let wanted {
-            if lock == nil, !showOnLockScreenEnabled { try await setLockScreenPlayback(true) }
             try await placeOnLockScreen(wanted, beside: desktop)
             return
         }
@@ -407,15 +475,15 @@ extension AppViewModel {
         guard let lock else { return }
         if lock != desktop {
             if desktop.kind == .terminal, lock.kind == .terminal {
+                try await setLockScreenPlayback(false)
                 try await terminalStep({ $0.removeLockScreenProgram(onCompletion: $1) })
             } else if lock.kind == .terminal {
                 terminalRemoveAction?()
                 try await waitUntil("the Lock Screen animation to stop") { self.lockScreenOnlyKind == nil }
             } else if lockScreenOnlyKind == .video {
+                try await setLockScreenPlayback(false)
                 lifecycleViewModel.clearWallpaper()
-                try await waitUntil("the Lock Screen video to stop") { self.lockScreenOnlyKind == nil }
-            } else if case .video(let url) = desktop {
-                try await startVideoOnBoth(url)
+                try await finishVideoChange()
             }
         }
         try await setLockScreenPlayback(false)
@@ -424,36 +492,16 @@ extension AppViewModel {
     /// The user's own wallpaper on the Desktop; the Lock Screen keeps `lock`.
     private func clearDesktop(keeping lock: PlacedWallpaper?, current: WallpaperArrangement) async throws {
         guard let lock else { try await removeEverything(); return }
-        if lock == current.desktop {
-            // One wallpaper on both moves to the Lock Screen.
-            switch lock {
-            case .terminal:
-                try await terminalStep({ $0.movePlaying(toLockScreenOnly: true, onCompletion: $1) })
-            case .video(let url):
-                try await startLockScreenOnly(.video(url), replacing: false)
-            case .web:
-                throw PlacementError.unsupported("Wallpaper Engine wallpapers can't play on the Lock Screen alone.")
-            }
-            return
-        }
-        switch (current.desktop?.kind, lock.kind) {
-        case (.terminal?, .terminal):
-            try await startLockScreenOnly(lock, replacing: true)
-        case (.web?, _):
-            wallpaperEngine.remove()
-            try await waitUntil("Wallpaper Engine to stop") { !self.wallpaperEngine.runtimeActive }
-        case (.terminal?, .video):
-            terminalRemoveAction?()
-            try await waitUntil("the Desktop animation to stop") { self.terminalIsActive?() != true }
-        case (.video?, .video):
-            try await startLockScreenOnly(lock, replacing: true)
-        case (.video?, .terminal) where lockScreenOnlyKind == .terminal:
-            // The animation already plays on its own helper; only the
-            // Desktop video stops, and the Lock Screen is never left empty.
-            try await removeDesktopVideo()
-        default:
-            try await removeEverything()
-            try await startLockScreenOnly(lock, replacing: false)
+        guard let desktop = current.desktop else { return }
+        if desktop.kind != lock.kind {
+            // Different helpers. Do not stop or reinstall the surviving one.
+            try await removeRuntime(of: desktop)
+        } else if desktop.kind == .terminal && desktop == lock {
+            try await terminalStep({ $0.movePlaying(toLockScreenOnly: true, onCompletion: $1) })
+        } else {
+            // One helper served both slots. Move the actual Lock Screen
+            // source to its dedicated mode, irrespective of the preview.
+            try await startLockScreenOnly(lock)
         }
     }
 
@@ -462,135 +510,90 @@ extension AppViewModel {
     /// moment of the change shows it.
     private func startDesktopVideoBesideLockScreenTerminal(_ url: URL) async throws {
         guard let controller = await awaitController() else {
-            throw PlacementError.unsupported("Native wallpaper runtime unavailable. Quit and reopen AuraFlow, then try again.")
+            throw PlacementError.unsupported("AuraFlow could not reach the wallpaper helper. Reopen AuraFlow and try again.")
         }
         try controller.keepLockScreenWithTerminal()
-        lifecycleViewModel.start(selectedVideoURL: url, hasPendingPreview: true)
-        try await waitUntil("the video to start") {
-            self.desktopWallpaperKind == .video || self.lifecycleState == .failed
-        }
-        guard desktopWallpaperKind == .video else {
-            throw PlacementError.unsupported(alertMessage ?? "“\(displayTitle(.video(url)))” did not start.")
-        }
-        // Start installs the shared Desktop and Lock Screen route; the Lock
-        // Screen part goes back to the animation's route at once.
-        let status = try await Task.detached(priority: .userInitiated) {
-            try await controller.releaseLockScreenToTerminal()
-        }.value
-        apply(status: status)
+        try await startDesktopVideo(url, lockScreen: .preference)
     }
 
-    private func startDesktopVideo(_ url: URL, keepingLockScreenVideo lockURL: URL) async throws {
-        lifecycleViewModel.start(selectedVideoURL: url, hasPendingPreview: true, keepingLockScreenVideo: lockURL)
-        try await waitUntil("the video to start") {
-            self.desktopWallpaperKind == .video || self.lifecycleState == .failed
-        }
-        guard desktopWallpaperKind == .video else {
-            throw PlacementError.unsupported(alertMessage ?? "“\(displayTitle(.video(url)))” did not start.")
-        }
-        guard currentArrangement.lockScreen == .video(lockURL) else {
-            throw PlacementError.unsupported(alertMessage
-                ?? "The Lock Screen video did not stay. Choose it again with Set on Lock Screen.")
+    private func finishVideoChange() async throws {
+        await lifecycleViewModel.waitForCompletion()
+        try Task.checkCancellation()
+        if lifecycleState == .failed {
+            throw PlacementError.unsupported(alertMessage ?? "The wallpaper helper could not apply the change. Try again.")
         }
     }
 
-    /// Stops the video runtime alone while another runtime keeps the Lock
-    /// Screen. A failed removal reports its own cause at once.
-    private func removeDesktopVideo() async throws {
-        lifecycleViewModel.clearWallpaper()
-        try await waitUntil("the Desktop video to stop") {
-            !self.hasInstalledWallpaperSessionForControls || self.lifecycleState == .failed
+    private func startDesktopVideo(_ url: URL, lockScreen: DesktopVideoLockScreen) async throws {
+        lifecycleViewModel.start(selectedVideoURL: url, hasPendingPreview: true, lockScreen: lockScreen)
+        try await finishVideoChange()
+        guard matches(currentArrangement.desktop, .video(url)) else {
+            throw PlacementError.unsupported("The Desktop did not switch to the selected video. Choose Set on Desktop again.")
         }
-        if hasInstalledWallpaperSessionForControls {
-            throw PlacementError.unsupported(alertMessage ?? "The Desktop video did not stop.")
+    }
+
+    private func installVideoOnLockScreen(_ url: URL, placement: LockScreenVideoPlacement) async throws {
+        lifecycleViewModel.applyLockScreenOnly(selectedVideoURL: url, replacing: true, placement: placement)
+        try await finishVideoChange()
+        guard matches(currentArrangement.lockScreen, .video(url)) else {
+            throw PlacementError.unsupported("The Lock Screen did not switch to the selected video. Choose Set on Lock Screen again.")
         }
+        if placement == .alone { try await waitUntilLockScreenVideoShows(.video(url)) }
     }
 
     /// One wallpaper on the Desktop and the Lock Screen.
     private func playOnBoth(_ wallpaper: PlacedWallpaper, current: WallpaperArrangement) async throws {
-        if current.desktop == nil, current.lockScreen == wallpaper, canReturnLockScreenWallpaperToDesktop {
-            returnLockScreenWallpaperToDesktop()
-            try await waitUntil("the wallpaper to reach the Desktop") { self.currentArrangement.desktop == wallpaper }
+        try startable(wallpaper)
+        if current.lockScreen == wallpaper {
+            // The user selected the Lock Screen wallpaper for the Desktop.
+            // Retain its helper when the previous Desktop used another one.
+            if let desktop = current.desktop, desktop.kind != wallpaper.kind {
+                try await removeRuntime(of: desktop)
+            }
+            if wallpaper.kind == .terminal, lockScreenOnlyKind == .terminal, desktopWallpaperKind == nil {
+                try await terminalStep({ $0.movePlaying(toLockScreenOnly: false, onCompletion: $1) })
+            } else {
+                try await startOnDesktop(wallpaper, enablingLockScreen: true)
+            }
             return
         }
-        if case .video(let url) = wallpaper, hasInstalledVideoSessionForControls, !playsTwoRuntimes {
-            // The video runtime replaces its own video in place.
-            if !showOnLockScreenEnabled { try await setLockScreenPlayback(true) }
-            try await startVideoOnBoth(url)
+        if case .video(let url) = wallpaper, hasInstalledVideoSessionForControls {
+            try await startDesktopVideo(url, lockScreen: .sameVideo)
             return
         }
-        try await rebuild(desktop: wallpaper, lockScreen: wallpaper)
+        if installedWallpaperKind != nil { try await removeEverything() }
+        try await startOnDesktop(wallpaper, enablingLockScreen: true)
     }
 
-    /// A new Desktop wallpaper; the Lock Screen keeps `lock`.
+    /// The Desktop changes. If its helper also served the Lock Screen,
+    /// detach the surviving selection before replacing that helper.
     private func placeDesktop(_ wallpaper: PlacedWallpaper, keeping lock: PlacedWallpaper?,
                               current: WallpaperArrangement) async throws {
-        guard let lock else {
-            // The user's own Lock Screen beside the new Desktop wallpaper.
-            if current.desktop != nil || current.lockScreen != nil { try await removeEverything() }
-            try await setLockScreenPlayback(false)
-            try await startOnBoth(wallpaper, enablingLockScreen: false)
-            return
-        }
-        // The Lock Screen's wallpaper runs on its own runtime, so the
-        // Desktop's can stop and start beside it.
-        let lockRunsAlone = current.lockScreen == lock && lock != current.desktop
-            && lockScreenOnlyKind != nil && lock.kind != current.desktop?.kind
-        switch (wallpaper, lock) {
-        case let (.terminal(config), .terminal(lockConfig)):
-            // One helper plays both animations.
-            if let desktop = current.desktop, desktop.kind != .terminal { try await removeRuntime(of: desktop) }
-            var next = config
-            next.behavior.lockScreenOnly = false
-            next.lockScreenProgram = TerminalLockScreenProgram(lockConfig)
-            try await terminalStep({ $0.start(config: next, onCompletion: $1) })
-        case (.web, _) where lockRunsAlone || current.desktop == nil && current.lockScreen == lock:
-            // Wallpaper Engine takes the Desktop beside a Lock Screen-only wallpaper.
-            if let desktop = current.desktop { try await removeRuntime(of: desktop) }
-            try await startOnBoth(wallpaper, enablingLockScreen: false)
-        case (.video(let url), .terminal) where lockScreenOnlyKind == .terminal
-            && (lockRunsAlone || current.desktop == nil && current.lockScreen == lock):
-            // The Lock Screen animation keeps playing on its own helper the
-            // whole time; only the Desktop changes.
-            if let desktop = current.desktop, desktop.kind != .video { try await removeRuntime(of: desktop) }
-            try await startDesktopVideoBesideLockScreenTerminal(url)
-        case (.video(let url), .video(let lockURL)) where current.lockScreen == lock
-            && (lockScreenOnlyKind == .video || separateLockScreenVideoURL != nil || current.desktop == lock):
-            // The video runtime starts the Desktop's new video with the Lock
-            // Screen's own one already in place, so a lock at any moment of
-            // the change never shows the new Desktop video there.
-            if let desktop = current.desktop, desktop.kind != .video { try await removeRuntime(of: desktop) }
-            try await startDesktopVideo(url, keepingLockScreenVideo: lockURL)
-        case (.terminal, .video) where lockScreenOnlyKind == .video
-            && (lockRunsAlone || current.desktop == nil && current.lockScreen == lock):
-            // A Desktop animation keeps the route of a Lock Screen-only video.
-            if let desktop = current.desktop { try await removeRuntime(of: desktop) }
-            try await startOnBoth(wallpaper, enablingLockScreen: false)
-        default:
-            if current.desktop != nil, current.lockScreen == lock, wallpaper.kind != lock.kind, lock.kind != .web {
-                // Another kind on the Desktop: the Lock Screen's wallpaper
-                // first plays there alone on its own runtime, then the
-                // Desktop changes beside it. Removing everything and
-                // starting the new wallpaper on both places first showed it
-                // on the Lock Screen, and a failure there lost both.
+        try startable(wallpaper)
+        if let desktop = current.desktop, desktop.kind != wallpaper.kind || desktop.kind == .web {
+            if let lock, desktop.kind == lock.kind {
                 try await clearDesktop(keeping: lock, current: current)
-                try await placeDesktop(wallpaper, keeping: lock, current: currentArrangement)
-                return
+            } else {
+                try await removeRuntime(of: desktop)
             }
-            try await rebuild(desktop: wallpaper, lockScreen: lock)
         }
-    }
-
-    /// Removes everything, then starts the Desktop wallpaper and the Lock
-    /// Screen's own one beside it.
-    private func rebuild(desktop: PlacedWallpaper, lockScreen: PlacedWallpaper?) async throws {
-        try startable(desktop)
-        if let lockScreen { try startable(lockScreen) }
-        if installedWallpaperKind != nil { try await removeEverything() }
-        if lockScreen == nil { try await setLockScreenPlayback(false) }
-        try await startOnBoth(desktop, enablingLockScreen: lockScreen != nil)
-        if let lockScreen, lockScreen != desktop {
-            try await placeOnLockScreen(lockScreen, beside: desktop)
+        switch (wallpaper, lock) {
+        case (.video(let url), nil):
+            try await startDesktopVideo(url, lockScreen: .off)
+        case (.video(let url), .video(let kept)):
+            try await startDesktopVideo(url, lockScreen: .keep(kept))
+        case (.video(let url), .terminal):
+            try await startDesktopVideoBesideLockScreenTerminal(url)
+        case (.terminal(var next), .terminal(let kept)):
+            next.behavior.lockScreenOnly = false
+            next.lockScreenProgram = TerminalLockScreenProgram(kept)
+            let config = next
+            try await terminalStep({ $0.start(config: config, onCompletion: $1) })
+        case (_, .web):
+            throw PlacementError.unsupported("The Web wallpaper has no saved frame. Open its preview and try again.")
+        default:
+            if lock == nil, wallpaper.kind == .terminal { try await setLockScreenPlayback(false) }
+            try await startOnDesktop(wallpaper, enablingLockScreen: false)
         }
     }
 
@@ -647,13 +650,16 @@ extension AppViewModel {
         switch wallpaper.kind {
         case .web:
             wallpaperEngine.remove()
-            try await waitUntil("Wallpaper Engine to stop") { !self.wallpaperEngine.runtimeActive }
+            try await waitUntil("Wallpaper Engine to stop") { !self.wallpaperEngine.isBusy }
+            if wallpaperEngine.runtimeActive {
+                throw PlacementError.unsupported(alertMessage ?? "The Web wallpaper is still running. Try Remove again.")
+            }
         case .terminal:
             terminalRemoveAction?()
             try await waitUntil("the Terminal animation to stop") { self.terminalIsActive?() != true }
         case .video:
             lifecycleViewModel.clearWallpaper()
-            try await waitUntil("the video to stop") { !self.hasInstalledWallpaperSessionForControls }
+            try await finishVideoChange()
         }
     }
 
@@ -664,7 +670,7 @@ extension AppViewModel {
             throw PlacementError.unsupported("The Lock Screen setting can't change right now. Try again in a moment.")
         }
         toggleShowOnLockScreen(enabled)
-        try await waitUntil("the Lock Screen setting") { self.showOnLockScreenEnabled == enabled }
+        try await waitUntil("the Lock Screen setting") { !self.isUpdatingLockScreenPlayback }
         if showOnLockScreenEnabled != enabled {
             throw PlacementError.unsupported(alertMessage ?? "The Lock Screen setting did not change.")
         }
@@ -688,44 +694,32 @@ extension AppViewModel {
         try await waitUntil("Terminal Wallpaper") { true }
     }
 
-    private func startVideoOnBoth(_ url: URL) async throws {
-        lifecycleViewModel.start(selectedVideoURL: url, hasPendingPreview: true)
-        try await waitUntil("the video to start") {
-            self.desktopWallpaperKind == .video && self.separateLockScreenVideoURL == nil
-                && self.lockScreenOnlyKind == nil
-        }
-        if desktopWallpaperKind != .video { throw PlacementError.unsupported(alertMessage ?? "The video did not start.") }
-    }
-
-    private func startOnBoth(_ wallpaper: PlacedWallpaper, enablingLockScreen: Bool) async throws {
-        if enablingLockScreen { try await setLockScreenPlayback(true) }
+    private func startOnDesktop(_ wallpaper: PlacedWallpaper, enablingLockScreen: Bool) async throws {
+        if enablingLockScreen, wallpaper.kind != .video { try await setLockScreenPlayback(true) }
         switch wallpaper {
         case .video(let url):
-            lifecycleViewModel.start(selectedVideoURL: url, hasPendingPreview: true)
-            try await waitUntil("the video to start") { self.desktopWallpaperKind == .video }
+            try await startDesktopVideo(url, lockScreen: enablingLockScreen ? .sameVideo : .off)
         case .terminal(var config):
             config.behavior.lockScreenOnly = false
+            config.lockScreenProgram = nil
             let next = config
             try await terminalStep({ $0.start(config: next, onCompletion: $1) })
         case .web:
             try startable(wallpaper)
-            wallpaperEngine.start()
-            try await waitUntil("Wallpaper Engine to start") { self.wallpaperEngine.runtimeActive }
+            wallpaperEngine.start(includeLockScreen: enablingLockScreen)
+            try await waitUntil("Wallpaper Engine to start") { !self.wallpaperEngine.isBusy }
         }
         guard desktopWallpaperKind == wallpaper.kind else {
             throw PlacementError.unsupported(alertMessage ?? "“\(displayTitle(wallpaper))” did not start.")
         }
     }
 
-    private func startLockScreenOnly(_ wallpaper: PlacedWallpaper, replacing: Bool) async throws {
-        try await setLockScreenPlayback(true)
+    private func startLockScreenOnly(_ wallpaper: PlacedWallpaper) async throws {
         switch wallpaper {
         case .video(let url):
-            lifecycleViewModel.applyLockScreenOnly(selectedVideoURL: url, replacing: replacing)
-            try await waitUntil("the Lock Screen video") {
-                self.lockScreenOnlyKind == .video && self.currentArrangement.lockScreen == wallpaper
-            }
+            try await installVideoOnLockScreen(url, placement: .alone)
         case .terminal(var config):
+            try await setLockScreenPlayback(true)
             config.behavior.lockScreenOnly = true
             config.lockScreenProgram = nil
             let next = config
@@ -733,10 +727,9 @@ extension AppViewModel {
         case .web:
             throw PlacementError.unsupported("Wallpaper Engine wallpapers can't play on the Lock Screen alone.")
         }
-        guard currentArrangement.lockScreen == wallpaper, currentArrangement.desktop == nil else {
+        guard matches(currentArrangement.lockScreen, wallpaper), currentArrangement.desktop == nil else {
             throw PlacementError.unsupported(alertMessage ?? "“\(displayTitle(wallpaper))” did not start on the Lock Screen.")
         }
-        try await waitUntilLockScreenVideoShows(wallpaper)
     }
 
     /// A video on the Lock Screen alone plays from its own helper, which
@@ -767,7 +760,7 @@ extension AppViewModel {
             // The same helper plays a second animation; a Lock Screen video leaves first.
             if lockScreenOnlyKind == .video {
                 lifecycleViewModel.clearWallpaper()
-                try await waitUntil("the Lock Screen video to stop") { self.lockScreenOnlyKind != .video }
+                try await finishVideoChange()
             }
             try await terminalStep({ $0.startLockScreenProgram(config: config, onCompletion: $1) })
         case (.video, .video(let url)):
@@ -776,8 +769,7 @@ extension AppViewModel {
                 terminalRemoveAction?()
                 try await waitUntil("the Lock Screen animation to stop") { self.terminalIsActive?() != true }
             }
-            lifecycleViewModel.applyLockScreenOnly(selectedVideoURL: url, replacing: true)
-            try await waitUntil("the Lock Screen video") { self.separateLockScreenVideoURL != nil }
+            try await installVideoOnLockScreen(url, placement: .besideDesktop)
         case (_, .video(let url)):
             if lock != nil, lock != desktop, lockScreenOnlyKind == .terminal {
                 if desktop.kind == .terminal {
@@ -788,12 +780,11 @@ extension AppViewModel {
                     try await waitUntil("the Lock Screen animation to stop") { self.lockScreenOnlyKind == nil }
                 }
             }
-            lifecycleViewModel.applyLockScreenOnly(selectedVideoURL: url, replacing: true)
-            try await waitUntil("the Lock Screen video") { self.lockScreenOnlyKind == .video }
+            try await installVideoOnLockScreen(url, placement: .alone)
         case (_, .terminal(var config)):
             if lockScreenOnlyKind == .video {
                 lifecycleViewModel.clearWallpaper()
-                try await waitUntil("the Lock Screen video to stop") { self.lockScreenOnlyKind == nil }
+                try await finishVideoChange()
             }
             if desktop.kind == .video, let controller {
                 let status = try await Task.detached(priority: .userInitiated) {
@@ -815,7 +806,7 @@ extension AppViewModel {
                 "Wallpaper Engine wallpapers play on the Desktop; the Lock Screen shows their still frame. Use Set on Both.")
         }
         if !showOnLockScreenEnabled { showOnLockScreenEnabled = true }
-        guard currentArrangement.lockScreen == wallpaper else {
+        guard matches(currentArrangement.lockScreen, wallpaper) else {
             throw PlacementError.unsupported(alertMessage ?? "“\(displayTitle(wallpaper))” did not start on the Lock Screen.")
         }
     }

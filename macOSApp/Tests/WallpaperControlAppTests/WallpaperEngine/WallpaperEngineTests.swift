@@ -409,3 +409,59 @@ func engineReportsStartRemoveAndFailureToTheMainWindow() async throws {
     model.start(); while model.isBusy { await Task.yield() }
     #expect(failures == ["Wallpaper Engine could not start: The Web wallpaper helper is not bundled."])
 }
+
+@Test @MainActor
+func webDesktopAndItsLockScreenStillCanBeRemovedIndependently() async throws {
+    let fixture = try EngineFixture()
+    let project = try WallpaperEngineLibrary(rootURL: fixture.root.appendingPathComponent("wallpaper-engine"))
+        .importProject(at: fixture.project())
+    let selection = WallpaperPreviewSelectionStore(selectionURL: fixture.root.appendingPathComponent("selection.json"))
+    let video = MockNativeWallpaperController()
+    let app = AppViewModel(controller: video, catalogProvider: MockCatalogProvider(wallpapers: []),
+        appSupportDirectoryURL: fixture.root, previewSelectionStore: selection)
+    let web = app.wallpaperEngine
+    var running = false, route = false, starts = 0
+    let frame = fixture.root.appendingPathComponent("rendered.png")
+    let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!
+    try png.write(to: frame)
+    web.runtimeIsActive = { running }
+    web.runningProjectReader = { project }
+    web.runningFrame = { frame }
+    web.readLockScreenRoute = { route }
+    web.setLockScreenRoute = { route = $0 }
+    web.startWallpaper = { config in
+        running = true
+        starts += 1
+        route = config.includeLockScreen == true
+    }
+    web.removeWallpaper = {
+        running = false
+        try FileManager.default.removeItem(at: frame)
+    }
+    web.refreshRuntime()
+    web.select(project)
+    app.place(.desktop)
+    await app.replacementTask?.value
+    #expect(app.currentArrangement == .init(desktop: .web(project.id), lockScreen: nil))
+    #expect(!route)
+    app.place(.both)
+    await app.replacementTask?.value
+    #expect(route && running)
+    app.clear(.lockScreen)
+    await app.replacementTask?.value
+    #expect(!route && running && starts == 1)
+    app.place(.lockScreen)
+    await app.replacementTask?.value
+    #expect(app.canClear(.desktop))
+    app.clear(.desktop)
+    await app.replacementTask?.value
+    #expect(app.alertMessage == nil)
+    #expect(!running && !route)
+    let kept = try #require(video.statusLockScreenSource)
+    #expect(try Data(contentsOf: kept) == png)
+    #expect(app.slotSummary(.lockScreen).title == project.title)
+    #expect(app.slotSummary(.desktop).isUserWallpaper)
+    app.clear(.lockScreen)
+    await app.replacementTask?.value
+    #expect(app.currentArrangement == .init())
+}

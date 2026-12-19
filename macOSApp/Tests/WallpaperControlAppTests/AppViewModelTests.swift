@@ -2674,12 +2674,24 @@ final class MockNativeWallpaperController: WallpaperControlling, @unchecked Send
     /// The Lock Screen video each Start kept, nil for a plain Start.
     var startKeptLockScreenVideos: [URL?] = []
 
-    func start(videoURL: URL?, speed: Double?, keepingLockScreenVideo: URL?) throws -> ControlStatus {
-        let status = try start(videoURL: videoURL, speed: speed)
-        startKeptLockScreenVideos[startKeptLockScreenVideos.count - 1] = keepingLockScreenVideo
-        guard let keepingLockScreenVideo else { return status }
-        statusLockScreenSource = keepingLockScreenVideo.standardizedFileURL
-        return statusPayload(running: true, paused: false, health: nil)
+    func start(videoURL: URL?, speed: Double?, lockScreen: DesktopVideoLockScreen) throws -> ControlStatus {
+        _ = try start(videoURL: videoURL, speed: speed)
+        switch lockScreen {
+        case .preference: break
+        case .off: statusShowOnLockScreen = false
+        case .sameVideo: statusShowOnLockScreen = true
+        case .keep(let url):
+            statusShowOnLockScreen = true
+            startKeptLockScreenVideos[startKeptLockScreenVideos.count - 1] = url
+            statusLockScreenSource = url.standardizedFileURL
+        }
+        return try status()
+    }
+
+    func clearLockScreenVideo() async throws -> ControlStatus {
+        _ = try await setShowOnLockScreen(false)
+        statusLockScreenSource = nil
+        return try status()
     }
 
     func resume() throws -> ControlStatus {
@@ -2714,22 +2726,17 @@ final class MockNativeWallpaperController: WallpaperControlling, @unchecked Send
         return statusPayload(running: false, paused: false, health: nil)
     }
 
-    func installLockScreenOnly(videoURL: URL) throws -> ControlStatus {
+    func installLockScreenVideo(_ videoURL: URL, placement: LockScreenVideoPlacement) throws -> ControlStatus {
         lockCallCount += 1
         if lockDelay > 0 {
             Thread.sleep(forTimeInterval: lockDelay)
         }
-        // As the native controller: another video while the Desktop plays
-        // goes to the Lock Screen beside it; the one already there moves to
-        // the Lock Screen only.
-        if statusRunning || statusPaused == true, !statusLockScreenOnly,
-           let desktop = configuredVideoURL, desktop.standardizedFileURL != videoURL.standardizedFileURL,
-           statusLockScreenSource != videoURL.standardizedFileURL {
-            statusLockScreenSource = videoURL.standardizedFileURL
-            statusShowOnLockScreen = true
-            return statusPayload(running: statusRunning, paused: statusPaused, health: statusHealth)
-        }
+        statusShowOnLockScreen = true
         statusLockScreenSource = videoURL.standardizedFileURL
+        if placement == .besideDesktop {
+            if configuredVideoURL?.standardizedFileURL == statusLockScreenSource { statusLockScreenSource = nil }
+            return try status()
+        }
         statusRunning = false
         statusPaused = false
         statusLockScreenOnly = true

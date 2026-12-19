@@ -93,8 +93,15 @@ int main(int argc, char **argv) {
 
         // A video on the Lock Screen alone outranks both.
         writeJSON(@"lock_screen_only_source.json", @{@"path": lockOnly.path});
-        if (!resolves(lockOnly, desktopFrame)) return 9;
+        if (!resolves(lockOnly, userWallpaper)) return 9;
+        writeJSON(@"last_frame_source.json", @{@"path": lockOnly.path});
+        if (!resolves(lockOnly, desktopFrame)) return 16;
+        writeJSON(@"lock_screen_only_source.json", @{@"path": @"missing.mov"});
+        if (!resolves(nil, userWallpaper)) return 17;
         removeFile(@"lock_screen_only_source.json");
+        writeJSON(@"lock_screen_source.json", @{@"path": @"missing.mov"});
+        if (!resolves(nil, userWallpaper)) return 18;
+        writeJSON(@"lock_screen_source.json", @{@"path": lock.path});
 
         // The Lock Screen setting off shows the user's own wallpaper.
         writeJSON(@"config.json", @{@"video_path": nextDesktop.path, @"show_on_lock_screen": @NO});

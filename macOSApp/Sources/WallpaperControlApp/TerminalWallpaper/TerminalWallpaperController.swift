@@ -242,13 +242,17 @@ final class NativeTerminalWallpaperController: TerminalWallpaperControlling, @un
         if let applicationStore, FileManager.default.fileExists(atPath: applicationStore.configURL.path) {
             normalized.behavior.launchAtLogin = WallpaperLoginSelection.enabled(in: applicationStore)
         }
-        try ensureCanStart(lockScreenOnly: normalized.behavior.lockScreenOnly)
+        // An existing dedicated video stays on the Lock Screen when a
+        // Desktop animation starts beside it. Reject conflicting lock requests.
+        let keepsVideo = !normalized.behavior.lockScreenOnly && normalized.lockScreenProgram == nil
+            && applicationStore?.loadLockScreenOnlySource() != nil && lockScreenVideoIsActive()
+        try ensureCanStart(lockScreenOnly: normalized.behavior.lockScreenOnly, keepingVideo: keepsVideo)
         // Beside another Desktop wallpaper, Launch at Login stays with it.
         let keepsLoginRuntime = normalized.behavior.lockScreenOnly
             && (videoRuntimeIsRunning() || WebWallpaperRuntime.active)
-        if !normalized.behavior.lockScreenOnly, store.lockScreenOwner != nil {
-            // This animation takes the Desktop and the Lock Screen.
-            try? store.setLockScreenOwner(nil)
+        let previousOwner = store.lockScreenOwner
+        if !normalized.behavior.lockScreenOnly {
+            try store.setLockScreenOwner(keepsVideo ? LockScreenOwnerName.video : nil)
         }
         let wasRunning = store.processIsAlive(pid: store.loadPID())
         let previousConfig = store.loadConfig()
@@ -301,7 +305,8 @@ final class NativeTerminalWallpaperController: TerminalWallpaperControlling, @un
             }
             if !keepsLoginRuntime { try autostartManager?.selectRuntime(.terminal) }
         } catch {
-            if !wasRunning { try? lockScreenCoordinator.restore() }
+            if !wasRunning && !keepsVideo { try? lockScreenCoordinator.restore() }
+            if !normalized.behavior.lockScreenOnly { try? store.setLockScreenOwner(previousOwner) }
             if wasRunning, movesPlacementOnly {
                 // The animation stays where it played.
                 try? store.saveConfig(previousConfig)
@@ -623,14 +628,14 @@ final class NativeTerminalWallpaperController: TerminalWallpaperControlling, @un
 
     /// A Lock Screen-only terminal animation may run beside a Web wallpaper
     /// or a Desktop video that left the Lock Screen to it.
-    private func ensureCanStart(lockScreenOnly: Bool) throws {
+    private func ensureCanStart(lockScreenOnly: Bool, keepingVideo: Bool = false) throws {
         if WebWallpaperRuntime.active, !lockScreenOnly {
             throw TerminalWallpaperControllerError.unavailable("Remove the Web wallpaper before starting Terminal Wallpaper.")
         }
         if videoRuntimeIsRunning(), !(lockScreenOnly && store.lockScreenOwner == LockScreenOwnerName.terminal) {
             throw TerminalWallpaperControllerError.videoWallpaperAlreadyRunning
         }
-        if lockScreenVideoIsActive() {
+        if !keepingVideo && lockScreenVideoIsActive() {
             throw TerminalWallpaperControllerError.lockScreenVideoAlreadyRunning
         }
     }

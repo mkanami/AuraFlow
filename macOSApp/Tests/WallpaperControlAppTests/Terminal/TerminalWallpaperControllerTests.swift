@@ -812,3 +812,25 @@ func terminalDeferredUpgradeWaitsForOwnedStartupHealth(invalid: String) throws {
     _ = try controller.start(config: .init(command: .init(executable: "/bin/echo", arguments: ["new"])))
     #expect(fixture.store.loadConfig().lockScreenProgram == nil)
 }
+
+@Test func desktopAnimationStartsAndStopsBesideAnExistingLockScreenVideo() throws {
+    let fixture = try TerminalControllerFixture("lock-video-first")
+    defer { fixture.cleanup() }
+    let app = WallpaperRuntimeStore(appSupportURL: fixture.root,
+        launchAgentURL: fixture.root.appendingPathComponent("LaunchAgents/video.plist"))
+    try app.saveConfig(.init(video_path: "", playback_speed: 1, show_on_lock_screen: true))
+    try app.saveLockScreenOnlySource(fixture.helperURL)
+    let route = MockTerminalLockScreenCoordinator()
+    let controller = try NativeTerminalWallpaperController(store: fixture.store, helperURL: fixture.helperURL,
+        videoRuntimeIsRunning: { false }, lockScreenVideoIsActive: { true }, lockScreenCoordinator: route,
+        lockScreenFrameReadinessWaiter: { _, _ in Issue.record("Video owns the Lock Screen"); return false },
+        systemWallpaperHandoff: { {} })
+    let config = TerminalWallpaperConfig(command: .init(executable: "/bin/echo"))
+    let status = try controller.start(config: config)
+    #expect(status.running && !status.config.behavior.lockScreenOnly)
+    #expect(app.loadLockScreenOwner() == .video)
+    #expect(!fixture.store.lockScreenPlaybackEnabled)
+    _ = try controller.stop()
+    #expect(route.activations == 0 && route.restorations == 0)
+    #expect(app.loadLockScreenOnlySource() == fixture.helperURL.standardizedFileURL)
+}

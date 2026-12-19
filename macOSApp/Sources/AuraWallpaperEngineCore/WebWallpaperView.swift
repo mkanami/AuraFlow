@@ -11,6 +11,7 @@ public final class WebWallpaperView: NSView, WKNavigationDelegate, WKUIDelegate,
     public var onError: ((String) -> Void)?
     public var onWarning: ((String) -> Void)?
     public private(set) var ready = false
+    public var projectID: String? { configuration?.project.id }
     private var configuration: WebWallpaperConfiguration?
     private var generation = WebWallpaperGenerationGate()
     private let fallback = NSImageView()

@@ -100,13 +100,8 @@ final class WebWallpaperAgent: NSObject, NSApplicationDelegate {
         if let actual = LockScreenSession.currentIsLocked(), actual != locked {
             transitionLock(actual)
         }
-        presentation.pollRecovery()
         guard let config else { return }
-        let route = try? String(contentsOf: WebWallpaperRuntime.url("route-active"))
-        if route == config.generation, routeGeneration != route {
-            routeGeneration = route
-            presentation.update(locked: locked)
-        }
+        syncPresentationRoute()
         let shouldPause = WebWallpaperPausePolicy.shouldUnload(visible: true, locked: locked, fullscreen: Self.fullscreen(), pauseOnFullscreen: config.pauseOnFullscreen)
         if shouldPause && !paused && !pausePending { freeze() }
         if !shouldPause && paused {
@@ -115,6 +110,25 @@ final class WebWallpaperAgent: NSObject, NSApplicationDelegate {
         }
         publish()
     }
+    // Only the active Web Lock Screen generation may recover the route or
+    // react to a lock. Desktop-only Web playback has no presentation lease.
+    private func syncPresentationRoute() {
+        let route = try? String(contentsOf: WebWallpaperRuntime.url("route-active"))
+        guard let config, route == config.generation else {
+            if routeGeneration != nil {
+                routeGeneration = nil
+                displayErrors.removeValue(forKey: "Lock Screen")
+                presentation.stop()
+            }
+            return
+        }
+        if routeGeneration != route {
+            routeGeneration = route
+            presentation.update(locked: locked)
+        }
+        presentation.pollRecovery()
+    }
+
     private func rebuild() {
         guard let config, !NSScreen.screens.isEmpty else { return }
         renderEpoch = UUID(); let epoch = renderEpoch
@@ -159,10 +173,10 @@ final class WebWallpaperAgent: NSObject, NSApplicationDelegate {
         if routeGeneration == config.generation { presentation.update(locked: locked) }
     }
     private func recoverAfterSystemChange() {
-        guard let config, routeGeneration == config.generation else { return }
+        syncPresentationRoute()
         if let actual = LockScreenSession.currentIsLocked() { transitionLock(actual) }
         for window in windows.values { window.orderFrontRegardless() }
-        presentation.recoverAfterSystemChange()
+        if routeGeneration != nil { presentation.recoverAfterSystemChange() }
     }
     private func transitionLock(_ value: Bool, fromNotification: Bool = false) {
         guard value || LockScreenSession.currentIsLocked() == false else { return }
@@ -171,7 +185,8 @@ final class WebWallpaperAgent: NSObject, NSApplicationDelegate {
         guard value != locked else { return }
         locked = value
         if value { freeze() }
-        if let config, routeGeneration == config.generation { presentation.update(locked: value) }
+        syncPresentationRoute()
+        if routeGeneration != nil { presentation.update(locked: value) }
     }
     private func freeze() {
         guard !pausePending, state?.ready == true, let config else { return }
@@ -328,6 +343,7 @@ final class WebLockPresentation {
     }
 
     func stop() {
+        locked = false
         recoveryPending = false
         retryAt = nil
         restartSaverWhenReady = false
@@ -335,7 +351,9 @@ final class WebLockPresentation {
     }
 
     private func startSaver() {
-        guard locked, LockScreenSession.currentIsLocked() == true else { return }
+        guard locked, LockScreenSession.currentIsLocked() == true,
+              let generation = WebWallpaperRuntime.status?.generation,
+              (try? String(contentsOf: WebWallpaperRuntime.url("route-active"))) == generation else { return }
         if Self.startFunction?() != 0 { retryAt = ProcessInfo.processInfo.systemUptime + 1 }
     }
 

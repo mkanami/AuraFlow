@@ -384,10 +384,7 @@ private final class RecordingLockScreenSaverInstaller: LockScreenSaverInstalling
     private(set) var playbackPauseCount = 0
     private(set) var runtimeAliveDuringUninstall: Bool?
 
-    var isInstalled: Bool {
-        (installedVideoURL != nil || installedLockScreenOnlyVideoURL != nil)
-            && uninstallCallCount == 0
-    }
+    private(set) var isInstalled = false
 
     func install(videoURL: URL) throws {
         sourceAtInstall = sourceProviderAtInstall?()
@@ -399,6 +396,7 @@ private final class RecordingLockScreenSaverInstaller: LockScreenSaverInstalling
             throw installError
         }
         installedVideoURL = videoURL
+        isInstalled = true
     }
 
     func installForDesktopAgent(videoURL: URL) throws {
@@ -414,6 +412,7 @@ private final class RecordingLockScreenSaverInstaller: LockScreenSaverInstalling
             throw installError
         }
         installedLockScreenOnlyVideoURL = videoURL
+        isInstalled = true
     }
 
     func uninstall() throws {
@@ -421,6 +420,7 @@ private final class RecordingLockScreenSaverInstaller: LockScreenSaverInstalling
         if let uninstallError {
             throw uninstallError
         }
+        isInstalled = false
         uninstallCallCount += 1
     }
 
@@ -431,6 +431,7 @@ private final class RecordingLockScreenSaverInstaller: LockScreenSaverInstalling
             throw uninstallError
         }
         preservingUninstallCallCount += 1
+        isInstalled = false
         uninstallCallCount += 1
     }
 
@@ -570,7 +571,8 @@ private final class RecordingLockScreenSaverInstaller: LockScreenSaverInstalling
 
     #expect(legacyInstaller.installedVideoURL == fixture.videoURL)
     #expect(modernInstaller.isInstalled == false)
-    #expect(fixture.store.loadLockScreenOnlySource() == nil)
+    #expect(fixture.store.loadLockScreenOnlySource() == fixture.videoURL.standardizedFileURL)
+    #expect(fixture.store.status().lock_screen_only == true)
     #expect(fixture.store.loadConfig().video_path == fixture.videoURL.path)
 }
 
@@ -747,7 +749,7 @@ func runtimeNativeBridgeCancellationKeepsSecureRoute(reason: String) throws {
     let started = try await controller.start(videoURL: fixture.videoURL, speed: nil)
     let desktopPID = try #require(started.pid)
 
-    let status = try await controller.installLockScreenOnly(videoURL: lockVideo)
+    let status = try await controller.installLockScreenVideo(lockVideo, placement: .besideDesktop)
 
     // The Desktop keeps playing its video in the same agent.
     #expect(status.running && status.lock_screen_only == false)
@@ -786,11 +788,11 @@ func runtimeNativeBridgeCancellationKeepsSecureRoute(reason: String) throws {
     let lockVideo = fixture.root.appendingPathComponent("lock-only.mp4")
     try FileManager.default.copyItem(at: fixture.videoURL, to: lockVideo)
     _ = try await controller.start(videoURL: fixture.videoURL, speed: nil)
-    _ = try await controller.installLockScreenOnly(videoURL: lockVideo)
+    _ = try await controller.installLockScreenVideo(lockVideo, placement: .besideDesktop)
     #expect(fixture.store.loadDesktopLockScreenSource() != nil)
 
     // The Desktop's own video goes to the Lock Screen only, as before.
-    let status = try await controller.installLockScreenOnly(videoURL: fixture.videoURL)
+    let status = try await controller.installLockScreenVideo(fixture.videoURL, placement: .alone)
     #expect(status.lock_screen_only == true && !status.running)
     #expect(fixture.store.isLockScreenOnlyAgent())
     #expect(fixture.store.loadDesktopLockScreenSource() == nil)
@@ -960,7 +962,7 @@ func runtimeNativeBridgeCancellationKeepsSecureRoute(reason: String) throws {
         lockScreenSaverInstaller: installer
     )
 
-    let status = try await controller.installLockScreenOnly(videoURL: fixture.videoURL)
+    let status = try await controller.installLockScreenVideo(fixture.videoURL, placement: .alone)
     let config = fixture.store.loadConfig()
 
     #expect(status.running == false)
@@ -989,7 +991,7 @@ func runtimeNativeBridgeCancellationKeepsSecureRoute(reason: String) throws {
     )
 
     await expectAsyncThrowing(TestInstallerError.self) {
-        _ = try await controller.installLockScreenOnly(videoURL: fixture.videoURL)
+        _ = try await controller.installLockScreenVideo(fixture.videoURL, placement: .alone)
     }
     #expect(
         fixture.store.loadLockScreenOnlySource()
@@ -1086,7 +1088,7 @@ func runtimeNativeBridgeCancellationKeepsSecureRoute(reason: String) throws {
     )
 
     #expect(legacyPlatform.capabilities.supportsLockScreenOnly)
-    let status = try await controller.installLockScreenOnly(videoURL: fixture.videoURL)
+    let status = try await controller.installLockScreenVideo(fixture.videoURL, placement: .alone)
 
     #expect(status.running == false)
     #expect(status.lock_screen_only == true)
@@ -1097,7 +1099,7 @@ func runtimeNativeBridgeCancellationKeepsSecureRoute(reason: String) throws {
     #expect(installer.sourceAtInstall == fixture.videoURL.standardizedFileURL)
 }
 
-@Test func legacySyncMigratesLockOnlySourceIntoMainConfig() async throws {
+@Test func legacySyncKeepsTheLockOnlySourceOffTheDesktop() async throws {
     let fixture = try NativeRuntimeFixture("legacy-sync-lock-only-migration")
     defer { fixture.cleanup() }
 
@@ -1126,10 +1128,11 @@ func runtimeNativeBridgeCancellationKeepsSecureRoute(reason: String) throws {
     try await controller.syncLockScreenSaver()
 
     #expect(installer.installedVideoURL == fixture.videoURL)
-    #expect(fixture.store.loadConfig().video_path == fixture.videoURL.path)
-    #expect(fixture.store.loadLockScreenOnlySource() == nil)
+    #expect(fixture.store.loadConfig().video_path == desktopURL.path)
+    #expect(fixture.store.loadLockScreenOnlySource() == fixture.videoURL.standardizedFileURL)
 
     try await controller.syncLockScreenSaver()
+    #expect(fixture.store.status().lock_screen_only == true)
     #expect(installer.installedVideoURL == fixture.videoURL)
 }
 
@@ -1214,8 +1217,9 @@ func runtimeNativeBridgeCancellationKeepsSecureRoute(reason: String) throws {
     try await controller.syncLockScreenSaver()
 
     #expect(installer.installedVideoURL == fixture.videoURL)
-    #expect(fixture.store.loadConfig().video_path == fixture.videoURL.path)
-    #expect(fixture.store.loadLockScreenOnlySource() == nil)
+    #expect(fixture.store.loadConfig().video_path == desktopURL.path)
+    #expect(fixture.store.loadLockScreenOnlySource() == fixture.videoURL.standardizedFileURL)
+    #expect(fixture.store.status().lock_screen_only == true)
 }
 
 @Test func syncCleansLockOnlyAgentWhenSourceIsMissing() async throws {
@@ -1357,7 +1361,7 @@ func runtimeNativeBridgeCancellationKeepsSecureRoute(reason: String) throws {
     #expect(desktopAgentPID != nil)
     #expect(fixture.store.isLockScreenOnlyAgent() == false)
 
-    _ = try await controller.installLockScreenOnly(videoURL: fixture.videoURL)
+    _ = try await controller.installLockScreenVideo(fixture.videoURL, placement: .alone)
 
     #expect(fixture.store.isLockScreenOnlyAgent())
     #expect(fixture.store.loadPID() != desktopAgentPID)
@@ -1406,7 +1410,7 @@ func runtimeNativeBridgeCancellationKeepsSecureRoute(reason: String) throws {
     let videoURL = fixture.root.appendingPathComponent("lock-only-speed.mp4")
     try await writeTestVideo(to: videoURL)
 
-    _ = try await controller.installLockScreenOnly(videoURL: videoURL)
+    _ = try await controller.installLockScreenVideo(videoURL, placement: .alone)
     _ = try await controller.setSpeed(0.5)
 
     #expect(installer.playbackSpeedUpdates.count == 1)
@@ -1596,7 +1600,7 @@ func failedRemoveKeepsTheVisibleWallpaperRunning(usesNativeBridge: Bool) async t
         }
     )
     let started = try await controller.start(videoURL: fixture.videoURL, speed: 1)
-    _ = try await controller.installLockScreenOnly(videoURL: fixture.videoURL)
+    _ = try await controller.installLockScreenVideo(fixture.videoURL, placement: .alone)
     #expect(coveredDuringWait.withLock { $0 } == [true])
     #expect(!store.processIsAlive(pid: started.pid))
     #expect(store.isLockScreenOnlyAgent())
@@ -2997,7 +3001,7 @@ private func slotlessController(
     defer { fixture.cleanup() }
     let (controller, modern, legacy) = try slotlessController(fixture)
 
-    _ = try await controller.installLockScreenOnly(videoURL: fixture.videoURL)
+    _ = try await controller.installLockScreenVideo(fixture.videoURL, placement: .alone)
 
     #expect(!modern.isInstalled)
     #expect(legacy.installedVideoURL != nil)
@@ -3044,7 +3048,7 @@ func lockScreenReadinessFailuresNameTheCauseAndTheNextStep(reason: String, cause
     try FileManager.default.copyItem(at: fixture.videoURL, to: lockVideo)
     let started = try await controller.start(videoURL: fixture.videoURL, speed: nil)
     let desktopPID = try #require(started.pid)
-    _ = try await controller.installLockScreenOnly(videoURL: lockVideo)
+    _ = try await controller.installLockScreenVideo(lockVideo, placement: .besideDesktop)
 
     let released = try await controller.releaseLockScreenToTerminal()
     // The Desktop video keeps playing; the terminal now owns the Lock Screen
@@ -3084,10 +3088,10 @@ func lockScreenReadinessFailuresNameTheCauseAndTheNextStep(reason: String, cause
     #expect(fixture.store.agentConfig(fixture.store.loadConfig()).show_on_lock_screen == false)
     #expect(fixture.store.loadConfig().show_on_lock_screen != false)
     #expect(fixture.store.loadCommand()?.action != .rearmLockScreen)
-
-    _ = try await controller.releaseLockScreenToTerminal()
+    #expect(installer.desktopAgentInstallCallCount == 0)
+    _ = try await controller.clearWallpaper()
     #expect(fixture.store.loadLockScreenOwner() == .terminal)
-    #expect(installer.preservingUninstallCallCount == 1)
+    #expect(installer.uninstallCallCount == 0)
 }
 
 @Test func aLockScreenVideoBesideATerminalDesktopTakesTheTerminalOffTheLockScreen() async throws {
@@ -3100,7 +3104,7 @@ func lockScreenReadinessFailuresNameTheCauseAndTheNextStep(reason: String, cause
         terminalRuntimeIsRunning: { true },
         terminalLockScreenToggle: { terminalLock.append($0) }
     )
-    let status = try await controller.installLockScreenOnly(videoURL: fixture.videoURL)
+    let status = try await controller.installLockScreenVideo(fixture.videoURL, placement: .alone)
     #expect(status.lock_screen_only == true)
     #expect(terminalLock == [false])
     #expect(fixture.store.loadLockScreenOwner() == .video)
@@ -3126,7 +3130,7 @@ func lockScreenReadinessFailuresNameTheCauseAndTheNextStep(reason: String, cause
     )
     let missing = fixture.root.appendingPathComponent("missing.mp4")
     await #expect(throws: (any Error).self) {
-        _ = try await controller.installLockScreenOnly(videoURL: missing)
+        _ = try await controller.installLockScreenVideo(missing, placement: .alone)
     }
     #expect(fixture.store.loadLockScreenOwner() == nil)
     #expect(terminalLock.isEmpty || terminalLock == [false, true])
@@ -3141,7 +3145,7 @@ func lockScreenReadinessFailuresNameTheCauseAndTheNextStep(reason: String, cause
         store: fixture.store, helperURL: fixture.helperURL, lockScreenSaverInstaller: installer,
         captureDesktopDescriptors: { captures += 1; return { restores += 1; return true } }
     )
-    _ = try await controller.installLockScreenOnly(videoURL: fixture.videoURL)
+    _ = try await controller.installLockScreenVideo(fixture.videoURL, placement: .alone)
     // Lock Screen only checks the Desktop afterwards, whatever happened.
     #expect(captures == 1 && restores == 1)
 
@@ -3302,18 +3306,18 @@ private func stringFromNullTerminated(_ buffer: [CChar]) -> String {
         store: fixture.store, helperURL: fixture.helperURL, lockScreenSaverInstaller: installer)
     let lockURL = fixture.root.appendingPathComponent("lock.png")
     try FileManager.default.copyItem(at: fixture.videoURL, to: lockURL)
-    _ = try await controller.installLockScreenOnly(videoURL: lockURL)
+    _ = try await controller.installLockScreenVideo(lockURL, placement: .alone)
 
     installer.failNextDesktopInstall = true
     await #expect(throws: (any Error).self) {
-        _ = try await controller.start(videoURL: fixture.videoURL, speed: nil, keepingLockScreenVideo: lockURL)
+        _ = try await controller.start(videoURL: fixture.videoURL, speed: nil, lockScreen: .keep(lockURL))
     }
     #expect(fixture.store.isLockScreenOnlyMode(), "A failed Start keeps the Lock Screen video playing")
     #expect(fixture.store.loadDesktopLockScreenSource() == nil)
 
     var sourceWhenTheRouteInstalls: URL?
     installer.onInstallForDesktopAgent = { sourceWhenTheRouteInstalls = fixture.store.loadDesktopLockScreenSource() }
-    let status = try await controller.start(videoURL: fixture.videoURL, speed: nil, keepingLockScreenVideo: lockURL)
+    let status = try await controller.start(videoURL: fixture.videoURL, speed: nil, lockScreen: .keep(lockURL))
     #expect(status.running)
     #expect(installer.installedVideoURL?.standardizedFileURL == lockURL.standardizedFileURL)
     #expect(sourceWhenTheRouteInstalls == lockURL.standardizedFileURL)
@@ -3326,7 +3330,7 @@ private func stringFromNullTerminated(_ buffer: [CChar]) -> String {
     #expect(installer.installedVideoURL?.standardizedFileURL == fixture.videoURL.standardizedFileURL)
 
     // The Desktop's own video as the kept one is simply one video on both.
-    _ = try await controller.start(videoURL: fixture.videoURL, speed: nil, keepingLockScreenVideo: fixture.videoURL)
+    _ = try await controller.start(videoURL: fixture.videoURL, speed: nil, lockScreen: .keep(fixture.videoURL))
     #expect(fixture.store.loadDesktopLockScreenSource() == nil)
 }
 
@@ -3343,14 +3347,144 @@ private func stringFromNullTerminated(_ buffer: [CChar]) -> String {
     let lockURL = fixture.root.appendingPathComponent("lock.png")
     try FileManager.default.copyItem(at: fixture.videoURL, to: lockURL)
     _ = try await controller.start(videoURL: fixture.videoURL, speed: nil)
-    _ = try await controller.installLockScreenOnly(videoURL: lockURL)
+    _ = try await controller.installLockScreenVideo(lockURL, placement: .besideDesktop)
     #expect(fixture.store.loadDesktopLockScreenSource() == lockURL.standardizedFileURL)
     #expect(!fixture.store.isLockScreenOnlyMode(), "Another video goes beside the Desktop")
 
-    let status = try await controller.installLockScreenOnly(videoURL: lockURL)
+    let status = try await controller.installLockScreenVideo(lockURL, placement: .alone)
     #expect(status.lock_screen_only == true && !status.running)
     #expect(fixture.store.isLockScreenOnlyMode())
     #expect(fixture.store.loadLockScreenOnlySource() == lockURL.standardizedFileURL)
     #expect(fixture.store.loadDesktopLockScreenSource() == nil)
     #expect(installer.installedVideoURL?.standardizedFileURL == lockURL.standardizedFileURL)
+}
+
+/// Exercise the buttons through the real lifecycle queue, persisted store
+/// and controller. Only the system installer and agent are test doubles.
+@Test @MainActor
+func independentVideoButtonsPreserveTheOtherRouteAndDesktopProcess() async throws {
+    let fixture = try NativeRuntimeFixture("independent-buttons")
+    defer { fixture.cleanup() }
+    let store = fixture.store
+    let installer = RecordingLockScreenSaverInstaller()
+    let controller = try NativeWallpaperController(store: store, helperURL: fixture.helperURL,
+        lockScreenSaverInstaller: installer, systemWallpaperHandoff: { {} })
+    let model = AppViewModel(controller: controller, catalogProvider: MockCatalogProvider(wallpapers: []),
+        appSupportDirectoryURL: store.appSupportURL)
+    let desktop = fixture.videoURL.standardizedFileURL
+    let lock = fixture.root.appendingPathComponent("lock.png").standardizedFileURL
+    let next = fixture.root.appendingPathComponent("next.png").standardizedFileURL
+    for url in [lock, next] { try FileManager.default.copyItem(at: desktop, to: url) }
+
+    func check(_ desk: URL?, _ screen: URL?) async throws {
+        await model.replacementTask?.value
+        try #require(model.alertMessage == nil, "\(model.alertMessage ?? "")")
+        let expected = WallpaperArrangement(desktop: desk.map(PlacedWallpaper.video),
+                                            lockScreen: screen.map(PlacedWallpaper.video))
+        #expect(model.currentArrangement == expected)
+        model.apply(status: try controller.status(), refreshPreview: false)
+        #expect(model.currentArrangement == expected)
+    }
+
+    model.previewVideo(desktop)
+    model.place(.desktop)
+    try await check(desktop, nil)
+    #expect(installer.desktopAgentInstallCallCount == 0)
+    #expect(installer.uninstallCallCount == 0)
+    #expect(store.loadConfig().show_on_lock_screen == false)
+    let pid = try #require(store.loadPID())
+
+    model.previewVideo(lock)
+    model.place(.lockScreen)
+    try await check(desktop, lock)
+    #expect(installer.desktopAgentInstallCallCount == 1)
+    #expect(installer.installedVideoURL == lock)
+    #expect(store.loadPID() == pid)
+    let off = try await controller.setShowOnLockScreen(false)
+    model.apply(status: off, refreshPreview: false)
+    try await check(desktop, nil)
+    #expect(store.loadDesktopLockScreenSource() == lock)
+    let on = try await controller.setShowOnLockScreen(true)
+    model.apply(status: on, refreshPreview: false)
+    try await check(desktop, lock)
+    #expect(installer.installedVideoURL == lock)
+    let installsBeforeClear = installer.desktopAgentInstallCallCount
+
+    for enabled in [true, false] {
+        let command = store.loadCommand()?.id
+        let frame = try Data(contentsOf: store.lastFrameURL)
+        _ = try controller.setAutostart(enabled)
+        #expect(store.loadCommand()?.id == command)
+        #expect(try Data(contentsOf: store.lastFrameURL) == frame)
+        #expect(store.loadDesktopLockScreenSource() == lock)
+        #expect(store.loadConfig().show_on_lock_screen == true)
+    }
+
+    model.previewVideo(next)
+    model.clear(.lockScreen)
+    try await check(desktop, nil)
+    #expect(store.loadDesktopLockScreenSource() == nil)
+    #expect(installer.desktopAgentInstallCallCount == installsBeforeClear)
+    #expect(store.loadPID() == pid)
+    #expect(store.loadCommand()?.action == .update)
+    model.place(.lockScreen)
+    try await check(desktop, next)
+    model.previewVideo(desktop)
+    model.place(.both)
+    try await check(desktop, desktop)
+    #expect(store.loadPID() == pid)
+    #expect(store.loadCommand()?.action == .rearmLockScreen)
+
+    model.previewVideo(lock)
+    model.place(.lockScreen)
+    try await check(desktop, lock)
+    model.previewVideo(next)
+    model.clear(.desktop)
+    try await check(nil, lock)
+    #expect(store.loadLockScreenOnlySource() == lock)
+    #expect(store.loadConfig().video_path.isEmpty)
+    #expect(installer.installedLockScreenOnlyVideoURL == lock)
+    model.place(.desktop)
+    try await check(next, lock)
+    #expect(store.loadDesktopLockScreenSource() == lock)
+    model.previewVideo(desktop)
+    model.place(.both)
+    try await check(desktop, desktop)
+    #expect(store.loadDesktopLockScreenSource() == nil)
+    #expect(store.loadLockScreenOnlySource() == nil)
+}
+
+@Test func failedVideoPlacementRestoresTheSeparateLockScreenRoute() async throws {
+    let fixture = try NativeRuntimeFixture("split-failure")
+    defer { fixture.cleanup() }
+    let installer = RecordingLockScreenSaverInstaller()
+    let controller = try NativeWallpaperController(store: fixture.store, helperURL: fixture.helperURL,
+        lockScreenSaverInstaller: installer, systemWallpaperHandoff: { {} })
+    let lock = fixture.root.appendingPathComponent("lock.png").standardizedFileURL
+    try FileManager.default.copyItem(at: fixture.videoURL, to: lock)
+    let desktop = try await controller.start(videoURL: fixture.videoURL, speed: nil, lockScreen: .off)
+    for enabled in [true, false] {
+        let command = fixture.store.loadCommand()?.id
+        _ = try controller.setAutostart(enabled)
+        #expect(fixture.store.loadCommand()?.id == command)
+        #expect(fixture.store.loadConfig().show_on_lock_screen == false)
+        #expect(installer.desktopAgentInstallCallCount == 0)
+    }
+    _ = try await controller.installLockScreenVideo(lock, placement: .besideDesktop)
+    _ = try await controller.installLockScreenVideo(lock, placement: .besideDesktop)
+    #expect(fixture.store.loadPID() == desktop.pid)
+    let recovered = try await controller.start(videoURL: nil, speed: nil)
+    #expect(recovered.lock_screen_source == lock.path)
+    #expect(installer.installedVideoURL == lock)
+    installer.failNextDesktopInstall = true
+    await #expect(throws: (any Error).self) {
+        _ = try await controller.start(videoURL: fixture.videoURL, speed: nil, lockScreen: .sameVideo)
+    }
+    #expect(installer.installedVideoURL == lock)
+    #expect(fixture.store.loadDesktopLockScreenSource() == lock)
+    installer.uninstallError = .uninstallFailed
+    await #expect(throws: (any Error).self) { _ = try await controller.clearLockScreenVideo() }
+    #expect(fixture.store.loadDesktopLockScreenSource() == lock)
+    #expect(fixture.store.loadConfig().show_on_lock_screen == true)
+    #expect(fixture.store.loadPID() == desktop.pid)
 }

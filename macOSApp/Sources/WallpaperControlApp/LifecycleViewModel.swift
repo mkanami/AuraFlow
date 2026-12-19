@@ -11,10 +11,21 @@ enum WallpaperLifecycleState: String, Equatable {
     case failed
 }
 
+/// Desktop starts carry their entire Lock Screen intent through preparation.
+/// Only legacy Start uses the saved checkbox.
+enum DesktopVideoLockScreen: Equatable, Sendable {
+    case preference, off, sameVideo, keep(URL)
+}
+
+/// A URL never decides whether the Desktop is being removed.
+enum LockScreenVideoPlacement: Sendable {
+    case alone, besideDesktop
+}
+
 enum WallpaperLifecycleIntent: Equatable {
-    case start(URL, resume: Bool, keepingLockScreenVideo: URL? = nil)
+    case start(URL, resume: Bool, lockScreen: DesktopVideoLockScreen = .preference)
     case resume
-    case lock(URL)
+    case lock(URL, placement: LockScreenVideoPlacement)
     case stop(lockScreenOnly: Bool, staticImage: Bool)
     case remove(lockScreenOnly: Bool)
 
@@ -128,7 +139,7 @@ final class LifecycleViewModel: ObservableObject {
         self.callbacks = callbacks
     }
 
-    func start(selectedVideoURL: URL?, hasPendingPreview: Bool, keepingLockScreenVideo: URL? = nil) {
+    func start(selectedVideoURL: URL?, hasPendingPreview: Bool, lockScreen: DesktopVideoLockScreen = .preference) {
         guard !isPlaybackRunningForControls || hasPendingPreview else { return }
         guard let selectedVideoURL else {
             callbacks.setAlertMessage("Choose a video before starting.")
@@ -138,8 +149,8 @@ final class LifecycleViewModel: ObservableObject {
         submitLifecycle(
             .start(
                 selectedVideoURL,
-                resume: isPlaybackPaused && !hasPendingPreview && keepingLockScreenVideo == nil,
-                keepingLockScreenVideo: keepingLockScreenVideo
+                resume: isPlaybackPaused && !hasPendingPreview && lockScreen == .preference,
+                lockScreen: lockScreen
             )
         )
     }
@@ -159,7 +170,8 @@ final class LifecycleViewModel: ObservableObject {
         submitLifecycle(.resume)
     }
 
-    func applyLockScreenOnly(selectedVideoURL: URL?, replacing: Bool = false) {
+    func applyLockScreenOnly(selectedVideoURL: URL?, replacing: Bool = false,
+                             placement: LockScreenVideoPlacement = .alone) {
         guard !isLockScreenOnlyActive || replacing,
               activeLifecycleIntent?.name != "lock",
               pendingLifecycleRequest?.intent.name != "lock"
@@ -176,7 +188,7 @@ final class LifecycleViewModel: ObservableObject {
             callbacks.setAlertMessage("Native wallpaper runtime unavailable.")
             return
         }
-        submitLifecycle(.lock(selectedVideoURL))
+        submitLifecycle(.lock(selectedVideoURL, placement: placement))
     }
 
     func stop(selectedVideoURL: URL?) {
@@ -207,6 +219,12 @@ final class LifecycleViewModel: ObservableObject {
     func clearWallpaper() {
         guard controllerIsUsable else { return }
         submitLifecycle(.remove(lockScreenOnly: isLockScreenOnlyActive))
+    }
+
+    /// Placement waits for the queued operation itself. A previous video
+    /// already playing is not evidence that its replacement succeeded.
+    func waitForCompletion() async {
+        await lifecycleTask?.value
     }
 
     func cancel() {
@@ -372,7 +390,7 @@ final class LifecycleViewModel: ObservableObject {
         }
 
         switch request.intent {
-        case .start(let sourceURL, let resume, let keptLockScreenVideo):
+        case .start(let sourceURL, let resume, let lockScreen):
             if resume {
                 return try await executeResume(using: controller)
             }
@@ -382,7 +400,7 @@ final class LifecycleViewModel: ObservableObject {
             try ensureLifecycleMayCommit(request)
             let status = try await runAsync {
                 try await controller.start(
-                    videoURL: prepared.url, speed: nil, keepingLockScreenVideo: keptLockScreenVideo)
+                    videoURL: prepared.url, speed: nil, lockScreen: lockScreen)
             }
             return LifecycleResult(
                 status: status,
@@ -398,11 +416,11 @@ final class LifecycleViewModel: ObservableObject {
         case .resume:
             return try await executeResume(using: controller)
 
-        case .lock(let sourceURL):
+        case .lock(let sourceURL, let placement):
             let prepared = try await dependencies.prepareLockScreenVideo(sourceURL)
             try ensureLifecycleMayCommit(request)
             let status = try await runAsync {
-                try await controller.installLockScreenOnly(videoURL: prepared.url)
+                try await controller.installLockScreenVideo(prepared.url, placement: placement)
             }
             return LifecycleResult(
                 status: status,

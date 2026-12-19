@@ -999,10 +999,9 @@ func aDesktopVideoBesideALockScreenAnimationNeverStopsTheAnimation(replacingAVid
     #expect(controller.startCount == terminalStarts, "nor started again")
     #expect(video.clearCallCount == 0)
     #expect(video.startCallCount == videoStarts + 1)
-    // The animation keeps the Lock Screen before the video starts, and the
-    // video's shared route gives the Lock Screen back right after.
+    // The video never takes the route away from the animation.
     #expect(video.keepLockScreenWithTerminalCallCount == keeps + 1)
-    #expect(video.releaseLockScreenCallCount == releases + 1)
+    #expect(video.releaseLockScreenCallCount == releases)
     #expect(model.lockScreenOnlyKind == .terminal && terminal.status.running)
     #expect(controller.currentStatus.config.behavior.lockScreenOnly)
 }

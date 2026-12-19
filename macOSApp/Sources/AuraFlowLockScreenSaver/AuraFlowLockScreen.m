@@ -651,37 +651,19 @@ static BOOL AuraFlowJSONMetadataEqual(AuraFlowJSONMetadata a, AuraFlowJSONMetada
     // resource uses video_file. A lock-only agent has a separate source
     // contract; never let a stale Desktop config win over the wallpaper the
     // user selected for this Lock Screen generation.
-    NSString *lockOnlySourceMarkerPath =
-        [applicationSupportURL.path stringByAppendingPathComponent:
-            @"lock_screen_only_source.json"];
-    NSURL *runtimeVideoURL = nil;
-    if ([[NSFileManager defaultManager]
-            fileExistsAtPath:lockOnlySourceMarkerPath]) {
-        NSURL *lockOnlySourceURL =
-            [applicationSupportURL URLByAppendingPathComponent:
-                @"lock_screen_only_source.json"];
-        NSDictionary *lockOnlySource =
-            [self JSONDictionaryAtURL:lockOnlySourceURL];
-        runtimeVideoURL =
-            [self existingURLForConfiguredValue:lockOnlySource[@"path"]
-                                        relativeTo:applicationSupportURL];
-    }
-    // A separate Lock Screen video beside the Desktop's own one. The Desktop
-    // agent covers the Desktop; this saver is what macOS shows on the Lock
-    // Screen, so the Desktop's video_path must never win over it.
-    NSURL *separateLockScreenVideoURL = nil;
-    if (runtimeVideoURL == nil) {
-        NSDictionary *lockScreenSource = [self JSONDictionaryAtURL:
-            [applicationSupportURL URLByAppendingPathComponent:@"lock_screen_source.json"]];
-        separateLockScreenVideoURL =
-            [self existingURLForConfiguredValue:lockScreenSource[@"path"]
-                                        relativeTo:applicationSupportURL];
-        runtimeVideoURL = separateLockScreenVideoURL;
-    }
-    if (runtimeVideoURL == nil) {
-        runtimeVideoURL =
-            [self existingURLForConfiguredValue:runtimeConfig[@"video_path"]
-                                        relativeTo:applicationSupportURL];
+    NSURL *onlyMarker = [applicationSupportURL URLByAppendingPathComponent:@"lock_screen_only_source.json"];
+    NSURL *separateMarker = [applicationSupportURL URLByAppendingPathComponent:@"lock_screen_source.json"];
+    BOOL lockOnly = [[NSFileManager defaultManager] fileExistsAtPath:onlyMarker.path];
+    BOOL separate = !lockOnly && [[NSFileManager defaultManager] fileExistsAtPath:separateMarker.path];
+    id source = lockOnly || separate
+        ? [self JSONDictionaryAtURL:lockOnly ? onlyMarker : separateMarker][@"path"]
+        : runtimeConfig[@"video_path"];
+    NSURL *runtimeVideoURL = [self existingURLForConfiguredValue:source relativeTo:applicationSupportURL];
+    NSURL *separateLockScreenVideoURL = separate ? runtimeVideoURL : nil;
+    if (lockOnly || separate) {
+        // A missing file must not reveal the Desktop or a bundled preview.
+        videoURL = nil;
+        fallbackURL = nil;
     }
     if (runtimeVideoURL != nil && [runtimeConfig[@"blend_interpolation"] boolValue]) {
         NSDictionary *sources = [self JSONDictionaryAtURL:
@@ -725,6 +707,10 @@ static BOOL AuraFlowJSONMetadataEqual(AuraFlowJSONMetadata a, AuraFlowJSONMetada
             ?: [self frameAtURL:runtimeFallbackURL
                   recordedAtURL:[applicationSupportURL URLByAppendingPathComponent:@"last_frame_source.json"]
                       forSource:separateLockScreenVideoURL];
+    } else if (lockOnly && runtimeVideoURL != nil) {
+        fallbackURL = [self frameAtURL:runtimeFallbackURL
+                         recordedAtURL:[applicationSupportURL URLByAppendingPathComponent:@"last_frame_source.json"]
+                             forSource:runtimeVideoURL];
     } else if (runtimeVideoURL != nil && [[NSFileManager defaultManager] isReadableFileAtPath:runtimeFallbackURL.path]) {
         fallbackURL = runtimeFallbackURL;
     }

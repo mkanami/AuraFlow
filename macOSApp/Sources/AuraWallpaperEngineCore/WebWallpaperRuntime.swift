@@ -5,6 +5,8 @@ import Foundation
 public struct WebWallpaperConfiguration: Codable, Equatable, Sendable {
     public var project: WallpaperEngineProject
     public var values: [String: ProjectValue]
+    /// Older configurations requested a shared route.
+    public var includeLockScreen: Bool?
     public var fps: Int = 30
     public var pauseOnFullscreen: Bool = true
     public var generation: String = UUID().uuidString

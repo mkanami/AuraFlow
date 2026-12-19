@@ -13,6 +13,7 @@ private final class SecurePresentationFixture {
     var locked: Bool? = false
     var requests: [(locked: Bool, reload: Bool)] = []
     var saverStarts: [Bool?] = []
+    var saverSources: [URL?] = []
     /// What macOS reports about the system saver; nil is unknown.
     var saverRunning: Bool?
     /// Whether a start makes macOS report the saver as running.
@@ -25,6 +26,7 @@ private final class SecurePresentationFixture {
         startScreenSaver: { [weak self] in
             guard let self else { return nil }
             self.saverStarts.append(self.locked)
+            self.saverSources.append(self.store.effectiveLockScreenSourceURL(for: self.store.loadConfig()))
             let result = self.startResults.isEmpty ? 0 : self.startResults.removeFirst()
             if self.startMarksRunning, result == 0 { self.saverRunning = true }
             return result
@@ -227,10 +229,26 @@ struct NativeLockScreenSessionRegressionTests {
         #expect(fixture.saverStarts == [true] && !fixture.window.isVisible)
     }
 
-    @Test(arguments: [false, true]) @MainActor
-    func manualAndIdleLocksRecoverThroughUnknownSessionSleepWakeAndUnlock(automatic: Bool) async throws {
+    @Test(arguments: [false, true], [false, true]) @MainActor
+    func manualAndIdleLocksRecoverThroughUnknownSessionSleepWakeAndUnlock(
+        automatic: Bool, clearDesktop: Bool
+    ) async throws {
         let fixture = try SecurePresentationFixture()
         defer { fixture.cleanup() }
+        let store = fixture.store
+        let desktop = fixture.root.appendingPathComponent("desktop.mp4").standardizedFileURL
+        let lock = fixture.root.appendingPathComponent("lock.mp4").standardizedFileURL
+        try Data("desktop".utf8).write(to: desktop)
+        try Data("lock".utf8).write(to: lock)
+        var config = ControlConfig(video_path: desktop.path, playback_speed: 1, show_on_lock_screen: true)
+        try store.saveConfig(config)
+        try store.saveDesktopLockScreenSource(lock)
+        if clearDesktop {
+            try store.saveLockScreenOnlySource(lock)
+            store.clearDesktopLockScreenSource()
+            config.video_path = ""
+            try store.saveConfig(config)
+        }
         try await fixture.prepare()
         // An idle saver before its password deadline is not a secure lock.
         fixture.bridge.recoverAfterSystemChange()
@@ -256,6 +274,8 @@ struct NativeLockScreenSessionRegressionTests {
         fixture.bridge.showForLockTransition()
         #expect(fixture.saverStarts.count == previousStarts)
         #expect(fixture.saverStarts.allSatisfy { $0 == true })
+        #expect(fixture.saverSources.allSatisfy { $0 == lock })
+        #expect(store.loadConfig().video_path == config.video_path)
         #expect(!fixture.window.isVisible, "All native window ordering and system actions stay intercepted")
     }
 
