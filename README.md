@@ -43,7 +43,13 @@
   </tbody>
 </table>
 
-## Latest release — 1.3.6 UX upgrade
+## Latest release — 1.3.6 Hotfix
+
+Build **37** follows the [UX upgrade](https://github.com/mkanami/AuraFlow/releases/tag/v1.3.6).
+It fixes a 30-second startup failure after updating with Launch at Login enabled.
+Choose **Desktop** or **Lock Screen** to change one wallpaper, or click **×**
+beside its name to remove it. The other screen keeps its selection, even when
+you click during startup.
 
 - The main window shows what plays on the **Desktop** and on the **Lock Screen**.
   **Set on Both**, **Set on Desktop** and **Set on Lock Screen** place the
@@ -62,9 +68,8 @@
   on Intel Macs whose graphics have their own memory.
 - After AuraFlow is opened once, macOS no longer asks about its wallpaper
   helpers at every launch.
-- The refreshed downloads remain version **1.3.6**, build **19**.
 
-See the [release notes](https://github.com/mkanami/AuraFlow/releases/tag/v1.3.6)
+See the [release notes](https://github.com/mkanami/AuraFlow/releases/tag/v1.3.6-hotfix)
 and [changelog](CHANGELOG.md) for details. The app is universal: Apple Silicon
 and Intel.
 
