@@ -22,13 +22,19 @@
 </p>
 
 <p align="center">
-  <img src="docs/media/macos/auraflow-four-wallpapers-native-glass.png" width="900" alt="AuraFlow preview with anime, CMatrix, golden bonsai, and alpine wallpapers beneath one native interface" />
+  <strong>Try the new <a href="#interactive-wallpaper-effects">interactive effects</a></strong><br />
+  Click <strong>Settings</strong> in the lower right → <strong>Effects</strong> → expand <strong>Wallpaper Effects</strong> → turn on <strong>Enable wallpaper effects</strong>.
+</p>
+
+<p align="center">
+  <img src="docs/media/macos/auraflow-frost-garland.png" width="900" alt="AuraFlow preview of a snowy evening with frost around the edges, red and white garland lights, and the Settings button at the lower right" />
 </p>
 
 ## Highlights
 
 <table>
   <tbody>
+    <tr><td><strong><a href="#interactive-wallpaper-effects">Interactive effects</a></strong></td><td>Choose <strong>Frost</strong>, <strong>Water</strong> or <strong>Bubbles</strong>. Add <strong>Garland</strong> to any of them. Turn on <strong>React to cursor</strong> and move the pointer over the preview.</td></tr>
     <tr><td><strong>Desktop playback</strong></td><td>Loop animated wallpapers behind desktop icons across connected displays.</td></tr>
     <tr><td><strong>Lock Screen</strong></td><td>Play a wallpaper on the Lock Screen too, or a different one than on the Desktop.</td></tr>
     <tr><td><strong>Wallpaper Catalog</strong></td><td>Browse, preview, download with progress and cancellation, and reopen wallpapers without leaving the app.</td></tr>
@@ -36,12 +42,75 @@
     <tr><td><strong>Terminal wallpapers</strong></td><td>Run CLI animations, static compositions, and terminal dashboards as wallpapers.</td></tr>
     <tr><td><strong>Playback controls</strong></td><td>Change speed and volume, mute, pause, resume, and automatically pause for fullscreen apps.</td></tr>
     <tr><td><strong>Scaling</strong></td><td>Use one Fill / Fit / Stretch control for the installed media or terminal wallpaper.</td></tr>
-    <tr><td><strong>Wallpaper effects</strong></td><td>Frost, Embers and Moss borders, a blinking garland, water and soap bubbles, plus parallax, glow, bloom, blur and rain, all with live controls.</td></tr>
     <tr><td><strong>Launch at login</strong></td><td>Restore your selected wallpaper automatically when you sign in.</td></tr>
     <tr><td><strong>Video conversion</strong></td><td>Built-in ffmpeg converts AV1, VP9, HEVC and other videos and blends them to 60 fps with the Mac's hardware encoder. Nothing to install.</td></tr>
     <tr><td><strong>Safe removal</strong></td><td>Stop AuraFlow and restore your exact macOS wallpaper with one action.</td></tr>
   </tbody>
 </table>
+
+## Interactive wallpaper effects
+
+**To recreate the screenshot**, click **Frost**, then **Garland**. Under
+**Placement**, select all four edges. Set **Color** to **Candy cane** for
+red and white bulbs. Try **Twinkle** to make each bulb shimmer at its own pace.
+
+Click an active tile again to turn it off. **Frost**, **Water** and **Bubbles**
+replace one another. **Garland** can stay on as you switch between them, or
+shine on its own. AuraFlow remembers your slider settings.
+
+### Frost
+
+Ice crystals grow inward from the edges. Sweep the pointer through the frost
+to melt a clear path and reveal the wallpaper underneath. Move away and watch
+the crystals fill the trail back in.
+
+**Freeze reach** takes the ice from a thin rim at 0% to full coverage at 100%.
+**Melt radius** sets the width of your trail. Lower **Refreeze speed** to keep
+a drawing visible longer, or raise it so the ice closes in behind the pointer.
+
+### Water
+
+Water rises from the bottom to **Max water level**. Set it halfway up the screen
+and dip the pointer below the surface. A slow dip sends out gentle ripples.
+Plunge straight down for a bigger splash and wider rings.
+
+A small air pocket follows the pointer underwater. Adjust **Cursor radius** to
+resize it or set it to 0% to turn it off. **Wave strength** controls how much
+the surface moves.
+
+### Bubbles
+
+Iridescent soap bubbles drift upward. Move the pointer slowly through a cluster
+to push the bubbles apart, or flick through one to pop it. Try fewer, larger
+bubbles with a low **Rise speed** for a calmer background.
+
+### Garland
+
+Brush past the bulbs to set them swinging. With **Frost** on, their glow spreads
+through the ice. Hang the lights along a single edge or frame the whole screen.
+
+Choose **Steady** for constant light, **Twinkle** for individual glints,
+**Chase** for light that travels along the wire, **Blink** for alternating
+bulbs or **Fade** to brighten and dim the whole string together.
+
+### More Effects
+
+Expand **More Effects** below **React to cursor** after choosing a main effect.
+
+- **Falling Rain** adds streaks at different depths. Adjust their color, speed,
+  density and wind direction.
+- **Rain on Glass** adds beads that bend the image beneath them. Turn on
+  **Sliding drops** to watch larger drops gather smaller ones and leave trails.
+  Combine it with **Falling Rain** to see rain through a wet window.
+- **Parallax** shifts the wallpaper as you move the pointer. Adjust **Depth**
+  for a stronger shift or **Smoothing** for a gentler response.
+- **Soft glow**, **Lens flare** and **Light reflections** add light to the scene.
+  **Bloom** spreads light around bright areas, **Blur** softens the wallpaper,
+  and **Sparkles** scatters points of light across the scene.
+
+The preview, Desktop and Lock Screen share the same settings. Try cursor
+interactions in the preview or on the Desktop. If nothing moves, check that
+playback is running and macOS **Reduce Motion** is off.
 
 ## Latest release — 1.3.6 Hotfix
 
@@ -88,8 +157,8 @@ programs can run offline.
 
 ## Getting Started
 
-1. Select **Change Wallpaper** to open a local file, or choose a wallpaper in
-   **Wallpaper Catalog**. For CLI animations and dashboards, open **Terminal Wallpaper**.
+1. Select **Open File…** to open a local file, or choose a wallpaper in
+   **Wallpaper Catalog**. For CLI animations and dashboards, open **Terminal Animations**.
 2. Check the wallpaper in the main preview.
 3. Select **Set on Both**, **Set on Desktop** or **Set on Lock Screen**. The
    other place keeps what it shows, so the Desktop and the Lock Screen can play
@@ -107,14 +176,15 @@ programs can run offline.
 | **Set on Lock Screen** | Play the preview on the Lock Screen; the Desktop keeps its wallpaper. |
 | **Pause / Resume** | Pause or resume the wallpaper in both places. |
 | **More** | **Performance** (playback state and resource usage) and **Remove Wallpaper…**, which asks first. |
-| **Change Wallpaper** | Select media stored on this Mac or import a Wallpaper Engine project. |
-| **Terminal Wallpaper** | Find, install, and preview terminal programs or enter a custom command. |
+| **Open File…** | Select media stored on this Mac or import a Wallpaper Engine project. |
+| **Terminal Animations** | Find, install, and preview terminal programs or enter a custom command. |
 | **Wallpaper Catalog** | Browse online wallpapers. |
-| **Downloaded Wallpapers** | Reopen previously downloaded wallpapers. |
+| **Downloaded** | Reopen previously downloaded wallpapers. |
 
 The menu bar menu offers the same places, Pause, Settings and Remove. Still
 images do not show Pause. Wallpaper Engine projects play on the Desktop and show
-their still frame on the Lock Screen, so they go on both places or on the Desktop.
+a still frame on the Lock Screen. The frame can stay there after you remove
+the project from the Desktop.
 
 **Settings** has four tabs:
 
@@ -122,7 +192,7 @@ their still frame on the Lock Screen, so they go on both places or on the Deskto
 | --- | --- |
 | **General** | Launch at login, Pause for full-screen apps, Play on Lock Screen. |
 | **Playback** | Blend Interpolation (60 fps) and Scale Algorithm. |
-| **Effects** | Wallpaper effects. |
+| **Effects** | [Interactive wallpaper effects](#interactive-wallpaper-effects) and cursor controls. |
 | **Videos & Storage** | Video Optimization for imported videos and Clear Cache & Downloads. |
 
 Scale immediately updates the installed media or terminal wallpaper, even when a
@@ -130,96 +200,27 @@ different source is selected in the preview. Without an installed wallpaper, it
 updates the selected preview. The default is **Fill**; Lock Screen playback is
 enabled by default. Scale is unavailable for web projects.
 
-Open the **Effects** tab in Settings to enable effects for the
-Desktop, Lock Screen and main preview. Effects work with images, videos, terminal wallpapers,
-and web projects. Choose **Frost**, **Garland**, **Water** or **Bubbles**. Each tile turns its
-effect on or off and keeps its settings. Frost has Embers and Moss variants. Garland can be on together with Frost, Water or
-Bubbles; those three replace each other. Everything else is under
-**More Effects**, where each effect is adjusted separately. Controls include depth, smoothing, light color, glow size,
-blur, bloom, particle density, rain color, speed, and wind. **Falling Rain** is blue by
-default, with red, cyan, purple, green, gold, pink, and white alternatives. Its
-color is independent of the lighting palette. Rain has three depth layers
-(70% distant, 25% middle, 5% foreground), varied fading streaks, and soft motion
-blur on the rare foreground drops. Streaks have a tapered exposure profile,
-soft edges and a subtly desaturated lit core, without round particle heads.
-Slow gusts determine its direction; the cursor adds only a small depth offset.
-The chosen rain color stays primary, with restrained brightness and accent
-colors sampled from the wallpaper. Small samples update at most every two
-seconds while rain is visible; sprites and blur are cached. **React to cursor** follows
-the pointer for lighting and parallax; turn it off for ambient motion. Flat media uses
-simulated depth: the wallpaper, light, and foreground particles move at different
-rates, without separating objects in the source image.
+Effects work with photos, videos, Terminal wallpapers and web projects.
+Effects are off by default. AuraFlow saves your choices across restarts without
+changing your media files, login preference or original macOS wallpaper.
 
-**Garland** hangs a string of lights along the top, bottom, left or right edge,
-in any combination. **Color** is multicolor, warm white, icy blue, candy cane or
-a custom color. **Mode** is Steady, Twinkle, Chase, Blink or Fade, with separate
-brightness, speed and bulb size. The fastest mode stays at 1.5 cycles per second,
-under the three-flash limit for photosensitive viewers. On the Desktop the string
-stays clear of the menu bar, notch and Dock. Bulbs swing when the cursor brushes
-past them. With Frost on, the lights glow wider through the ice. Blinking changes
-only layer opacity; bulb artwork is drawn once per color.
+<details>
+<summary>How effects render and when they pause</summary>
 
-**Bubbles** are iridescent soap bubbles that rise through the screen. A slow
-cursor nudges them aside; a quick flick pops them. At most 30 are on screen.
+Frost updates the areas where ice melts or grows back. Prepared Lock Screen
+movies show the frozen border without cursor interaction. On the Desktop,
+Garland leaves room for the menu bar, notch and Dock.
 
-**Frost** combines cloudy
-ice with fine feathered crystals. **Freeze reach** runs from a very thin rim at
-0% to ice across the full screen at 100%, including the center. The actual
-cursor melts a local patch, fast sweeps leave a connected trail, and the rim
-freezes over after the pointer leaves.
-Intensity, reach, **Melt radius** and **Refreeze speed** are independent controls.
-Melt radius ranges from a small spot to a broad circle around the cursor,
-including when the whole screen is frozen.
-Turn off **React to cursor** to keep an undisturbed rim. Material textures are
-cached independently of coverage. Coverage and cursor motion update only a
-small alpha mask; untouched cells do no simulation work. Artwork generation
-runs off the UI thread, with one active job and only the latest resize retained.
-Live Desktop and preview
-surfaces support melting; prepared native Lock Screen movies contain the rim
-without cursor input.
+Falling Rain draws three layers of streaks. Rain on Glass uses Metal to
+refract the wallpaper and rain together. Web projects supply snapshots of
+their own view up to eight times per second. AuraFlow never captures the
+screen for this effect.
 
-**Rain on Glass** is a separate mode and can run together with Falling Rain.
-Small beads have individual, fixed asymmetrical contours, proportions and
-orientations. **Sliding drops** independently enables large drops that release
-from the glass, accelerate and bend along the pane. Their bodies gradually
-stretch, lean and settle. A damped contact-line model deforms the rear neck,
-leading bulge and shoulders as each drop crosses uneven glass adhesion, so its
-contour visibly changes even during slow, steady sliding. The rear contact patch
-stretches into a narrow tail, while the leading body widens and rounds back out.
-Acceleration, braking, turns and absorbed
-water drive the deformation; pinned drops relax instead of looping a wobble.
-Collected beads attach through a water neck, stretch
-toward the live receiver and transfer their volume progressively. Both menisci
-deform into the contact; the curved neck widens gradually while the rear lobe
-stays pinned, then drains. Joined water shares a softened optical surface and
-the receiving bulge relaxes after absorption. Depositing
-water in the trail reduces a flowing drop's size; off-center collection can
-bend its course. Colliding drops converge smoothly as they merge, leaving
-connected fading water trails. Turn it off to
-keep the glass beads still while Falling Rain continues. Intensity, sliding
-speed, wind, blur and refraction have independent controls. Clear water takes its color from
-the wallpaper itself. A Metal water normal map refracts the actual wallpaper
-frame, including live video and terminal surfaces. Falling Rain is composed
-behind the glass and sampled through the same refraction, including inside
-drops and trails; dry areas retain the original rain. Photos are cached; video and
-terminal frames stay on the GPU. Web projects use bounded snapshots of their
-own view (at most 8 per second). Glass rendering is capped at 30 fps and a
-1920-pixel longest edge, with one GPU frame in flight. Unavailable media or
-Metal leaves the original wallpaper visible. No screen capture is used.
+Live effects pause with playback, display sleep and Reduce Motion. The
+Desktop renderer also pauses while hidden or locked. Low Power Mode limits
+cursor effects to 30 fps. Rain on Glass runs at up to 30 fps.
 
-Effects are off by default and preferences survive restarting AuraFlow. Live
-renderers pause when playback is paused, the display sleeps, or Reduce Motion is enabled.
-The Desktop renderer also pauses while hidden or locked. Prewarmed, hidden
-saver hosts do not run effects. Low Power Mode keeps cursor effects at 30 fps instead of 60 fps.
-The live saver uses a visible-only dispatch clock, independent of the protected
-host's throttled timers and screen-bound display links. Glass keeps a stable
-30 fps cadence despite timer jitter. Drawable acquisition runs off the main
-thread, with one bounded request, so a busy protected compositor cannot freeze
-cursor motion. When Metal
-composes falling rain with glass, unused particle layers and sprite textures
-are skipped; sprite fallback preserves the same particle positions and optics.
-Effects do not change media files,
-Launch at Login, or the saved macOS wallpaper.
+</details>
 
 When launch at login is disabled or playback fails to start, AuraFlow restores
 the user's macOS wallpaper for the Desktop and Lock Screen. A separate recovery
