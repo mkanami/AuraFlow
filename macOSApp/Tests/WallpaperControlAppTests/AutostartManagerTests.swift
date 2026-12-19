@@ -125,7 +125,8 @@ private enum AutostartTestFailure: Error {
     calls.removeAll()
     try store.enableLaunchAgent(helperPath: helper, restartLoadedService: true)
     #expect(calls == [["print", "gui/\(getuid())/com.andrijvergeles.auraflow"],
-        ["kickstart", "-k", "gui/\(getuid())/com.andrijvergeles.auraflow"]])
+        ["bootout", "gui/\(getuid())/com.andrijvergeles.auraflow"],
+        ["bootstrap", "gui/\(getuid())", store.launchAgentURL.path]])
 }
 
 private func makeConfigDirectoryUnavailable(_ appSupportURL: URL) {
@@ -245,4 +246,24 @@ private func makeConfigDirectoryUnavailable(_ appSupportURL: URL) {
     } catch {
         throw AutostartTestFailure.unexpectedError(error)
     }
+}
+
+@Test(arguments: [true, false])
+func staleLoginJobArgumentsAreReloadedEvenIfThePlistAlreadyMatches(lockOnly: Bool) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("StaleLoginMode-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    var actions: [String] = []
+    let oldMode = lockOnly ? "" : "--lock-screen-only"
+    let store = WallpaperRuntimeStore(appSupportURL: root, launchAgentURL: root.appendingPathComponent("agent.plist"),
+        launchctlRunner: { arguments in
+            actions.append(arguments[0])
+            return LaunchctlResult(succeeded: true, output: "state = waiting\narguments = {\n\t--config\n\t\(oldMode)\n}")
+        })
+    try store.ensureDirectories()
+    store.markLockScreenOnlyAgent(lockOnly)
+    let helper = root.appendingPathComponent("helper").path
+    try store.registerLaunchAtLogin(helperPath: helper)
+    #expect(actions.isEmpty)
+    try store.enableLaunchAgent(helperPath: helper)
+    #expect(actions == ["print", "bootout", "bootstrap"])
 }

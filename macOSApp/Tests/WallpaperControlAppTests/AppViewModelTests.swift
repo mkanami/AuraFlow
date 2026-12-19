@@ -3491,3 +3491,59 @@ private final class MenuIdleTerminal: TerminalWallpaperControlling, @unchecked S
     #expect(reopened.wallpaperDisplayTitle(for: prepared) == "Samurai Spirit")
     #expect(reopened.preparedVideoSources.source(for: source) == source, "A source is its own source")
 }
+
+@MainActor
+@Test func desktopClickDuringStartupKeepsThePreviousLockScreen() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("early-desktop-\(UUID())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let desktop = root.appendingPathComponent("desktop.png")
+    let lock = root.appendingPathComponent("lock.png")
+    try Data().write(to: desktop)
+    try Data().write(to: lock)
+    let controller = MockNativeWallpaperController()
+    controller.statusLockScreenOnly = true
+    controller.statusShowOnLockScreen = true
+    controller.statusLockScreenSource = lock
+    let model = AppViewModel(controllerFactory: { controller },
+        catalogProvider: MockCatalogProvider(wallpapers: []), appSupportDirectoryURL: root)
+    model.previewVideo(desktop)
+    #expect(model.isControllerBootstrapInProgress)
+    model.place(.desktop)
+    await model.replacementTask?.value
+    #expect(model.alertMessage == nil)
+    #expect(controller.startKeptLockScreenVideos == [lock])
+    #expect(model.currentArrangement == .init(desktop: .video(desktop), lockScreen: .video(lock)))
+}
+
+@MainActor
+@Test func failedStartupShowsOneCauseAndCanRetryWithoutReopening() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("failed-start-\(UUID())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let desktop = root.appendingPathComponent("desktop.png")
+    let ready = root.appendingPathComponent("available")
+    try Data().write(to: desktop)
+    let controller = MockNativeWallpaperController()
+    let message = "The wallpaper helper quit while starting. Reopen AuraFlow and try again."
+    let model = AppViewModel(controllerFactory: {
+        guard FileManager.default.fileExists(atPath: ready.path) else {
+            throw NativeWallpaperControllerError.unavailable(message)
+        }
+        return controller
+    }, catalogProvider: MockCatalogProvider(wallpapers: []), appSupportDirectoryURL: root)
+    model.previewVideo(desktop)
+    model.place(.desktop)
+    await model.replacementTask?.value
+    #expect(model.controllerBootstrapFailure == message)
+    #expect(model.alertMessage == nil)
+    #expect(!model.isReplacingWallpaper)
+    try Data().write(to: ready)
+    model.retryControllerStartup()
+    model.place(.desktop)
+    await model.replacementTask?.value
+    #expect(model.controllerBootstrapFailure == nil)
+    #expect(model.alertMessage == nil)
+    #expect(controller.startCallCount == 1)
+    #expect(model.currentArrangement == .init(desktop: .video(desktop), lockScreen: nil))
+}

@@ -51,7 +51,7 @@ public final class AutostartManager {
         self.registrationUpdater = registrationUpdater
     }
 
-    public func migrateExistingLaunchAgentIfNeeded() throws {
+    public func migrateExistingLaunchAgentIfNeeded(helperChanged: Bool = false) throws {
         var config = store.loadConfig()
         let runtime = WallpaperLoginSelection.runtime(in: store)
         guard WallpaperLoginSelection.enabled(in: store),
@@ -79,7 +79,8 @@ public final class AutostartManager {
                 try store.startTerminalLoginJob()
             }
         } else {
-            try store.enableLaunchAgent(helperPath: helperURL.path, nativeBridgePath: nativeBridgeURL?.path)
+            try store.enableLaunchAgent(helperPath: helperURL.path, nativeBridgePath: nativeBridgeURL?.path,
+                restartLoadedService: helperChanged)
             try WallpaperLoginSelection.removeRegistration(at: WallpaperLoginSelection.terminalLaunchAgentURL(in: store))
         }
     }

@@ -153,6 +153,10 @@ extension AppViewModel {
     /// What the arrangement becomes when the preview goes to `place`.
     func arrangement(placingPreviewOn place: WallpaperPlace) -> WallpaperArrangement? {
         guard let preview = previewWallpaper else { return nil }
+        return arrangement(placing: preview, on: place)
+    }
+
+    private func arrangement(placing preview: PlacedWallpaper, on place: WallpaperPlace) -> WallpaperArrangement {
         let current = currentArrangement
         var target: WallpaperArrangement
         switch place {
@@ -312,26 +316,21 @@ extension AppViewModel {
     }
 
     func place(_ place: WallpaperPlace) {
-        guard placementState(place).enabled, let target = arrangement(placingPreviewOn: place) else { return }
-        arrange(target)
+        guard placementState(place).enabled, let preview = previewWallpaper else { return }
+        arrange { $0.arrangement(placing: preview, on: place) }
     }
 
     func clear(_ slot: WallpaperSlot) {
         guard canClear(slot) else { return }
-        arrange(arrangement(clearing: slot))
+        arrange { $0.arrangement(clearing: slot) }
     }
 
     // MARK: Making an arrangement
 
     /// Serialize a single two-slot transition. Only an explicit change to
     /// both places may remove both runtimes before starting a replacement.
-    func arrange(_ target: WallpaperArrangement) {
+    private func arrange(_ resolve: @escaping @MainActor (AppViewModel) -> WallpaperArrangement) {
         guard canChangeArrangement else { return }
-        let current = currentArrangement
-        guard target != current else { return }
-        placementLogger.notice(
-            "Arrange desktop=\(current.desktop?.kind.rawValue ?? "none", privacy: .public) lock=\(current.lockScreen?.kind.rawValue ?? "none", privacy: .public) -> desktop=\(target.desktop?.kind.rawValue ?? "none", privacy: .public) lock=\(target.lockScreen?.kind.rawValue ?? "none", privacy: .public)"
-        )
         alertMessage = nil
         isReplacingWallpaper = true
         arrangementInProgress = true
@@ -343,6 +342,18 @@ extension AppViewModel {
                 self.arrangementInProgress = false
             }
             do {
+                if self.isControllerBootstrapInProgress { _ = await self.awaitController() }
+                try Task.checkCancellation()
+                guard self.controllerBootstrapFailure == nil else { return }
+                let current = self.currentArrangement
+                let target = resolve(self)
+                guard target != current else { return }
+                if let reason = self.unsupportedReason(for: target) {
+                    throw PlacementError.unsupported(reason)
+                }
+                placementLogger.notice(
+                    "Arrange desktop=\(current.desktop?.kind.rawValue ?? "none", privacy: .public) lock=\(current.lockScreen?.kind.rawValue ?? "none", privacy: .public) -> desktop=\(target.desktop?.kind.rawValue ?? "none", privacy: .public) lock=\(target.lockScreen?.kind.rawValue ?? "none", privacy: .public)"
+                )
                 try await self.perform(from: current, to: target)
                 let actual = self.currentArrangement
                 guard self.matches(actual.desktop, target.desktop), self.matches(actual.lockScreen, target.lockScreen) else {

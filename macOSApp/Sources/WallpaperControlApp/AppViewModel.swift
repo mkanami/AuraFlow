@@ -508,6 +508,7 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
     init(
         store: WallpaperRuntimeStore = WallpaperRuntimeStore(),
         helperURL: URL? = nil,
+        helperChanged: Bool = false,
         lockScreenSaverInstaller: LockScreenPlatformOperating? = nil,
         nativeBridgeURL: URL? = nil,
         nativeBridgeCapabilitiesOverride: NativeLockScreenBridgeCapabilities? = nil,
@@ -545,13 +546,13 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
                   !snapshot.isEmpty else { return nil }
             return { try snapshot.restoreReplacedDesktops() }
         }
-        let previousHelperPID = helperURL == nil
+        let previousHelperPID = helperURL == nil || helperChanged
             ? (store.launchAgentStatus().pid ?? store.loadPID()) : nil
         let helperResolution: RuntimeHelperResolution
         if let helperURL {
             helperResolution = RuntimeHelperResolution(
                 url: helperURL,
-                didUpdateInstalledCopy: false
+                didUpdateInstalledCopy: helperChanged
             )
         } else {
             helperResolution = try Self.resolveHelperURL()
@@ -620,7 +621,14 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
         )
         (self.lockScreenPlatform as? LockScreenSaverInstalling)?
             .refreshInstalledCompatibilityComponentIfNeeded()
-        migrateExistingLaunchAgentIfNeeded()
+        // Replace a running helper before migration can wake its stale job.
+        // A waiting job also needs fresh launch constraints after an update.
+        let replacingRunningHelper = helperResolution.didUpdateInstalledCopy
+            && previousHelperPID != nil && previousHelperPID == store.loadPID()
+            && daemonProcessManager.isRunning
+        if !replacingRunningHelper {
+            migrateExistingLaunchAgentIfNeeded(helperChanged: helperResolution.didUpdateInstalledCopy)
+        }
         let loginJobPID = store.launchAgentStatus().pid
         let terminatedOrphanedPIDs = daemonProcessManager
             .terminateOrphanedProcesses(timeout: 1.0, protectedPIDs: Set([loginJobPID].compactMap { $0 }))
@@ -629,12 +637,8 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
                 "Terminated orphaned AuraFlow wallpaper agents: \(terminatedOrphanedPIDs.map(String.init).joined(separator: ", "), privacy: .public)"
             )
         }
-        if helperResolution.didUpdateInstalledCopy,
-           let previousHelperPID, previousHelperPID == store.loadPID() {
-            // A job just started by migration already uses the new binary.
-            // Restart only the helper that existed before the copy changed.
-            try restartRunningAgentAfterHelperUpdate()
-        }
+        // Refresh the recovery job while the existing helper still owns
+        // playback. It must not race the handoff or retain the old binary.
         if helperURL == nil,
            store.appSupportURL.standardizedFileURL == WallpaperRuntimeStore.defaultAppSupportURL().standardizedFileURL {
             do {
@@ -645,6 +649,9 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
             } catch {
                 lockScreenLifecycleLogger.error("Could not register wallpaper session recovery: \(error.localizedDescription, privacy: .public)")
             }
+        }
+        if replacingRunningHelper {
+            try restartRunningAgentAfterHelperUpdate()
         }
         recoverInterruptedWallpaperRemovalIfNeeded()
     }
@@ -740,9 +747,9 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
             : nil
     }
 
-    private func migrateExistingLaunchAgentIfNeeded() {
+    private func migrateExistingLaunchAgentIfNeeded(helperChanged: Bool) {
         do {
-            try autostartManager.migrateExistingLaunchAgentIfNeeded()
+            try autostartManager.migrateExistingLaunchAgentIfNeeded(helperChanged: helperChanged)
         } catch {
             lockScreenLifecycleLogger.error(
                 "Could not migrate the existing LaunchAgent: \(error.localizedDescription, privacy: .public)"
@@ -939,17 +946,42 @@ final class NativeWallpaperController: WallpaperControlling, @unchecked Sendable
     private func waitForLaunchedAgent(since launchedAt: Date) throws {
         guard agentLaunchTimeout > 0 else { return }
         let deadline = Date().addingTimeInterval(agentLaunchTimeout)
+        var nextCheck = Date().addingTimeInterval(0.5)
+        var retried = false
         while !daemonProcessManager.isRunning {
             if let health = store.loadHealth(),
                (health.updated_at ?? 0) >= launchedAt.timeIntervalSince1970 - 0.5,
-               let reason = health.reason {
-                throw NativeWallpaperControllerError.unavailable(
-                    "The wallpaper agent exited while starting (\(reason)). Try again; if it keeps failing, reinstall AuraFlow."
-                )
+               let reason = health.reason, !daemonProcessManager.isRunning {
+                lockScreenLifecycleLogger.error("Wallpaper agent exited on launch: \(reason, privacy: .public)")
+                let cause: String
+                switch reason {
+                case "runtime-identity-persistence-failed":
+                    cause = "AuraFlow could not save its startup information. Check available disk space and try again."
+                case "missing-video":
+                    cause = "The wallpaper file is missing. Choose it again or download another copy."
+                default:
+                    cause = "The wallpaper helper quit while starting. Reopen AuraFlow and try again."
+                }
+                throw NativeWallpaperControllerError.unavailable(cause)
+            }
+            // A rejected job can disappear before it writes either PID or
+            // health. Retry registration once, without interrupting a slow
+            // first launch that is still registered with macOS.
+            if Date() >= nextCheck {
+                nextCheck = Date().addingTimeInterval(0.5)
+                let job = store.launchAgentStatus()
+                if !job.serviceLoaded, job.plistExists, !daemonProcessManager.isRunning {
+                    guard !retried else {
+                        throw NativeWallpaperControllerError.unavailable(
+                            "macOS stopped the wallpaper helper twice during startup. Reinstall AuraFlow and try again.")
+                    }
+                    retried = true
+                    try store.enableLaunchAgent(helperPath: helperURL.path, nativeBridgePath: nativeBridgeURL?.path)
+                }
             }
             guard Date() < deadline else {
                 throw NativeWallpaperControllerError.unavailable(
-                    "The wallpaper agent did not start within \(Int(agentLaunchTimeout)) seconds. Try again; if it keeps failing, restart the Mac."
+                    "The wallpaper helper did not start within \(Int(agentLaunchTimeout)) seconds. Reopen AuraFlow and try again."
                 )
             }
             Thread.sleep(forTimeInterval: 0.02)
@@ -3018,6 +3050,7 @@ final class AppViewModel: ObservableObject {
     private var localWallpaperImportGeneration = 0
     private var lastCatalogRefreshAt: Date?
     private var successBannerTask: Task<Void, Never>?
+    private let controllerFactory: @Sendable () throws -> WallpaperControlling
     private var controllerBootstrapTask: Task<Void, Never>?
     private var cacheClearTask: Task<Void, Never>?
     /// The runtime prepares in the background at launch. Controls stay
@@ -3988,6 +4021,7 @@ final class AppViewModel: ObservableObject {
 
     init(
         controller: WallpaperControlling? = nil,
+        controllerFactory: @escaping @Sendable () throws -> WallpaperControlling = { try NativeWallpaperController() },
         optimizationStore: VideoOptimizationStore = VideoOptimizationStore(),
         catalogProvider: WallpaperCatalogProviding = ManagedWallpaperCatalogProvider(),
         appSupportDirectoryURL: URL? = nil,
@@ -3997,6 +4031,7 @@ final class AppViewModel: ObservableObject {
         catalogDownloadService: CatalogDownloadService? = nil,
         previewAudioPlayback: WallpaperPreviewAudioPlayback? = nil
     ) {
+        self.controllerFactory = controllerFactory
         let resolvedAppSupportURL = appSupportDirectoryURL
             ?? Self.defaultAppSupportDirectoryForCurrentProcess()
         let terminalMonitoring = TerminalWallpaperMonitoring(store: TerminalWallpaperRuntimeStore(
@@ -4304,12 +4339,7 @@ final class AppViewModel: ObservableObject {
     }
 
     func loadStatus() async {
-        guard let controller else {
-            if !isControllerBootstrapInProgress {
-                alertMessage = "Native wallpaper runtime unavailable."
-            }
-            return
-        }
+        guard let controller else { return }
         lockScreenCapabilities = controller.lockScreenCapabilities
         guard !isBusy, !isLifecycleBusy, !isReconcilingLockScreenAtLaunch else { return }
         isBusy = true
@@ -4734,13 +4764,22 @@ final class AppViewModel: ObservableObject {
         )
     }
 
+    func retryControllerStartup() {
+        guard controllerBootstrapFailure != nil else { return }
+        alertMessage = nil
+        bootstrapControllerIfNeeded()
+    }
+
     private func bootstrapControllerIfNeeded() {
         guard controller == nil else { return }
         guard controllerBootstrapTask == nil else { return }
 
-        controllerBootstrapTask = Task.detached(priority: .userInitiated) { [weak self] in
+        controllerBootstrapFailure = nil
+        isControllerBootstrapInProgress = true
+        controllerBootstrapTask = Task.detached(priority: .userInitiated) { [weak self, controllerFactory] in
             do {
-                let controller = try NativeWallpaperController()
+                let controller = try controllerFactory()
+                let initialStatus = try controller.status()
                 await MainActor.run { [weak self] in
                     guard let self else { return }
                     self.controller = controller
@@ -4753,6 +4792,9 @@ final class AppViewModel: ObservableObject {
                         )
                         self.lockScreenCapabilities = controller.lockScreenCapabilities
                     }
+                    // Even an immediate click needs the previous session's
+                    // two sources before it can change just one of them.
+                    self.apply(status: initialStatus, refreshPreview: false, reportAutostartWarning: false)
                     self.isControllerBootstrapInProgress = false
                     self.controllerBootstrapTask = nil
                     self.scheduleLockScreenMediaPreparationForCurrentPreview()
@@ -4766,7 +4808,7 @@ final class AppViewModel: ObservableObject {
                             // skipped for the whole session.
                             for _ in 0..<2_400 {
                                 guard let self, !self.isShuttingDown else { return }
-                                if !self.isBusy, !self.isLifecycleBusy,
+                                if !self.isBusy, !self.isLifecycleBusy, !self.arrangementInProgress,
                                    !self.lifecycleViewModel.hasActiveOrPendingLifecycleOperation { break }
                                 try? await Task.sleep(nanoseconds: 50_000_000)
                             }
@@ -4785,10 +4827,8 @@ final class AppViewModel: ObservableObject {
                     self.pendingLockScreenProviderFallbackReason = nil
                     self.lockScreenProviderFallbackRetryTask?.cancel()
                     self.lockScreenProviderFallbackRetryTask = nil
-                    self.controllerBootstrapFailure =
-                        "AuraFlow could not start its wallpaper helper. "
-                        + UserFacingErrorMessage.describe(error)
-                        + " Quit and reopen AuraFlow; if this repeats, reinstall it from the latest download."
+                    lockScreenLifecycleLogger.error("Wallpaper startup failed: \(error.localizedDescription, privacy: .public)")
+                    self.controllerBootstrapFailure = UserFacingErrorMessage.describe(error)
                 }
             }
         }

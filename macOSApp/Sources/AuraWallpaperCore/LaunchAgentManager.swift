@@ -117,18 +117,26 @@ public final class LaunchAgentManager {
         let currentPlistMatches = launchAgentPlistMatches(
             expectedProgramArguments: expectedArguments
         )
-        let currentLaunchAgent = launchAgentStatus()
+        let loaded = launchctlRunner(["print", serviceName])
+        let currentLaunchAgent = Self.status(from: loaded, plistExists: previousPlistExists)
         let previousServiceLoaded = currentLaunchAgent.serviceLoaded
+        // The on-disk plist describes the next login. A loaded job can
+        // still have the previous session's arguments or executable identity.
+        let lines = loaded.output.split(whereSeparator: \.isNewline).map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }
+        let modeChanged = lines.contains("arguments = {")
+            && lines.contains("--lock-screen-only") != expectedArguments.contains("--lock-screen-only")
+        // kickstart reuses launchd's launch constraint, even with -k.
+        // Re-register after replacing the executable at the same path.
+        let reload = restartLoadedService || modeChanged || loaded.output.contains("spawn failed")
 
         // An unchanged plist and a loaded service need no migration. This is
         // the common path during every normal GUI launch and avoids restarting
         // playback merely because the controller was reconstructed.
-        if currentPlistMatches, currentLaunchAgent.serviceLoaded {
-            if restartLoadedService || (!currentLaunchAgent.serviceRunning && !store.daemonProcessStatus.isOwned) {
-                // Wake a waiting login job without migrating its plist.
-                // An explicit helper update also replaces the previous job,
-                // even while launchd is still reaping that process.
-                let start = launchctlRunner(["kickstart"] + (restartLoadedService ? ["-k"] : []) + [serviceName])
+        if currentPlistMatches, currentLaunchAgent.serviceLoaded, !reload {
+            if !currentLaunchAgent.serviceRunning && !store.daemonProcessStatus.isOwned {
+                let start = launchctlRunner(["kickstart", serviceName])
                 guard start.succeeded else {
                     throw WallpaperRuntimeError.unavailable(
                         "Could not start the AuraFlow LaunchAgent: \(start.output)"

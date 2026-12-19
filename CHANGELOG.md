@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed a 30-second startup failure after an update when Launch at Login was enabled. AuraFlow registers the updated helper with macOS before starting it. A click during startup now keeps the other screen's wallpaper. A single error banner offers Retry if startup fails.
 - Desktop and Lock Screen can each keep their own wallpaper. Choosing Desktop alone leaves the system Lock Screen in place. Setting or clearing the Lock Screen no longer restarts the Desktop video. Both applies the preview to both places. A separate Lock Screen video survives recovery, and a missing file no longer reveals the Desktop video.
 - Wallpaper Engine Web projects can play on the Desktop alone. The Lock Screen can keep a still frame from the project after the Desktop changes or is cleared.
 

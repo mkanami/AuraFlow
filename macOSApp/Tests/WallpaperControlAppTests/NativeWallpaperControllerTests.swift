@@ -3282,8 +3282,8 @@ private func delayedLoginAgentStore(root: URL, agent: DelayedLoginAgent, helper:
         _ = try await controller.start(videoURL: fixture.videoURL, speed: 1)
         Issue.record("Start must fail when the agent exits while starting")
     } catch {
-        #expect(error.localizedDescription.contains("exited while starting"))
-        #expect(error.localizedDescription.contains("runtime-identity-persistence-failed"))
+        #expect(error.localizedDescription.contains("save its startup information"))
+        #expect(!error.localizedDescription.contains("runtime-identity-persistence-failed"))
     }
     #expect(Date().timeIntervalSince(started) < 10)
 }
@@ -3487,4 +3487,96 @@ func independentVideoButtonsPreserveTheOtherRouteAndDesktopProcess() async throw
     #expect(fixture.store.loadDesktopLockScreenSource() == lock)
     #expect(fixture.store.loadConfig().show_on_lock_screen == true)
     #expect(fixture.store.loadPID() == desktop.pid)
+}
+
+/// Both running and waiting launchd jobs retain the old helper's launch
+/// constraint. A kickstart of either one used to fail before the PID handshake.
+@Test(arguments: [true, false], [true, false])
+func helperUpdateReloadsTheLoginJobBeforeTheFirstPlacement(running: Bool, lockOnly: Bool) throws {
+    let fixture = try NativeRuntimeFixture("upgrade-login")
+    defer { fixture.cleanup() }
+    let old = Process()
+    old.executableURL = fixture.helperURL
+    if running {
+        try old.run()
+        try fixture.store.savePID(old.processIdentifier)
+    }
+    defer { if old.isRunning { old.terminate() }; if running { old.waitUntilExit() } }
+    let agent = DelayedLoginAgent()
+    var calls: [String] = []
+    var store: WallpaperRuntimeStore!
+    store = WallpaperRuntimeStore(appSupportURL: fixture.store.appSupportURL,
+        launchAgentURL: fixture.store.launchAgentURL, launchctlRunner: { arguments in
+            let action = arguments.first ?? ""
+            if action == "print" {
+                return LaunchctlResult(succeeded: true,
+                    output: running ? "state = running\npid = \(old.processIdentifier)" : "state = waiting")
+            }
+            calls.append(action)
+            if action == "bootstrap" {
+                agent.launch(helper: fixture.helperURL, store: store, delay: 0.05)
+            }
+            return LaunchctlResult(succeeded: true)
+        })
+    var config = store.loadConfig()
+    config.autostart = true
+    config.video_path = lockOnly ? "" : fixture.videoURL.path
+    config.show_on_lock_screen = lockOnly
+    try store.saveConfig(config)
+    if lockOnly {
+        try store.saveLockScreenOnlySource(fixture.videoURL)
+        store.markLockScreenOnlyAgent(true)
+    }
+    let bridge = fixture.root.appendingPathComponent("mock-bridge")
+    try store.registerLaunchAtLogin(helperPath: fixture.helperURL.path, nativeBridgePath: bridge.path)
+    let before = try Data(contentsOf: store.launchAgentURL)
+    _ = try NativeWallpaperController(store: store, helperURL: fixture.helperURL, helperChanged: true,
+        lockScreenSaverInstaller: RecordingLockScreenSaverInstaller(), nativeBridgeURL: bridge,
+        nativeBridgeCapabilitiesOverride: .init(availability: .available), agentLaunchTimeout: 2)
+    let deadline = Date().addingTimeInterval(2)
+    while !store.daemonProcessStatus.isOwned && Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+    #expect(calls == ["bootout", "bootstrap"])
+    #expect(try Data(contentsOf: store.launchAgentURL) == before)
+    #expect(store.daemonProcessStatus.isOwned)
+    #expect(store.isLockScreenOnlyMode() == lockOnly)
+    #expect(store.loadCommand() == nil)
+    #expect(store.loadConfig().show_on_lock_screen == lockOnly)
+}
+
+@Test(arguments: [true, false])
+func loginAgentRemovedByTheSystemRetriesOnceWithoutWaitingForTheTimeout(recovered: Bool) async throws {
+    let fixture = try NativeRuntimeFixture("lost-login-job")
+    defer { fixture.cleanup() }
+    let agent = DelayedLoginAgent()
+    var attempts = 0
+    var store: WallpaperRuntimeStore!
+    store = WallpaperRuntimeStore(appSupportURL: fixture.store.appSupportURL,
+        launchAgentURL: fixture.store.launchAgentURL, launchctlRunner: { arguments in
+            if arguments.first == "print" {
+                let running = recovered && attempts >= 2
+                return LaunchctlResult(succeeded: running, output: running ? "state = running" : "Could not find service")
+            }
+            if arguments.first == "bootstrap" {
+                attempts += 1
+                if recovered, attempts == 2 { agent.launch(helper: fixture.helperURL, store: store, delay: 0.05) }
+            }
+            return LaunchctlResult(succeeded: true)
+        })
+    var config = store.loadConfig()
+    config.autostart = true
+    config.show_on_lock_screen = false
+    config.video_path = ""
+    try store.saveConfig(config)
+    let controller = try NativeWallpaperController(store: store, helperURL: fixture.helperURL,
+        lockScreenSaverInstaller: RecordingLockScreenSaverInstaller(), agentLaunchTimeout: 5)
+    let started = Date()
+    do {
+        let status = try await controller.start(videoURL: fixture.videoURL, speed: 1, lockScreen: .off)
+        #expect(recovered && status.running)
+    } catch {
+        #expect(!recovered)
+        #expect(error.localizedDescription.contains("twice during startup"))
+    }
+    #expect(Date().timeIntervalSince(started) < 4)
+    #expect(attempts == 2)
 }

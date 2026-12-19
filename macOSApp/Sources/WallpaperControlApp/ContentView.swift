@@ -508,7 +508,13 @@ struct ContentView: View {
                     SuccessBanner(text: success)
                 }
 
-                if let alert = viewModel.alertMessage {
+                if let failure = viewModel.controllerBootstrapFailure {
+                    HStack {
+                        ErrorBanner(text: failure)
+                        Button("Retry") { viewModel.retryControllerStartup() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                } else if let alert = viewModel.alertMessage {
                     ErrorBanner(text: alert)
                 }
 
@@ -529,13 +535,6 @@ struct ContentView: View {
                     .frame(width: controlPanelWidth)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .disabled(viewModel.controllerBootstrapFailure != nil)
-                    .overlay(
-                        Group {
-                            if let failure = viewModel.controllerBootstrapFailure {
-                                DisabledOverlay(message: failure)
-                            }
-                        }
-                    )
                 }
             }
             .frame(width: overlayWidth, alignment: .leading)
@@ -2063,27 +2062,6 @@ struct VisualEffectView: NSViewRepresentable {
         nsView.material = material
         nsView.blendingMode = blendingMode
         nsView.state = state
-    }
-}
-
-struct DisabledOverlay: View {
-    @Environment(\.adaptiveGlassAppearance) private var adaptiveGlassAppearance
-    let message: String
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: 22, style: .continuous)
-            .fill(Color.black.opacity(0.5))
-            .overlay(
-                VStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle")
-                        .font(.title3.weight(.semibold))
-                    Text(message)
-                        .font(.callout)
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(adaptiveGlassAppearance.centerTextTone.primaryTextColor)
-                }
-                .padding(14)
-            )
     }
 }
 
