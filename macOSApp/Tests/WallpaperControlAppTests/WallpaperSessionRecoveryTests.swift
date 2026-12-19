@@ -291,11 +291,7 @@ func recoveryRegistrationReloadsAJobLaunchdCannotStartAnyMore(state: String) thr
 func recoveryKeepsALiveTerminalAfterItsExecutableWasReplaced(autostart: Bool) throws {
     let f = try SessionRecoveryFixture()
     let executable = f.root.appendingPathComponent("AuraTerminalWallpaperAgent")
-    try RunningHelperFixture.installSleepExecutable(at: executable)
-    let process = Process()
-    process.executableURL = executable
-    process.arguments = ["60"]
-    try process.run()
+    let process = try RunningHelperFixture.start(at: executable)
     defer { if process.isRunning { process.terminate() }; process.waitUntilExit() }
     let terminal = TerminalWallpaperRuntimeStore(appSupportURL: f.journal.deletingLastPathComponent(),
         launchAgentURL: f.root.appendingPathComponent("unused-terminal.plist"))

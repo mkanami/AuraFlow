@@ -1,29 +1,37 @@
 import Foundation
 
 enum RunningHelperFixture {
-    /// Copies `/bin/sleep` to `destination` as a stand-in helper binary.
-    ///
-    /// A verbatim copy keeps Apple's platform signature. macOS kills a
-    /// platform binary started outside the system volume with SIGKILL a
-    /// moment after launch, so tests that wait for that process would flake.
-    /// An ad-hoc signature makes the copy a non-platform binary, like a
-    /// locally built AuraFlow helper.
-    static func installSleepExecutable(at destination: URL) throws {
-        try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: destination.path)
-        let codesign = Process()
-        codesign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        codesign.arguments = ["--force", "--sign", "-", destination.path]
-        let output = Pipe()
-        codesign.standardOutput = output
-        codesign.standardError = output
-        try codesign.run()
-        codesign.waitUntilExit()
-        guard codesign.terminationStatus == 0 else {
-            let message = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            throw CocoaError(.executableLoad, userInfo: [
-                NSFilePathErrorKey: destination.path,
-                NSLocalizedFailureReasonErrorKey: "codesign exited with \(codesign.terminationStatus): \(message)",
-            ])
+    /// Build a local Mach-O so replacing the file exercises the same process
+    /// identity checks as a real helper update. A relocated system executable
+    /// can be killed by macOS before the test even records its PID.
+    static func start(at destination: URL) throws -> Process {
+        let source = destination.appendingPathExtension("c")
+        defer { try? FileManager.default.removeItem(at: source) }
+        try """
+        #include <unistd.h>
+        int main(void) {
+            if (write(STDOUT_FILENO, "R", 1) != 1) return 1;
+            sleep(60);
+            return 0;
         }
+        """.write(to: source, atomically: true, encoding: .utf8)
+        let compiler = Process()
+        compiler.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        compiler.arguments = ["--sdk", "macosx", "clang", source.path, "-o", destination.path]
+        try compiler.run()
+        compiler.waitUntilExit()
+        guard compiler.terminationStatus == 0 else { throw CocoaError(.executableLoad) }
+
+        let process = Process()
+        let ready = Pipe()
+        process.executableURL = destination
+        process.standardOutput = ready
+        try process.run()
+        guard ready.fileHandleForReading.readData(ofLength: 1) == Data("R".utf8) else {
+            if process.isRunning { process.terminate() }
+            process.waitUntilExit()
+            throw CocoaError(.executableLoad)
+        }
+        return process
     }
 }

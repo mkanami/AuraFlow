@@ -60,13 +60,9 @@ struct TerminalLoginRestorationTests {
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let executable = root.appendingPathComponent("AuraTerminalWallpaperAgent")
-        try RunningHelperFixture.installSleepExecutable(at: executable)
         let store = TerminalWallpaperRuntimeStore(appSupportURL: root.appendingPathComponent("terminal-wallpaper"),
             launchAgentURL: root.appendingPathComponent("unused.plist"))
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = ["60"]
-        try process.run()
+        let process = try RunningHelperFixture.start(at: executable)
         defer { if process.isRunning { process.terminate() }; process.waitUntilExit() }
         try store.savePID(process.processIdentifier)
         try store.saveHealth(.init(agentPID: Int(process.processIdentifier),
